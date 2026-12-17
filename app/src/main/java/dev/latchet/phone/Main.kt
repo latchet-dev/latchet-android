@@ -6,7 +6,9 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.*
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.*
 import android.os.Bundle
 import android.text.*
@@ -106,7 +108,14 @@ class Main : Activity() {
                 setHint(R.string.key)
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 typeface = Typeface.DEFAULT
-                setPadding(0, paddingTop, 0, paddingBottom)
+                background = null
+                setPadding(0, dp(8), 0, dp(8))
+                fun underline(focused: Boolean) = LayerDrawable(arrayOf(ColorDrawable(if (focused) accent else muted))).apply {
+                    setLayerGravity(0, Gravity.BOTTOM or Gravity.FILL_HORIZONTAL)
+                    setLayerHeight(0, dp(if (focused) 2 else 1))
+                }
+                foreground = underline(false)
+                setOnFocusChangeListener { _, focused -> foreground = underline(focused) }
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 isSaveEnabled = false
                 filters = arrayOf(InputFilter.LengthFilter(16384))
