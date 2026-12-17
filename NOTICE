@@ -1,0 +1,5 @@
+Latchet for Android
+Copyright 2026 Latchet contributors
+
+This application includes the Latchet SDK (see latchet/NOTICE) and ZXing
+Core, Copyright ZXing authors. Both are used under the Apache License 2.0.

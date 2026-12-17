@@ -1,0 +1,3 @@
+[submodule "latchet"]
+	path = latchet
+	url = https://github.com/latchet-dev/latchet.git

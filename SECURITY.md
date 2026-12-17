@@ -1,0 +1,1 @@
+Please report vulnerabilities privately using the [Latchet security policy](https://github.com/latchet-dev/latchet/security/policy). Include the app version and Android version. Omit join keys, node keys and device codes.

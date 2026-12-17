@@ -1,0 +1,21 @@
+name: Android CI
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Install Android build tools
+        env:
+          LATCHET_ACCEPT_ANDROID_LICENSES: "yes"
+          LATCHET_ANDROID_BUILD_ONLY: "1"
+        run: latchet/scripts/android-toolchain.sh
+      - name: Build APKs and test the app
+        run: ./build.sh
