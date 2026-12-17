@@ -27,7 +27,7 @@
     <string name="invalid">加入密钥无效。请重试或扫描二维码。</string>
     <string name="forget_failed">节点文件未能删除。请再试一次「忘记网络」。</string>
     <string name="join_action">加入</string>
-    <string name="enable">打开连接即可访问私网服务。</string>
+    <string name="enable">打开「连接」后就能访问私网服务。</string>
     <string name="establish">正在建立私网 VPN 连接。</string>
     <string name="disconnect">正在关闭 VPN 连接。</string>
 </resources>
