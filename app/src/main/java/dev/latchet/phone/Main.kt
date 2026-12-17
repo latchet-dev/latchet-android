@@ -106,6 +106,7 @@ class Main : Activity() {
                 setHint(R.string.key)
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 typeface = Typeface.DEFAULT
+                setPadding(0, paddingTop, 0, paddingBottom)
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 isSaveEnabled = false
                 filters = arrayOf(InputFilter.LengthFilter(16384))
@@ -253,11 +254,12 @@ class Main : Activity() {
                     }
                     val key = grant.getString("join_key")
                     val name = grant.getString("node_name")
+                    val network = grant.getString("network")
                     runOnUiThread {
                         if (loginJob === current && secondary && !isDestroyed) {
                             page(R.string.sign)
-                            label(grant.optString("network"), 24, ink)
-                            button(R.string.connect, true, 32) { prepare(key, name, grant.getString("network")) }
+                            label(network, 24, ink)
+                            button(R.string.connect, true, 32) { prepare(key, name, network) }
                             button(R.string.cancel) { render() }
                         }
                     }

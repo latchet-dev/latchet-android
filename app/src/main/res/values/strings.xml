@@ -19,12 +19,12 @@
     <string name="camera">Camera unavailable. Allow camera access or paste a join key.</string>
     <string name="login_error">Sign-in failed. Check your connection and sign in again.</string>
     <string name="forget">Forget this network</string>
-    <string name="forget_hint">This deletes the identity this phone uses on the network. You can rejoin with a new key.</string>
+    <string name="forget_hint">Remove this phone’s network identity? You can rejoin with a new key.</string>
     <string name="intro">Use your private services from any app.</string>
     <string name="scope">Only private traffic uses the VPN.</string>
     <string name="wait">Waiting for approval…</string>
     <string name="aim">Point your camera at the QR code.</string>
-    <string name="invalid">Invalid join key. Paste a new key or scan a QR code.</string>
+    <string name="invalid">Invalid key. Try again or scan a QR code.</string>
     <string name="forget_failed">Could not remove the node files. Try forgetting this network again.</string>
     <string name="join_action">Join</string>
     <string name="enable">Turn on to reach private services.</string>

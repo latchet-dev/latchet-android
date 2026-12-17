@@ -19,12 +19,12 @@
     <string name="camera">无法使用相机。请允许访问相机，或粘贴加入密钥。</string>
     <string name="login_error">登录失败。请检查网络后重新登录。</string>
     <string name="forget">忘记网络</string>
-    <string name="forget_hint">将从手机上删除它在这个网络中的身份。你可以用新的加入密钥重新加入。</string>
+    <string name="forget_hint">要删除这台手机在网络中的身份吗？你可以用新密钥重新加入。</string>
     <string name="intro">从手机上的应用访问私网服务。</string>
     <string name="scope">只有私网流量经过 VPN。</string>
     <string name="wait">正在等待确认…</string>
     <string name="aim">请将相机对准二维码。</string>
-    <string name="invalid">加入密钥无效。请粘贴新的加入密钥或重新扫码。</string>
+    <string name="invalid">加入密钥无效。请重试或扫描二维码。</string>
     <string name="forget_failed">节点文件未能删除。请再试一次「忘记网络」。</string>
     <string name="join_action">加入</string>
     <string name="enable">打开连接即可访问私网服务。</string>
