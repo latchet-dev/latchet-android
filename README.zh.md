@@ -14,7 +14,7 @@
 
 Git 子模块将 SDK、原生库和测试网络固定在同一次提交，开发机和 GitHub Actions 使用相同源码。切换分支后运行 `git submodule update --init`。
 
-在 x86_64 Linux 上安装 Git、curl、unzip 和 C 编译器。阅读并同意 [Android SDK 条款](https://developer.android.com/studio/terms)后，在 Bash 中运行以下命令。
+在 x86_64 Linux 上安装 Git、curl、unzip 和 C 编译器，然后在 Bash 中运行以下命令。`toolchain.sh` 会把 Android SDK 和 NDK 下载到 `.tools/`，并替你同意 [Android SDK 条款](https://developer.android.com/studio/terms)。
 
 ```bash
 git clone --recurse-submodules https://github.com/latchet-dev/latchet-android.git

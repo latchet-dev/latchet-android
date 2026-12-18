@@ -14,7 +14,7 @@ Sign in with Latchet, scan a QR code or paste a join key. Allow the VPN when pro
 
 The Git submodule pins the SDK, native library and test network to one commit. Local builds and GitHub Actions use the same sources. After switching revisions, run `git submodule update --init`.
 
-On Linux x86_64, install Git, curl, unzip and a C compiler. Review the [Android SDK terms](https://developer.android.com/studio/terms) before accepting them below. Run in Bash.
+On Linux x86_64, install Git, curl, unzip and a C compiler, then run the commands below in Bash. `toolchain.sh` downloads the Android SDK and NDK into `.tools/` and accepts the [Android SDK terms](https://developer.android.com/studio/terms) for you.
 
 ```bash
 git clone --recurse-submodules https://github.com/latchet-dev/latchet-android.git
