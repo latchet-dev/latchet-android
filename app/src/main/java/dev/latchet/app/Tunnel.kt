@@ -8,6 +8,7 @@ import android.system.Os
 import java.io.FileDescriptor
 import android.system.OsConstants
 import dev.latchet.Latchet
+import dev.latchet.LatchetException
 import dev.latchet.Node
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,8 @@ internal object Connection {
     var key: String? = null
     var requestedName: String? = null
     var networkName: String? = null
+    /** The running node, for connection tests from the screen. */
+    @Volatile var node: Node? = null
 }
 
 class Tunnel : VpnService() {
@@ -47,9 +50,10 @@ class Tunnel : VpnService() {
         val pipe = ParcelFileDescriptor.createPipe()
         wake = pipe[1]
         val ui = Connection.screen
-        ui.value = ui.value.copy(phase = Phase.CONNECTING)
+        ui.value = ui.value.copy(phase = Phase.CONNECTING, code = null)
         job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
             var end = Phase.OFFLINE
+            var code: String? = null
             try {
                 withContext(Dispatchers.IO) {
                     Latchet.up(key, File(noBackupFilesDir, "node"), name).use { node ->
@@ -60,18 +64,22 @@ class Tunnel : VpnService() {
                         prefs.edit()
                             .putString("name", status.name)
                             .putString("displayName", displayName).apply()
-                        serve(node, pipe[0], displayName.orEmpty())
+                        serve(node, pipe[0], displayName.orEmpty()) { code = it }
                     }
                 }
-            } catch (_: Exception) {
-                if (isActive) end = Phase.ERROR
+            } catch (e: Exception) {
+                if (isActive) {
+                    end = Phase.ERROR
+                    if (e is LatchetException) code = e.code
+                }
             } finally {
+                Connection.node = null
                 pipe[0].close()
                 mainExecutor.execute {
                     wake?.close()
                     wake = null
                     job = null
-                    ui.value = ui.value.copy(phase = end)
+                    ui.value = ui.value.copy(phase = end, code = code, peers = emptyList())
                     stopSelf()
                 }
             }
@@ -79,7 +87,7 @@ class Tunnel : VpnService() {
         return START_NOT_STICKY
     }
 
-    private suspend fun serve(node: Node, stop: ParcelFileDescriptor, network: String) {
+    private suspend fun serve(node: Node, stop: ParcelFileDescriptor, network: String, failed: (String?) -> Unit) {
         val read = FileDescriptor()
         val write = FileDescriptor()
         Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_DGRAM, 0, read, write)
@@ -111,19 +119,21 @@ class Tunnel : VpnService() {
                 }
                 currentCoroutineContext().ensureActive()
                 checkNotNull(builder.establish()).use { tun ->
+                    Connection.node = node
                     coroutineScope {
                         val monitor = launch {
                             var version = -1L
                             while (isActive) {
                                 val status = node.status()
                                 val next = phase(status.state)
+                                if (next == Phase.ERROR) failed(status.code)
                                 check(next != Phase.ERROR)
                                 if (version != status.mapVersion) {
                                     check(config == Packet.config(node))
                                     version = status.mapVersion
                                 }
                                 ensureActive()
-                                Connection.screen.value = Screen(next, status.name, network, suffix)
+                                Connection.screen.value = Screen(next, status.name, network, suffix, status.ip6, status.peers, status.code)
                                 delay(3000)
                             }
                         }

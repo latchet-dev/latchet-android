@@ -12,7 +12,16 @@ internal fun phase(state: String) = when (state) {
     else -> Phase.ERROR
 }
 
-internal data class Screen(val phase: Phase = Phase.OFFLINE, val name: String = "", val network: String = "", val suffix: String = "") {
+internal data class Screen(
+    val phase: Phase = Phase.OFFLINE,
+    val name: String = "",
+    val network: String = "",
+    val suffix: String = "",
+    val ip6: String = "",
+    val peers: List<dev.latchet.PeerStatus> = emptyList(),
+    /** The error code behind the last failure or the current reconnect attempt. */
+    val code: String? = null,
+) {
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
 }
 

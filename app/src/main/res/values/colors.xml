@@ -3,6 +3,7 @@
     <color name="accent">#933915</color>
     <color name="accent_icon">#CA6B3D</color>
     <color name="ok">#006E3B</color>
+    <color name="warn">#916508</color>
     <color name="bad">#B01D2E</color>
     <color name="canvas">#F5F3F1</color>
     <color name="surface">#FFFFFF</color>

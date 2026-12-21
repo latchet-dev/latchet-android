@@ -2,6 +2,7 @@
     <color name="accent">#FFA97B</color>
     <color name="accent_icon">#E68A58</color>
     <color name="ok">#349C62</color>
+    <color name="warn">#E5BF6D</color>
     <color name="bad">#FF8785</color>
     <color name="canvas">#0D0B0A</color>
     <color name="surface">#1B1917</color>
