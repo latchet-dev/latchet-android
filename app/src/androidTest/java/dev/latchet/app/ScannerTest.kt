@@ -55,11 +55,9 @@ class ScannerTest {
             }
         }
         try {
-            awaitUi {
-                val buttons = ArrayList<View>()
-                root.findViewsWithText(buttons, context.getString(R.string.scan), View.FIND_VIEWS_WITH_TEXT)
-                buttons.firstOrNull()?.performClick() == true
-            }
+            val device = androidx.test.uiautomator.UiDevice.getInstance(instrumentation)
+            checkNotNull(device.wait(androidx.test.uiautomator.Until.findObject(
+                androidx.test.uiautomator.By.text(context.getString(R.string.scan))), 15000)).click()
             awaitFrame()
             instrumentation.runOnMainSync { activity.moveTaskToBack(true) }
             awaitUi { preview(root)?.holder?.surface?.isValid == false }

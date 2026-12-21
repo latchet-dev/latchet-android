@@ -46,7 +46,8 @@
     <string name="tags">标签</string>
     <string name="back">返回</string>
     <string name="test_port">测试端口</string>
-    <string name="port">端口号，例如 22</string>
+    <string name="port">端口</string>
+    <string name="port_example">例如 22</string>
     <string name="test">测试</string>
     <string name="testing">正在测试…</string>
     <string name="port_invalid">请输入 1 到 65535 之间的端口。</string>
@@ -87,4 +88,5 @@
     <string name="key_dead">这个加入密钥已失效，请向网络管理员要一个新的。</string>
     <string name="full">网络的设备数已达上限，请联系网络管理员。</string>
     <string name="outdated">Latchet 版本太旧，请更新 App。</string>
+    <string name="more">更多选项</string>
 </resources>
