@@ -1,4 +1,4 @@
-package dev.latchet.phone
+package dev.latchet.app
 
 import android.app.*
 import android.content.Intent
@@ -34,8 +34,8 @@ class Tunnel : VpnService() {
         if (job != null) return START_NOT_STICKY
         val channel = NotificationChannel("vpn", "Latchet", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        startForeground(1, Notification.Builder(this, "vpn").setSmallIcon(R.drawable.icon)
-            .setContentTitle("Latchet").setContentText(getString(R.string.vpn))
+        startForeground(1, Notification.Builder(this, "vpn").setSmallIcon(R.drawable.notify)
+            .setContentTitle("Latchet").setContentText(getString(R.string.notify))
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, Main::class.java),
                 PendingIntent.FLAG_IMMUTABLE)).setOngoing(true).build())
         val key = Connection.key

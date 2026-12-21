@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.latchet.phone"
+    namespace = "dev.latchet.app"
     compileSdk = 34
     defaultConfig {
         minSdk = 29

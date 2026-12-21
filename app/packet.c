@@ -13,7 +13,7 @@ static latchet_node node_handle(JNIEnv *env, jobject node) {
     return field ? (*env)->GetLongField(env, node, field) : 0;
 }
 
-#define JNI(name) JNIEXPORT JNICALL Java_dev_latchet_phone_Packet_##name
+#define JNI(name) JNIEXPORT JNICALL Java_dev_latchet_app_Packet_##name
 jlong JNI(attach)(JNIEnv *env, jobject self, jobject node, jint fd) {
     (void)self;
     latchet_packet handle = 0;

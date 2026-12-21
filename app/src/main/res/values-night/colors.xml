@@ -1,0 +1,11 @@
+<resources>
+    <color name="accent">#FFA97B</color>
+    <color name="accent_icon">#E68A58</color>
+    <color name="ok">#349C62</color>
+    <color name="bad">#FF8785</color>
+    <color name="canvas">#0D0B0A</color>
+    <color name="surface">#1B1917</color>
+    <color name="ink">#F3EFEB</color>
+    <color name="ink2">#B2AFAB</color>
+    <color name="line">#2C2926</color>
+</resources>

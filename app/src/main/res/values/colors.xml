@@ -1,0 +1,13 @@
+<resources>
+    <!-- The panel's design tokens in sRGB. Persimmon only marks links, icons and the confirming action. -->
+    <color name="accent">#933915</color>
+    <color name="accent_icon">#CA6B3D</color>
+    <color name="ok">#006E3B</color>
+    <color name="bad">#B01D2E</color>
+    <color name="canvas">#F5F3F1</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="ink">#1C1815</color>
+    <color name="ink2">#55504D</color>
+    <color name="line">#E6E1DC</color>
+    <color name="brand">#1C1815</color>
+</resources>

@@ -1,5 +1,5 @@
 @file:Suppress("DEPRECATION")
-package dev.latchet.phone
+package dev.latchet.app
 
 import android.content.Context
 import android.hardware.Camera

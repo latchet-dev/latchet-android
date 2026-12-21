@@ -1,4 +1,4 @@
-package dev.latchet.phone
+package dev.latchet.app
 
 internal fun deviceName(model: String) = model.lowercase()
     .replace(Regex("[^a-z0-9]+"), "-").trim('-').take(63).trimEnd('-')

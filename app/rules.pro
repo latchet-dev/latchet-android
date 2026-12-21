@@ -1,2 +1,2 @@
 -keepclassmembers class dev.latchet.Node { long handle; }
--keep class dev.latchet.phone.Packet { native <methods>; }
+-keep class dev.latchet.app.Packet { native <methods>; }

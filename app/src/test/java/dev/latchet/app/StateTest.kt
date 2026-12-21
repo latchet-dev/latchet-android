@@ -1,4 +1,4 @@
-package dev.latchet.phone
+package dev.latchet.app
 
 import org.junit.Assert.*
 import org.junit.Test

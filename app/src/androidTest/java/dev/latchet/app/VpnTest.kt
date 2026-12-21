@@ -1,4 +1,4 @@
-package dev.latchet.phone
+package dev.latchet.app
 
 import android.content.Intent
 import android.net.VpnService

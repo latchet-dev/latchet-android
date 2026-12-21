@@ -1,4 +1,4 @@
-package dev.latchet.phone
+package dev.latchet.app
 
 import android.os.Build
 import dev.latchet.Latchet
