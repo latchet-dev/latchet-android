@@ -13,8 +13,8 @@ private fun post(path: String, body: JSONObject): Pair<Int, JSONObject> {
     val request = URL("$HOST/api/v1/device/$path").openConnection() as HttpsURLConnection
     try {
         request.instanceFollowRedirects = false
-        request.connectTimeout = 10000
-        request.readTimeout = 10000
+        request.connectTimeout = 20000
+        request.readTimeout = 20000
         request.requestMethod = "POST"
         request.setRequestProperty("Content-Type", "application/json")
         request.doOutput = true
@@ -49,9 +49,16 @@ internal suspend fun login(show: (String) -> Unit): JSONObject = withTimeout(600
     var wait = auth.optLong("interval", 5).coerceIn(1, 60)
     withTimeout(auth.optLong("expires_in", 600).coerceIn(1, 600) * 1000) {
         var grant: JSONObject? = null
+        var failures = 0
         while (grant == null) {
             delay(wait * 1000)
-            val (http, response) = post("token", body)
+            // A phone loses its connection briefly while the browser is in front; keep polling like the CLI does.
+            val (http, response) = try {
+                post("token", body).also { failures = 0 }
+            } catch (e: java.io.IOException) {
+                if (++failures >= 5) throw e
+                continue
+            }
             when (http) {
                 200 -> grant = response
                 429, in 500..599 -> wait = (wait + 5).coerceAtMost(60)
