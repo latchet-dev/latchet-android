@@ -161,7 +161,7 @@ class Main : Activity() {
             else requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
         }
         row(options, getString(R.string.key_entry), R.drawable.ic_key) { enterKey() }
-        if (problem != 0) footer(getString(problem), bad) else footer(getString(R.string.intro))
+        if (problem != 0) footer(getString(problem), bad)
     }
 
     private fun status(screen: Screen, name: String, network: String, problem: Int) {
@@ -199,12 +199,6 @@ class Main : Activity() {
             }
         }, LinearLayout.LayoutParams(-1, -2))
         if (problem != 0) footer(getString(problem), bad)
-        else footer(getString(when (screen.phase) {
-            Phase.CONNECTED -> R.string.scope
-            Phase.CONNECTING -> R.string.establish
-            Phase.STOPPING -> R.string.disconnect
-            else -> R.string.enable
-        }))
         if (name.isNotEmpty()) valueRow(card(24), R.string.node, name)
         val forget = card(24)
         if (idle) row(forget, getString(R.string.forget), color = bad) { confirmForget() }
@@ -224,7 +218,7 @@ class Main : Activity() {
             filters = arrayOf(InputFilter.LengthFilter(16384))
             backgroundTintList = ColorStateList.valueOf(accent)
         }
-        val hint = text(getString(R.string.key_hint), 14f, ink2)
+        val hint = text("", 14f, bad).apply { visibility = View.GONE }
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
@@ -247,15 +241,14 @@ class Main : Activity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 join.isEnabled = !s.isNullOrBlank()
-                hint.setText(R.string.key_hint)
-                hint.setTextColor(ink2)
+                hint.visibility = View.GONE
             }
         })
         join.setOnClickListener {
             val value = key.text.toString().trim()
             if (!valid(value)) {
                 hint.setText(R.string.invalid)
-                hint.setTextColor(bad)
+                hint.visibility = View.VISIBLE
                 return@setOnClickListener
             }
             key.text.clear()
@@ -279,7 +272,7 @@ class Main : Activity() {
     private fun valid(key: String) = key.startsWith("latchet1.") || key.startsWith("latchet1_")
 
     private fun confirmForget() {
-        AlertDialog.Builder(this).setTitle(R.string.forget).setMessage(R.string.forget_hint)
+        AlertDialog.Builder(this).setTitle(R.string.forget_title).setMessage(R.string.forget_hint)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.forget) { _, _ ->
                 if (File(noBackupFilesDir, "node").deleteRecursively()) {
@@ -401,7 +394,6 @@ class Main : Activity() {
                         val details = card(16)
                         valueRow(details, R.string.network, network)
                         valueRow(details, R.string.node, name)
-                        footer(getString(R.string.confirm_hint))
                         row(card(24), getString(R.string.join_action), color = accent) { prepare(key, name, network) }
                     }
                 }
