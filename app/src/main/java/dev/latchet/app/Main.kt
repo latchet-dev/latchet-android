@@ -15,6 +15,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -32,11 +33,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -93,7 +96,7 @@ class Main : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("network", MODE_PRIVATE) }
     private var route by mutableStateOf<Route>(Route.Home)
     private var problem by mutableStateOf<Int?>(null)
-    private var entering by mutableStateOf(false)
+    private val join by viewModels<Join>()
     private var signIn by mutableStateOf<SignIn>(SignIn.Preparing)
     private var loginJob: Job? = null
     private var pending: String? = null
@@ -225,7 +228,7 @@ class Main : ComponentActivity() {
                 Route.Scan -> Scan()
             }
         }
-        if (entering) KeyDialog()
+        join.form?.let { JoinDialog(it) }
     }
 
     @Composable
@@ -301,7 +304,7 @@ class Main : ComponentActivity() {
                     Text(stringResource(R.string.scan))
                 }
                 Spacer(Modifier.height(4.dp))
-                TextButton(onClick = { problem = null; entering = true }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                TextButton(onClick = { problem = null; join.open() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                     Text(stringResource(R.string.key_entry))
                 }
                 AnimatedVisibility(problem != null) {
@@ -781,7 +784,12 @@ class Main : ComponentActivity() {
                     Scanner(context) { value ->
                         runOnUiThread {
                             go(Route.Home)
-                            if (value == null) problem = R.string.camera else prepare(value.trim())
+                            val key = value?.trim()
+                            when {
+                                key == null -> problem = R.string.camera
+                                !valid(key) -> problem = R.string.invalid
+                                else -> { problem = null; join.open(key) }
+                            }
                         }
                     }
                 },
@@ -801,37 +809,80 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun KeyDialog() {
-        var key by remember { mutableStateOf("") }
+    private fun JoinDialog(form: JoinForm) {
         var invalid by remember { mutableStateOf(false) }
-        val close = { entering = false }
-        val submit = {
-            val value = key.trim()
-            if (!valid(value)) invalid = true
+        val preview = form.preview
+        val dead = preview == Preview.Dead
+        val submit = submit@{
+            val key = form.key.trim()
+            if (key.isEmpty() || dead) return@submit
+            if (!valid(key)) invalid = true
             else {
-                key = ""
-                entering = false
-                prepare(value)
+                val name = deviceName(form.name)
+                join.close()
+                prepare(key, name, (preview as? Preview.Network)?.name)
             }
         }
         AlertDialog(
-            onDismissRequest = close,
-            title = { Text(stringResource(R.string.key_entry)) },
+            onDismissRequest = join::close,
+            title = { Text(stringResource(R.string.join)) },
             text = {
-                OutlinedTextField(
-                    value = key,
-                    onValueChange = { key = it.take(16384); invalid = false },
-                    label = { Text(stringResource(R.string.key)) },
-                    singleLine = true,
-                    isError = invalid,
-                    supportingText = if (invalid) { { Text(stringResource(R.string.invalid)) } } else null,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { if (key.isNotBlank()) submit() }),
-                )
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (!form.scanned) OutlinedTextField(
+                        value = form.key,
+                        onValueChange = { join.type(it.take(16384)); invalid = false },
+                        label = { Text(stringResource(R.string.key)) },
+                        singleLine = true,
+                        isError = invalid,
+                        supportingText = if (invalid) { { Text(stringResource(R.string.invalid)) } } else null,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { submit() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    when (preview) {
+                        null -> Unit
+                        Preview.Looking -> Target(R.string.network) {
+                            CircularProgressIndicator(Modifier.padding(top = 4.dp).size(20.dp), strokeWidth = 2.dp)
+                        }
+                        is Preview.Network -> Target(R.string.network) { TargetName(preview.name) }
+                        is Preview.Server -> Target(R.string.server) { TargetName(preview.host) }
+                        Preview.Dead -> Text(stringResource(R.string.key_dead), color = MaterialTheme.colorScheme.error)
+                    }
+                    if (!dead) OutlinedTextField(
+                        value = form.name,
+                        onValueChange = { join.rename(it.take(63)) },
+                        label = { Text(stringResource(R.string.node_name)) },
+                        singleLine = true,
+                        supportingText = {
+                            Text(
+                                if (preview is Preview.Network && preview.suffix.isNotEmpty())
+                                    stringResource(R.string.node_address_hint, "${deviceName(form.name)}.${preview.suffix}")
+                                else stringResource(R.string.node_name_hint)
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { submit() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             },
-            confirmButton = { TextButton(onClick = submit, enabled = key.isNotBlank()) { Text(stringResource(R.string.join_action)) } },
-            dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.cancel)) } },
+            confirmButton = {
+                TextButton(onClick = submit, enabled = form.key.isNotBlank() && !dead) { Text(stringResource(R.string.join_action)) }
+            },
+            dismissButton = { TextButton(onClick = join::close) { Text(stringResource(R.string.cancel)) } },
         )
     }
+
+    @Composable
+    private fun Target(label: Int, value: @Composable () -> Unit) {
+        Column {
+            Text(stringResource(label), style = MaterialTheme.typography.labelMedium)
+            value()
+        }
+    }
+
+    @Composable
+    private fun TargetName(text: String) =
+        Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
 }

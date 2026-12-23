@@ -1,8 +1,34 @@
 package dev.latchet.app
 
+import java.security.MessageDigest
+import java.util.Base64
+
 internal fun deviceName(model: String) = model.lowercase()
     .replace(Regex("[^a-z0-9]+"), "-").trim('-').take(63).trimEnd('-')
     .ifEmpty { "android" }
+
+/** Where a join key leads. [hash] is set only for keys of the hosted service, which can be looked up. */
+internal data class KeyTarget(val server: String, val hash: String? = null)
+
+/** Null while [text] is not a whole key. [read] returns the server and secret fields of the key's JSON. */
+internal fun keyTarget(text: String, read: (String) -> Pair<String, String>?): KeyTarget? {
+    val key = text.trim()
+    if (key.toByteArray().size > 3584) return null
+    if (key.startsWith("latchet1_")) {
+        val parts = key.removePrefix("latchet1_").split('.', limit = 3)
+        if (parts.size != 3 || parts[0].length != 26 || parts[1].length != 26 || '.' !in parts[2]) return null
+        return KeyTarget(parts[2])
+    }
+    if (!key.startsWith("latchet1.")) return null
+    val json = try {
+        String(Base64.getUrlDecoder().decode(key.removePrefix("latchet1.")))
+    } catch (_: IllegalArgumentException) { return null }
+    val (server, secret) = read(json) ?: return null
+    // Only a hash leaves the device, and only to the service that issued the key.
+    if (server != "control.latchet.dev:7300") return KeyTarget(server)
+    val hash = MessageDigest.getInstance("SHA-256").digest("latchet1.$secret".toByteArray())
+    return KeyTarget("latchet.dev", hash.joinToString("") { "%02x".format(it) })
+}
 
 internal enum class Phase { OFFLINE, CONNECTING, CONNECTED, STOPPING, ERROR }
 

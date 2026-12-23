@@ -2,7 +2,7 @@ package dev.latchet.app
 
 import org.junit.Assert.*
 import org.junit.Test
-
+import java.util.Base64
 
 class StateTest {
     @Test fun modelBecomesADnsLabel() {
@@ -27,6 +27,24 @@ class StateTest {
         assertEquals("studio-2", networkLabel(Screen(suffix = "studio-2"), null, null))
         assertEquals("studio-2", networkLabel(Screen(), null, "studio-2"))
         assertEquals("", networkLabel(Screen(), null, null))
+    }
+
+    @Test fun onlyHostedKeysAreLookedUpAndOnlyByHash() {
+        val secret = "Yk3pQ7rT1mZ9xW2vB4nC6dE8fG0hJ5kL7mN1oP3qR5s"
+        fun key(server: String) = "latchet1." + Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"u":"$server","k":"${"9f".repeat(32)}","s":"$secret"}""".toByteArray())
+        // org.json is only a stub on the JVM.
+        fun read(json: String) = Regex("""^\{"u":"([^"]*)".*"s":"([^"]*)"\}$""").find(json)?.destructured
+            ?.let { (u, s) -> u to s }
+        fun parse(text: String) = keyTarget(text, ::read)
+        assertEquals(KeyTarget("latchet.dev", "0ff2347dde6e2845cc6af8746ae87fc6a69fcd1607224d5e7a1dec9b190574ae"),
+            parse(" " + key("control.latchet.dev:7300") + "\n"))
+        assertEquals(KeyTarget("control.example.net:7300"), parse(key("control.example.net:7300")))
+        assertEquals(KeyTarget("join.example.com"),
+            parse("latchet1_aebagbafaydqqcikbmga2dqpca.lropxugvofkmpwcqqufmu5pmde.join.example.com"))
+        assertNull(parse("latchet1."))
+        assertNull(parse("latchet1.!!"))
+        assertNull(parse(key("control.latchet.dev:7300").dropLast(9)))
     }
 
     @Test fun oversizedDnsReplyInvitesTcpRetryWithOriginalQuestion() {

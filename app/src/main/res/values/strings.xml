@@ -89,4 +89,8 @@
     <string name="full">The network has reached its device limit. Contact the network’s admin.</string>
     <string name="outdated">This version of Latchet is too old. Update the app.</string>
     <string name="more">More options</string>
+    <string name="node_name">Node name</string>
+    <string name="node_name_hint">Other devices reach this device by this name.</string>
+    <string name="node_address_hint">Other devices reach this device at %s.</string>
+    <string name="server">Server</string>
 </resources>
