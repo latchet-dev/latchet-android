@@ -21,6 +21,8 @@ android {
     }
     // GitHub distributes complete APKs, so compress the native library in transit.
     packaging.jniLibs.useLegacyPackaging = true
+    // Compose ships 32-bit libraries but the SDK has none, so without them Android refuses the install instead of crashing.
+    packaging.jniLibs.excludes += setOf("lib/armeabi-v7a/**", "lib/x86/**")
     splits.abi {
         isEnable = true
         reset()
