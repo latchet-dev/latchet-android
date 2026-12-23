@@ -21,6 +21,14 @@ class StateTest {
         assertFalse(Screen(phase("stopped")).active)
     }
 
+    @Test fun aNetworkWithoutAPanelNameIsCalledByItsSuffix() {
+        assertEquals("Studio", networkLabel(Screen(network = "Studio", suffix = "studio-2"), null, null))
+        assertEquals("Studio", networkLabel(Screen(suffix = "studio-2"), "Studio", "studio-2"))
+        assertEquals("studio-2", networkLabel(Screen(suffix = "studio-2"), null, null))
+        assertEquals("studio-2", networkLabel(Screen(), null, "studio-2"))
+        assertEquals("", networkLabel(Screen(), null, null))
+    }
+
     @Test fun oversizedDnsReplyInvitesTcpRetryWithOriginalQuestion() {
         val query = byteArrayOf(12, 34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1)
         val reply = udpAnswer(query, ByteArray(1600))

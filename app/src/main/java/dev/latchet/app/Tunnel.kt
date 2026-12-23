@@ -59,11 +59,12 @@ class Tunnel : VpnService() {
                     Latchet.up(key, File(noBackupFilesDir, "node"), name).use { node ->
                         val status = node.status()
                         val prefs = getSharedPreferences("network", MODE_PRIVATE)
-                        // Only browser approval returns the panel name. A bare key has no label.
+                        // Only browser approval returns the panel name. A bare key leaves the suffix as the label.
                         val displayName = if (key == null) prefs.getString("displayName", null) else network
                         prefs.edit()
                             .putString("name", status.name)
-                            .putString("displayName", displayName).apply()
+                            .putString("displayName", displayName)
+                            .putString("suffix", status.network?.suffix).apply()
                         serve(node, pipe[0], displayName.orEmpty()) { code = it }
                     }
                 }

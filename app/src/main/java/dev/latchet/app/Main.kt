@@ -217,7 +217,7 @@ class Main : ComponentActivity() {
                 Route.Home -> {
                     val name = screen.name.ifEmpty { prefs.getString("name", "").orEmpty() }
                     if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start()
-                    else Status(screen, name, screen.network.ifEmpty { prefs.getString("displayName", "").orEmpty() }, snack)
+                    else Status(screen, name, networkLabel(screen, prefs.getString("displayName", null), prefs.getString("suffix", null)), snack)
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
                 Route.Diagnose -> Diagnose(screen, snack)

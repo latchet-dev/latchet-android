@@ -25,6 +25,10 @@ internal data class Screen(
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
 }
 
+/** The network's panel name when browser approval gave one, otherwise the suffix its addresses use. */
+internal fun networkLabel(screen: Screen, savedName: String?, savedSuffix: String?) =
+    listOf(screen.network, savedName, screen.suffix, savedSuffix).firstOrNull { !it.isNullOrBlank() }.orEmpty()
+
 internal fun privateRoute(ip: ByteArray, prefix: Int): Boolean {
     val a = ip[0].toInt() and 255
     val b = ip[1].toInt() and 255
