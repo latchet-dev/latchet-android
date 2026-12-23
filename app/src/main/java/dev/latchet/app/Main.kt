@@ -99,16 +99,14 @@ class Main : ComponentActivity() {
     private val join by viewModels<Join>()
     private var signIn by mutableStateOf<SignIn>(SignIn.Preparing)
     private var loginJob: Job? = null
-    private var pending: String? = null
-    private var requested: String? = null
-    private var networkName: String? = null
 
     private val vpnConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == RESULT_OK && (pending != null || prefs.contains("name"))) connect()
-        else {
-            pending = null
+        if (it.resultCode != RESULT_OK) {
+            join.pending = null
             problem = R.string.denied
         }
+        // If the process died while Android asked, the key went with it and there is nothing to connect.
+        else if (join.pending != null || prefs.contains("name")) connect()
     }
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -137,9 +135,7 @@ class Main : ComponentActivity() {
             return
         }
         problem = null
-        pending = key
-        requested = name
-        networkName = network
+        join.pending = key?.let { PendingJoin(it, name, network) }
         val prompt = VpnService.prepare(this)
         if (prompt == null) connect() else vpnConsent.launch(prompt)
     }
@@ -147,17 +143,23 @@ class Main : ComponentActivity() {
     private fun connect() {
         go(Route.Home)
         Connection.screen.value = Connection.screen.value.copy(phase = Phase.CONNECTING)
-        Connection.key = pending
-        Connection.requestedName = requested
-        Connection.networkName = networkName
-        pending = null
+        Connection.key = join.pending?.key
+        Connection.requestedName = join.pending?.name
+        Connection.networkName = join.pending?.network
+        join.pending = null
         startForegroundService(Intent(this, Tunnel::class.java))
     }
 
     private fun stop() = startService(Intent(this, Tunnel::class.java).setAction("stop"))
 
-    private fun scan() {
+    /** Drops the last failure's message before another attempt to join. */
+    private fun clearFailure() {
         problem = null
+        if (Connection.screen.value.phase == Phase.ERROR) Connection.screen.value = Screen()
+    }
+
+    private fun scan() {
+        clearFailure()
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) go(Route.Scan)
         else cameraPermission.launch(Manifest.permission.CAMERA)
     }
@@ -170,7 +172,7 @@ class Main : ComponentActivity() {
     }
 
     private fun sign() {
-        problem = null
+        clearFailure()
         signIn = SignIn.Preparing
         route = Route.Sign
         loginJob?.cancel()
@@ -219,7 +221,7 @@ class Main : ComponentActivity() {
             when (current) {
                 Route.Home -> {
                     val name = screen.name.ifEmpty { prefs.getString("name", "").orEmpty() }
-                    if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start()
+                    if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
                     else Status(screen, name, networkLabel(screen, prefs.getString("displayName", null), prefs.getString("suffix", null)), snack)
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
@@ -272,7 +274,9 @@ class Main : ComponentActivity() {
         Icon(painterResource(id), null, tint = tint)
 
     @Composable
-    private fun Start() {
+    private fun Start(screen: Screen) {
+        // A first join that failed leaves nothing saved, so its reason shows here.
+        val error = problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
         Scaffold { padding ->
             Column(
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 24.dp),
@@ -304,12 +308,12 @@ class Main : ComponentActivity() {
                     Text(stringResource(R.string.scan))
                 }
                 Spacer(Modifier.height(4.dp))
-                TextButton(onClick = { problem = null; join.open() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                TextButton(onClick = { clearFailure(); join.open() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                     Text(stringResource(R.string.key_entry))
                 }
-                AnimatedVisibility(problem != null) {
+                AnimatedVisibility(error != null) {
                     Text(
-                        problem?.let { stringResource(it) }.orEmpty(),
+                        error?.let { stringResource(it) }.orEmpty(),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),

@@ -34,10 +34,14 @@ private fun payload(json: String): Pair<String, String>? = try {
     if (server == null || secret == null) null else server to secret
 } catch (_: JSONException) { null }
 
-/** Holds the open dialog across rotation in memory only, so the key never reaches saved instance state. */
+/** A join waiting for VPN permission. */
+internal class PendingJoin(val key: String, val name: String?, val network: String?)
+
+/** Holds a join across rotation in memory only, so the key never reaches saved instance state. */
 internal class Join : ViewModel() {
     var form by mutableStateOf<JoinForm?>(null)
         private set
+    var pending: PendingJoin? = null
     private var lookup: Job? = null
 
     fun open(scanned: String? = null) {
