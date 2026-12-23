@@ -59,8 +59,9 @@ class Tunnel : VpnService() {
                     Latchet.up(key, File(noBackupFilesDir, "node"), name).use { node ->
                         val status = node.status()
                         val prefs = getSharedPreferences("network", MODE_PRIVATE)
-                        // Only browser approval returns the panel name. A bare key leaves the suffix as the label.
-                        val displayName = if (key == null) prefs.getString("displayName", null) else network
+                        // A server that keeps no panel name leaves the one browser approval gave, if any.
+                        val displayName = status.network?.name
+                            ?: if (key == null) prefs.getString("displayName", null) else network
                         prefs.edit()
                             .putString("name", status.name)
                             .putString("displayName", displayName)
@@ -124,6 +125,7 @@ class Tunnel : VpnService() {
                     coroutineScope {
                         val monitor = launch {
                             var version = -1L
+                            var label = network
                             while (isActive) {
                                 val status = node.status()
                                 val next = phase(status.state)
@@ -134,7 +136,11 @@ class Tunnel : VpnService() {
                                     version = status.mapVersion
                                 }
                                 ensureActive()
-                                Connection.screen.value = Screen(next, status.name, network, suffix, status.ip6, status.peers, status.code)
+                                status.network?.name?.takeIf { it != label }?.let {
+                                    label = it
+                                    getSharedPreferences("network", MODE_PRIVATE).edit().putString("displayName", it).apply()
+                                }
+                                Connection.screen.value = Screen(next, status.name, label, suffix, status.ip6, status.peers, status.code)
                                 delay(3000)
                             }
                         }
