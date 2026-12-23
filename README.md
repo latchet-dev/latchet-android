@@ -6,9 +6,9 @@ Connect Android 10 or later to a Latchet network. The system VPN routes Latchet 
 
 ## Install
 
-Download `latchet-arm64-v8a.apk` from [Releases](https://github.com/latchet-dev/latchet-android/releases) for a 64-bit ARM phone. Choose `latchet-universal.apk` if unsure. Open the APK and follow Android’s installation prompts.
+Download `latchet-arm64-v8a.apk` from [Releases](https://github.com/latchet-dev/latchet-android/releases) for a 64-bit ARM device. Choose `latchet-universal.apk` if unsure. Open the APK and follow Android’s installation prompts.
 
-Sign in with Latchet, scan a QR code or paste a join key. Allow the VPN when prompted. Disconnect to keep the identity for later or choose “Forget this network” to delete it from the phone.
+Sign in with Latchet, scan a QR code or paste a join key. Allow the VPN when prompted. Disconnect to keep the identity for later or choose “Forget this network” to delete it from the device.
 
 ## Build from source
 
@@ -23,6 +23,6 @@ source ./toolchain.sh
 ./build.sh
 ```
 
-Find the unsigned APKs in `app/build/outputs/apk/release/`. For a local debug install, connect a phone with USB debugging enabled and run `gradle :app:installDebug`.
+Find the unsigned APKs in `app/build/outputs/apk/release/`. For a local debug install, connect a device with USB debugging enabled and run `gradle :app:installDebug`.
 
 [Apache-2.0](LICENSE) · [Name and icon usage](TRADEMARKS.md)

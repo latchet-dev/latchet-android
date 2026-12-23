@@ -2,13 +2,13 @@
 
 [English](README.md)
 
-用 Android 10 或更高版本的手机访问私网服务。系统 VPN 接管 Latchet 地址段和私网 IPv4 路由。使用系统 DNS 的应用可以解析私网域名。
+用 Android 10 或更高版本的移动设备访问私网服务。系统 VPN 接管 Latchet 地址段和私网 IPv4 路由。使用系统 DNS 的应用可以解析私网域名。
 
 ## 安装
 
-从[发布页](https://github.com/latchet-dev/latchet-android/releases)下载 APK。64 位 ARM 手机选 `latchet-arm64-v8a.apk`，不清楚型号就选 `latchet-universal.apk`。打开安装包，按 Android 提示安装。
+从[发布页](https://github.com/latchet-dev/latchet-android/releases)下载 APK。64 位 ARM 设备选 `latchet-arm64-v8a.apk`，不清楚型号就选 `latchet-universal.apk`。打开安装包，按 Android 提示安装。
 
-登录 Latchet 账号、扫描二维码或粘贴加入密钥，然后允许建立 VPN 连接。断开连接后，手机会保留节点身份。要删除身份，点「忘记网络」。
+登录 Latchet 账号、扫描二维码或粘贴加入密钥，然后允许建立 VPN 连接。断开连接后，设备会保留节点身份。要删除身份，点「忘记网络」。
 
 ## 从源码构建
 
@@ -23,6 +23,6 @@ source ./toolchain.sh
 ./build.sh
 ```
 
-未签名的 APK 位于 `app/build/outputs/apk/release/`。要安装调试版，连接已开启 USB 调试的手机，运行 `gradle :app:installDebug`。
+未签名的 APK 位于 `app/build/outputs/apk/release/`。要安装调试版，连接已开启 USB 调试的设备，运行 `gradle :app:installDebug`。
 
 [Apache-2.0 许可](LICENSE) · [名称和图标使用说明](TRADEMARKS.md)
