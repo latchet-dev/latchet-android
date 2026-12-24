@@ -1,5 +1,11 @@
 package dev.latchet.app
 
+import dev.latchet.PowerMode
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.transformLatest
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -109,3 +115,23 @@ internal fun exitState(screen: Screen, on: Boolean): ExitState? {
         else -> ExitState.Through(online)
     }
 }
+
+internal const val SCREEN_ON_POLL_MS = 3_000L
+internal const val SCREEN_OFF_POLL_MS = 60_000L
+internal const val BACKGROUND_DELAY_MS = 30_000L
+
+internal fun powerMode(uiVisible: Boolean, screenInteractive: Boolean): PowerMode =
+    if (uiVisible && screenInteractive) PowerMode.FOREGROUND else PowerMode.BACKGROUND
+
+internal fun pollIntervalMs(screenInteractive: Boolean): Long =
+    if (screenInteractive) SCREEN_ON_POLL_MS else SCREEN_OFF_POLL_MS
+
+/** Delays transitions into [PowerMode.BACKGROUND] so screen rotations or brief app switches do not trigger a relay reconnect. */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun Flow<PowerMode>.delayBackground(delayMs: Long = BACKGROUND_DELAY_MS): Flow<PowerMode> =
+    distinctUntilChanged()
+        .transformLatest { mode ->
+            if (mode == PowerMode.BACKGROUND) delay(delayMs)
+            emit(mode)
+        }
+        .distinctUntilChanged()

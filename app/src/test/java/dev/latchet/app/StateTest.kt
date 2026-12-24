@@ -2,6 +2,11 @@ package dev.latchet.app
 
 import dev.latchet.Peer
 import dev.latchet.PeerStatus
+import dev.latchet.PowerMode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Base64
@@ -86,5 +91,56 @@ class StateTest {
         assertEquals(ExitState.Missing, exitState(Screen(Phase.CONNECTED), true))
         assertEquals(ExitState.Waiting, exitState(Screen(), true))
         assertNull(exitState(Screen(Phase.CONNECTED), false))
+    }
+
+    @Test fun powerModeIsForegroundOnlyWhenUiIsVisibleAndScreenIsOn() {
+        assertEquals(PowerMode.FOREGROUND, powerMode(uiVisible = true, screenInteractive = true))
+        assertEquals(PowerMode.BACKGROUND, powerMode(uiVisible = false, screenInteractive = true))
+        assertEquals(PowerMode.BACKGROUND, powerMode(uiVisible = true, screenInteractive = false))
+        assertEquals(PowerMode.BACKGROUND, powerMode(uiVisible = false, screenInteractive = false))
+        for (ui in listOf(true, false)) {
+            for (screen in listOf(true, false)) {
+                assertNotEquals(PowerMode.SILENT, powerMode(ui, screen))
+            }
+        }
+    }
+
+    @Test fun pollingBacksOffOnlyWhenScreenIsOff() {
+        assertEquals(SCREEN_ON_POLL_MS, pollIntervalMs(screenInteractive = true))
+        assertEquals(SCREEN_OFF_POLL_MS, pollIntervalMs(screenInteractive = false))
+    }
+
+    @Test fun briefBackgroundDipDoesNotSwitchOutOfForeground() = runBlocking {
+        val raw = MutableStateFlow(PowerMode.FOREGROUND)
+        val emitted = mutableListOf<PowerMode>()
+        val collector = launch {
+            raw.delayBackground(delayMs = 150L).collect { emitted += it }
+        }
+        delay(30)
+        raw.value = PowerMode.BACKGROUND
+        delay(40)
+        raw.value = PowerMode.FOREGROUND
+        delay(200)
+        collector.cancel()
+        assertEquals(listOf(PowerMode.FOREGROUND), emitted)
+    }
+
+    @Test fun sustainedBackgroundSwitchesAfterDelayAndReturnsImmediately() = runBlocking {
+        val raw = MutableStateFlow(PowerMode.FOREGROUND)
+        val emitted = mutableListOf<PowerMode>()
+        val collector = launch {
+            raw.delayBackground(delayMs = 100L).collect { emitted += it }
+        }
+        delay(30)
+        assertEquals(listOf(PowerMode.FOREGROUND), emitted)
+        raw.value = PowerMode.BACKGROUND
+        delay(40)
+        assertEquals(listOf(PowerMode.FOREGROUND), emitted)
+        delay(120)
+        assertEquals(listOf(PowerMode.FOREGROUND, PowerMode.BACKGROUND), emitted)
+        raw.value = PowerMode.FOREGROUND
+        delay(30)
+        assertEquals(listOf(PowerMode.FOREGROUND, PowerMode.BACKGROUND, PowerMode.FOREGROUND), emitted)
+        collector.cancel()
     }
 }
