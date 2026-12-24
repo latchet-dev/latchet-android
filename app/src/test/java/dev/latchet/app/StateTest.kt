@@ -1,5 +1,6 @@
 package dev.latchet.app
 
+import dev.latchet.PowerMode
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -44,5 +45,23 @@ class StateTest {
         assertFalse(allows(172, 16, 11))
         assertFalse(allows(0, 0, 0))
         assertFalse(allows(8, 8, 32))
+    }
+
+    @Test fun powerModeIsForegroundOnlyWhenUiIsVisibleAndScreenIsInteractive() {
+        assertEquals(PowerMode.FOREGROUND, powerMode(uiVisible = true, screenInteractive = true))
+        assertEquals(PowerMode.BACKGROUND, powerMode(uiVisible = true, screenInteractive = false))
+        assertEquals(PowerMode.BACKGROUND, powerMode(uiVisible = false, screenInteractive = true))
+        assertEquals(PowerMode.BACKGROUND, powerMode(uiVisible = false, screenInteractive = false))
+        for (uiVisible in listOf(false, true)) {
+            for (screenInteractive in listOf(false, true)) {
+                assertNotEquals(PowerMode.SILENT, powerMode(uiVisible, screenInteractive))
+            }
+        }
+    }
+
+    @Test fun pollingBacksOffOutsideForeground() {
+        assertEquals(3_000L, pollIntervalMs(PowerMode.FOREGROUND))
+        assertEquals(60_000L, pollIntervalMs(PowerMode.BACKGROUND))
+        assertEquals(60_000L, pollIntervalMs(PowerMode.SILENT))
     }
 }

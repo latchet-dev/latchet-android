@@ -1,5 +1,16 @@
 package dev.latchet.app
 
+import dev.latchet.PowerMode
+
+internal const val FOREGROUND_POLL_MS = 3_000L
+internal const val BACKGROUND_POLL_MS = 60_000L
+
+internal fun powerMode(uiVisible: Boolean, screenInteractive: Boolean) =
+    if (uiVisible && screenInteractive) PowerMode.FOREGROUND else PowerMode.BACKGROUND
+
+internal fun pollIntervalMs(mode: PowerMode) =
+    if (mode == PowerMode.FOREGROUND) FOREGROUND_POLL_MS else BACKGROUND_POLL_MS
+
 internal fun deviceName(model: String) = model.lowercase()
     .replace(Regex("[^a-z0-9]+"), "-").trim('-').take(63).trimEnd('-')
     .ifEmpty { "android" }

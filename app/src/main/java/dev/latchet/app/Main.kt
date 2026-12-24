@@ -118,6 +118,16 @@ class Main : ComponentActivity() {
         setContent { LatchetTheme { App() } }
     }
 
+    override fun onStart() {
+        super.onStart()
+        Connection.uiVisible.value = true
+    }
+
+    override fun onStop() {
+        Connection.uiVisible.value = false
+        super.onStop()
+    }
+
     private fun go(next: Route) {
         if (next != Route.Sign) {
             loginJob?.cancel()

@@ -1,23 +1,33 @@
 package dev.latchet.app
 
 import android.app.*
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.system.Os
 import java.io.FileDescriptor
 import android.system.OsConstants
 import dev.latchet.Latchet
 import dev.latchet.LatchetException
 import dev.latchet.Node
+import dev.latchet.PowerMode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.io.File
 import java.net.InetAddress
 
 internal object Connection {
     val screen = MutableStateFlow(Screen())
+    val uiVisible = MutableStateFlow(false)
     var key: String? = null
     var requestedName: String? = null
     var networkName: String? = null
@@ -28,6 +38,11 @@ internal object Connection {
 class Tunnel : VpnService() {
     private var job: Job? = null
     private var wake: ParcelFileDescriptor? = null
+    private val screenInteractive = MutableStateFlow(true)
+    private val powerModes = Connection.uiVisible
+        .combine(screenInteractive, ::powerMode)
+        .distinctUntilChanged()
+    private var screenReceiver: BroadcastReceiver? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") {
@@ -51,12 +66,14 @@ class Tunnel : VpnService() {
         wake = pipe[1]
         val ui = Connection.screen
         ui.value = ui.value.copy(phase = Phase.CONNECTING, code = null)
+        registerScreenReceiver()
         job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
             var end = Phase.OFFLINE
             var code: String? = null
             try {
                 withContext(Dispatchers.IO) {
                     Latchet.up(key, File(noBackupFilesDir, "node"), name).use { node ->
+                        node.setPowerMode(powerMode(Connection.uiVisible.value, screenInteractive.value))
                         val status = node.status()
                         val prefs = getSharedPreferences("network", MODE_PRIVATE)
                         // Only browser approval returns the panel name. A bare key leaves the suffix as the label.
@@ -77,6 +94,7 @@ class Tunnel : VpnService() {
                 Connection.node = null
                 pipe[0].close()
                 mainExecutor.execute {
+                    unregisterScreenReceiver()
                     wake?.close()
                     wake = null
                     job = null
@@ -122,6 +140,11 @@ class Tunnel : VpnService() {
                 checkNotNull(builder.establish()).use { tun ->
                     Connection.node = node
                     coroutineScope {
+                        val power = launch {
+                            powerModes.collect { mode ->
+                                node.setPowerMode(mode)
+                            }
+                        }
                         val monitor = launch {
                             var version = -1L
                             while (isActive) {
@@ -135,13 +158,22 @@ class Tunnel : VpnService() {
                                 }
                                 ensureActive()
                                 Connection.screen.value = Screen(next, status.name, network, suffix, status.ip6, status.peers, status.code)
-                                delay(3000)
+                                val mode = powerMode(Connection.uiVisible.value, screenInteractive.value)
+                                val interval = pollIntervalMs(mode)
+                                if (mode == PowerMode.FOREGROUND) {
+                                    delay(interval)
+                                } else {
+                                    withTimeoutOrNull(interval) {
+                                        powerModes.first { it == PowerMode.FOREGROUND }
+                                    }
+                                }
                             }
                         }
                         monitor.invokeOnCompletion { wake?.close() }
                         pump(tun.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
                             handle, InetAddress.getByName(dns).address, mtu)
                         monitor.cancel()
+                        power.cancel()
                     }
                 }
             } finally {
@@ -157,8 +189,41 @@ class Tunnel : VpnService() {
         if (job == null) stopSelf()
     }
 
+    private fun registerScreenReceiver() {
+        if (screenReceiver == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    when (intent.action) {
+                        Intent.ACTION_SCREEN_ON -> screenInteractive.value = true
+                        Intent.ACTION_SCREEN_OFF -> screenInteractive.value = false
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, filter)
+            }
+            screenReceiver = receiver
+        }
+        screenInteractive.value = getSystemService(PowerManager::class.java)?.isInteractive ?: true
+    }
+
+    private fun unregisterScreenReceiver() {
+        screenReceiver?.let {
+            unregisterReceiver(it)
+            screenReceiver = null
+        }
+    }
+
     override fun onRevoke() = mainExecutor.execute { disconnect() }
     override fun onDestroy() {
+        unregisterScreenReceiver()
         job?.cancel()
         wake?.close()
         super.onDestroy()
