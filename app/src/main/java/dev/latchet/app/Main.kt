@@ -370,6 +370,7 @@ class Main : ComponentActivity() {
                         modifier = if (screen.active && screen.ip6.isNotEmpty()) Modifier.clickable { copy(screen.ip6) } else Modifier,
                     )
                 }
+                item { ExitNode(screen) }
                 if (screen.phase == Phase.CONNECTED) devices(screen.peers)
                 item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
                 item {
@@ -409,6 +410,37 @@ class Main : ComponentActivity() {
                     ) { Text(stringResource(R.string.forget)) }
                 },
                 dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.cancel)) } },
+            )
+        }
+    }
+
+    /** Only there when the network offers an exit node, or while the switch is still on without one. */
+    @Composable
+    private fun ExitNode(screen: Screen) {
+        var on by remember { mutableStateOf(prefs.getBoolean("exit", false)) }
+        val connected = screen.phase == Phase.CONNECTED
+        val (text, lost) = when (val exit = exitState(screen, on)) {
+            is ExitState.Through -> stringResource(R.string.exit_on, exit.name) to false
+            is ExitState.Offered -> stringResource(R.string.exit_off, exit.name) to false
+            is ExitState.Unreachable -> stringResource(R.string.exit_unreachable, exit.name) to true
+            ExitState.Missing -> stringResource(R.string.exit_missing) to true
+            ExitState.Waiting -> stringResource(R.string.exit_waiting) to false
+            null -> "" to false
+        }
+        AnimatedVisibility(on || connected && screen.exits.isNotEmpty()) {
+            val set = { value: Boolean ->
+                on = value
+                prefs.edit().putBoolean("exit", value).apply()
+                Connection.reload()
+            }
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.exit_node)) },
+                supportingContent = {
+                    Text(text, color = if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                },
+                leadingContent = { Glyph(R.drawable.ic_exit) },
+                trailingContent = { Switch(on, onCheckedChange = set) },
+                modifier = Modifier.clickable { set(!on) },
             )
         }
     }

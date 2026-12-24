@@ -1,5 +1,7 @@
 package dev.latchet.app
 
+import dev.latchet.Peer
+import dev.latchet.PeerStatus
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Base64
@@ -62,5 +64,27 @@ class StateTest {
         assertFalse(allows(172, 16, 11))
         assertFalse(allows(0, 0, 0))
         assertFalse(allows(8, 8, 32))
+    }
+
+    @Test fun fullTunnelCoversTheInternetAndLeavesTheLocalNetworkAlone() {
+        fun number(ip: String) = ip.split('.').fold(0L) { sum, part -> sum * 256 + part.toLong() }
+        fun covered(ip: String) = internetRoutes.count { (net, bits) -> number(ip) shr (32 - bits) == number(net) shr (32 - bits) }
+        for (ip in listOf("1.1.1.1", "8.8.8.8", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0",
+            "172.15.255.255", "172.32.0.0", "192.167.255.255", "192.169.0.0", "198.19.0.1", "223.255.255.255")) assertEquals(ip, 1, covered(ip))
+        for (ip in listOf("0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.1.1", "172.16.0.1", "172.31.255.255",
+            "192.168.1.1", "224.0.0.251", "255.255.255.255")) assertEquals(ip, 0, covered(ip))
+    }
+
+    @Test fun exitSwitchSaysWhereTrafficGoes() {
+        fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
+        val screen = Screen(Phase.CONNECTED, exits = listOf("gw1", "gw2"), exiting = true)
+        val up = screen.copy(peers = listOf(peer("gw1", false), peer("gw2", true)))
+        assertEquals(ExitState.Through("gw2"), exitState(up, true))
+        assertEquals(ExitState.Offered("gw2"), exitState(up.copy(exiting = false), false))
+        assertEquals(ExitState.Waiting, exitState(up.copy(exiting = false), true))
+        assertEquals(ExitState.Unreachable("gw1"), exitState(screen, true))
+        assertEquals(ExitState.Missing, exitState(Screen(Phase.CONNECTED), true))
+        assertEquals(ExitState.Waiting, exitState(Screen(), true))
+        assertNull(exitState(Screen(Phase.CONNECTED), false))
     }
 }

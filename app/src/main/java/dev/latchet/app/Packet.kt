@@ -11,7 +11,8 @@ import java.util.concurrent.Semaphore
 internal object Packet {
     external fun attach(node: Node, fd: Int): Long
     external fun config(node: Node): String
-    external fun input(handle: Long, bytes: ByteArray, length: Int)
+    /** False while the queue is full; offer the same packet again. */
+    external fun input(handle: Long, bytes: ByteArray, length: Int): Boolean
     external fun detach(handle: Long)
 }
 
@@ -79,27 +80,34 @@ private fun writePacket(fd: FileDescriptor, data: ByteArray, length: Int) {
     }
 }
 
-internal fun pump(tun: FileDescriptor, replies: FileDescriptor, stop: FileDescriptor,
-                  handle: Long, dns: ByteArray, mtu: Int) {
-    val poll = arrayOf(tun, replies, stop).map {
+/** Carries packets until [wake] is closed or written to. True when it was written to. */
+internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescriptor,
+                  handle: Long, dns: ByteArray, mtu: Int): Boolean {
+    val poll = arrayOf(tun, replies, wake).map {
         StructPollfd().apply { fd = it; events = OsConstants.POLLIN.toShort() }
     }.toTypedArray()
-    val buffer = ByteArray(mtu)
+    val outbound = ByteArray(mtu)
+    val inbound = ByteArray(mtu)
     val forwarder = Forwarder(tun)
+    // A packet the library had no room for. The tun is not read again until
+    // it is taken, so the system holds the rest instead of losing it.
+    var waiting = 0
     try {
         while (true) {
-            Os.poll(poll, -1)
-            if (poll[2].revents.toInt() != 0) return
-            for (i in 0..1) {
-                if (poll[i].revents.toInt() == 0) continue
-                val count = Os.read(poll[i].fd, buffer, 0, mtu)
+            poll[0].events = if (waiting == 0) OsConstants.POLLIN.toShort() else 0
+            Os.poll(poll, if (waiting == 0) -1 else 1)
+            if (poll[2].revents.toInt() != 0) return Os.read(wake, ByteArray(16), 0, 16) > 0
+            if (poll[1].revents.toInt() != 0) {
+                val count = Os.read(replies, inbound, 0, mtu)
                 check(count > 0)
-                when {
-                    i == 0 -> Packet.input(handle, buffer, count)
-                    refused(buffer, count, dns) -> forwarder.resolve(buffer.copyOf(count))
-                    else -> writePacket(tun, buffer, count)
-                }
+                if (refused(inbound, count, dns)) forwarder.resolve(inbound.copyOf(count))
+                else writePacket(tun, inbound, count)
             }
+            if (waiting == 0 && poll[0].revents.toInt() != 0) {
+                waiting = Os.read(tun, outbound, 0, mtu)
+                check(waiting > 0)
+            }
+            if (waiting > 0 && Packet.input(handle, outbound, waiting)) waiting = 0
         }
     } finally {
         forwarder.close()

@@ -47,6 +47,10 @@ internal data class Screen(
     val peers: List<dev.latchet.PeerStatus> = emptyList(),
     /** The error code behind the last failure or the current reconnect attempt. */
     val code: String? = null,
+    /** The exit nodes the network offers this device, preferred first. */
+    val exits: List<String> = emptyList(),
+    /** Whether the running VPN sends all traffic to them. */
+    val exiting: Boolean = false,
 ) {
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
 }
@@ -64,5 +68,44 @@ internal fun privateRoute(ip: ByteArray, prefix: Int): Boolean {
         192 -> b == 168 && prefix >= 16
         100 -> b in 64..127 && prefix >= 10
         else -> false
+    }
+}
+
+/** What a full tunnel captures: every IPv4 address except the local network's and the ones that never leave a link. */
+internal val internetRoutes: List<Pair<String, Int>> by lazy {
+    val kept = listOf(0L to 8, 0x0a000000L to 8, 0x64400000L to 10, 0x7f000000L to 8, 0xa9fe0000L to 16,
+        0xac100000L to 12, 0xc0a80000L to 16, 0xe0000000L to 3)
+    fun split(base: Long, bits: Int): List<Pair<Long, Int>> = when {
+        kept.any { (net, size) -> bits >= size && base shr (32 - size) == net shr (32 - size) } -> emptyList()
+        kept.none { (net, size) -> size > bits && (bits == 0 || net shr (32 - bits) == base shr (32 - bits)) } ->
+            listOf(base to bits)
+        else -> split(base, bits + 1) + split(base or (1L shl (31 - bits)), bits + 1)
+    }
+    split(0, 0).map { (base, bits) ->
+        listOf(24, 16, 8, 0).joinToString(".") { (base shr it and 255).toString() } to bits
+    }
+}
+
+/** What the exit node switch has to say. */
+internal sealed interface ExitState {
+    data class Offered(val name: String) : ExitState
+    data class Through(val name: String) : ExitState
+    /** The switch is on and every exit node is offline, so nothing reaches the internet. */
+    data class Unreachable(val name: String) : ExitState
+    /** The switch is on and the network offers no exit node any more. */
+    data object Missing : ExitState
+    data object Waiting : ExitState
+}
+
+internal fun exitState(screen: Screen, on: Boolean): ExitState? {
+    val online = screen.exits.firstOrNull { name -> screen.peers.any { it.peer.name == name && it.online } }
+    val name = online ?: screen.exits.firstOrNull()
+    return when {
+        !on -> name?.let { ExitState.Offered(it) }
+        screen.phase != Phase.CONNECTED -> ExitState.Waiting
+        name == null -> ExitState.Missing
+        !screen.exiting -> ExitState.Waiting
+        online == null -> ExitState.Unreachable(name)
+        else -> ExitState.Through(online)
     }
 }
