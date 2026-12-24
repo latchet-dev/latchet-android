@@ -23,6 +23,6 @@ source ./toolchain.sh
 ./build.sh
 ```
 
-未签名的 APK 位于 `app/build/outputs/apk/release/`。要安装调试版，连接已开启 USB 调试的设备，运行 `gradle :app:installDebug`。
+`./build.sh` 会运行单元测试、Android Lint（`:app:lintDebug`），并在 `app/build/outputs/apk/release/` 中生成未签名的发布版 APK。要安装调试版，连接已开启 USB 调试的设备，运行 `gradle :app:installDebug`。
 
 [Apache-2.0 许可](LICENSE) · [名称和图标使用说明](TRADEMARKS.md)
