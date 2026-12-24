@@ -89,4 +89,14 @@
     <string name="full">The network has reached its device limit. Contact the network’s admin.</string>
     <string name="outdated">This version of Latchet is too old. Update the app.</string>
     <string name="more">More options</string>
+    <string name="node_name">Node name</string>
+    <string name="node_name_hint">Other devices reach this device by this name.</string>
+    <string name="node_address_hint">Other devices reach this device at %s.</string>
+    <string name="server">Server</string>
+    <string name="exit_node">Use exit node</string>
+    <string name="exit_off">Turn on to go online through %s</string>
+    <string name="exit_on">Online through %s</string>
+    <string name="exit_unreachable">%s is offline, so nothing reaches the internet. Turn this off to go online again.</string>
+    <string name="exit_missing">This network has no exit node available. Using this device\'s own connection.</string>
+    <string name="exit_waiting">Takes effect once connected</string>
 </resources>

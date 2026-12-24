@@ -1,19 +1,40 @@
 package dev.latchet.app
 
 import dev.latchet.PowerMode
-
-internal const val FOREGROUND_POLL_MS = 3_000L
-internal const val BACKGROUND_POLL_MS = 60_000L
-
-internal fun powerMode(uiVisible: Boolean, screenInteractive: Boolean) =
-    if (uiVisible && screenInteractive) PowerMode.FOREGROUND else PowerMode.BACKGROUND
-
-internal fun pollIntervalMs(mode: PowerMode) =
-    if (mode == PowerMode.FOREGROUND) FOREGROUND_POLL_MS else BACKGROUND_POLL_MS
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.transformLatest
+import java.security.MessageDigest
+import java.util.Base64
 
 internal fun deviceName(model: String) = model.lowercase()
     .replace(Regex("[^a-z0-9]+"), "-").trim('-').take(63).trimEnd('-')
     .ifEmpty { "android" }
+
+/** Where a join key leads. [hash] is set only for keys of the hosted service, which can be looked up. */
+internal data class KeyTarget(val server: String, val hash: String? = null)
+
+/** Null while [text] is not a whole key. [read] returns the server and secret fields of the key's JSON. */
+internal fun keyTarget(text: String, read: (String) -> Pair<String, String>?): KeyTarget? {
+    val key = text.trim()
+    if (key.toByteArray().size > 3584) return null
+    if (key.startsWith("latchet1_")) {
+        val parts = key.removePrefix("latchet1_").split('.', limit = 3)
+        if (parts.size != 3 || parts[0].length != 26 || parts[1].length != 26 || '.' !in parts[2]) return null
+        return KeyTarget(parts[2])
+    }
+    if (!key.startsWith("latchet1.")) return null
+    val json = try {
+        String(Base64.getUrlDecoder().decode(key.removePrefix("latchet1.")))
+    } catch (_: IllegalArgumentException) { return null }
+    val (server, secret) = read(json) ?: return null
+    // Only a hash leaves the device, and only to the service that issued the key.
+    if (server != "control.latchet.dev:7300") return KeyTarget(server)
+    val hash = MessageDigest.getInstance("SHA-256").digest("latchet1.$secret".toByteArray())
+    return KeyTarget("latchet.dev", hash.joinToString("") { "%02x".format(it) })
+}
 
 internal enum class Phase { OFFLINE, CONNECTING, CONNECTED, STOPPING, ERROR }
 
@@ -32,11 +53,15 @@ internal data class Screen(
     val peers: List<dev.latchet.PeerStatus> = emptyList(),
     /** The error code behind the last failure or the current reconnect attempt. */
     val code: String? = null,
+    /** The exit nodes the network offers this device, preferred first. */
+    val exits: List<String> = emptyList(),
+    /** Whether the running VPN sends all traffic to them. */
+    val exiting: Boolean = false,
 ) {
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
 }
 
-/** The network's panel name when browser approval gave one, otherwise the suffix its addresses use. */
+/** The network's name in the panel, otherwise the suffix its addresses use. */
 internal fun networkLabel(screen: Screen, savedName: String?, savedSuffix: String?) =
     listOf(screen.network, savedName, screen.suffix, savedSuffix).firstOrNull { !it.isNullOrBlank() }.orEmpty()
 
@@ -51,3 +76,62 @@ internal fun privateRoute(ip: ByteArray, prefix: Int): Boolean {
         else -> false
     }
 }
+
+/** What a full tunnel captures: every IPv4 address except the local network's and the ones that never leave a link. */
+internal val internetRoutes: List<Pair<String, Int>> by lazy {
+    val kept = listOf(0L to 8, 0x0a000000L to 8, 0x64400000L to 10, 0x7f000000L to 8, 0xa9fe0000L to 16,
+        0xac100000L to 12, 0xc0a80000L to 16, 0xe0000000L to 3)
+    fun split(base: Long, bits: Int): List<Pair<Long, Int>> = when {
+        kept.any { (net, size) -> bits >= size && base shr (32 - size) == net shr (32 - size) } -> emptyList()
+        kept.none { (net, size) -> size > bits && (bits == 0 || net shr (32 - bits) == base shr (32 - bits)) } ->
+            listOf(base to bits)
+        else -> split(base, bits + 1) + split(base or (1L shl (31 - bits)), bits + 1)
+    }
+    split(0, 0).map { (base, bits) ->
+        listOf(24, 16, 8, 0).joinToString(".") { (base shr it and 255).toString() } to bits
+    }
+}
+
+/** What the exit node switch has to say. */
+internal sealed interface ExitState {
+    data class Offered(val name: String) : ExitState
+    data class Through(val name: String) : ExitState
+    /** The switch is on and every exit node is offline, so nothing reaches the internet. */
+    data class Unreachable(val name: String) : ExitState
+    /** The switch is on and the network offers no exit node any more. */
+    data object Missing : ExitState
+    data object Waiting : ExitState
+}
+
+internal fun exitState(screen: Screen, on: Boolean): ExitState? {
+    val online = screen.exits.firstOrNull { name -> screen.peers.any { it.peer.name == name && it.online } }
+    val name = online ?: screen.exits.firstOrNull()
+    return when {
+        !on -> name?.let { ExitState.Offered(it) }
+        screen.phase != Phase.CONNECTED -> ExitState.Waiting
+        name == null -> ExitState.Missing
+        !screen.exiting -> ExitState.Waiting
+        online == null -> ExitState.Unreachable(name)
+        else -> ExitState.Through(online)
+    }
+}
+
+internal const val SCREEN_ON_POLL_MS = 3_000L
+internal const val SCREEN_OFF_POLL_MS = 60_000L
+internal const val BACKGROUND_DELAY_MS = 30_000L
+
+internal fun powerMode(uiVisible: Boolean, screenInteractive: Boolean): PowerMode =
+    if (uiVisible && screenInteractive) PowerMode.FOREGROUND else PowerMode.BACKGROUND
+
+internal fun pollIntervalMs(screenInteractive: Boolean): Long =
+    if (screenInteractive) SCREEN_ON_POLL_MS else SCREEN_OFF_POLL_MS
+
+/** Delays transitions into [PowerMode.BACKGROUND] so screen rotations or brief app switches do not trigger a relay reconnect. */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun Flow<PowerMode>.delayBackground(delayMs: Long = BACKGROUND_DELAY_MS): Flow<PowerMode> =
+    distinctUntilChanged()
+        .transformLatest { mode ->
+            if (mode == PowerMode.BACKGROUND) delay(delayMs)
+            emit(mode)
+        }
+        .distinctUntilChanged()

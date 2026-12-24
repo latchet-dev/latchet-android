@@ -19,7 +19,6 @@ import dev.latchet.PowerMode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.io.File
@@ -33,6 +32,8 @@ internal object Connection {
     var networkName: String? = null
     /** The running node, for connection tests from the screen. */
     @Volatile var node: Node? = null
+    /** Makes the running VPN read the exit node switch again. */
+    @Volatile var reload: () -> Unit = {}
 }
 
 class Tunnel : VpnService() {
@@ -41,7 +42,7 @@ class Tunnel : VpnService() {
     private val screenInteractive = MutableStateFlow(true)
     private val powerModes = Connection.uiVisible
         .combine(screenInteractive, ::powerMode)
-        .distinctUntilChanged()
+        .delayBackground()
     private var screenReceiver: BroadcastReceiver? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -73,16 +74,18 @@ class Tunnel : VpnService() {
             try {
                 withContext(Dispatchers.IO) {
                     Latchet.up(key, File(noBackupFilesDir, "node"), name).use { node ->
-                        node.setPowerMode(powerMode(Connection.uiVisible.value, screenInteractive.value))
+                        val initialMode = powerMode(Connection.uiVisible.value, screenInteractive.value)
+                        node.setPowerMode(initialMode)
                         val status = node.status()
                         val prefs = getSharedPreferences("network", MODE_PRIVATE)
-                        // Only browser approval returns the panel name. A bare key leaves the suffix as the label.
-                        val displayName = if (key == null) prefs.getString("displayName", null) else network
+                        // A server that keeps no panel name leaves the one browser approval gave, if any.
+                        val displayName = status.network?.name
+                            ?: if (key == null) prefs.getString("displayName", null) else network
                         prefs.edit()
                             .putString("name", status.name)
                             .putString("displayName", displayName)
                             .putString("suffix", status.network?.suffix).apply()
-                        serve(node, pipe[0], displayName.orEmpty()) { code = it }
+                        serve(node, pipe[0], displayName.orEmpty(), initialMode) { code = it }
                     }
                 }
             } catch (e: Exception) {
@@ -106,7 +109,13 @@ class Tunnel : VpnService() {
         return START_NOT_STICKY
     }
 
-    private suspend fun serve(node: Node, stop: ParcelFileDescriptor, network: String, failed: (String?) -> Unit) {
+    private suspend fun serve(
+        node: Node,
+        stop: ParcelFileDescriptor,
+        network: String,
+        initialMode: PowerMode,
+        failed: (String?) -> Unit,
+    ) {
         val read = FileDescriptor()
         val write = FileDescriptor()
         Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_DGRAM, 0, read, write)
@@ -119,67 +128,107 @@ class Tunnel : VpnService() {
         pair[0].use { replies -> pair[1].use { output ->
             val handle = Packet.attach(node, output.fd)
             check(handle != 0L)
+            var tun: ParcelFileDescriptor? = null
             try {
-                val config = Packet.config(node)
-                val data = JSONObject(config)
-                val dns = data.getString("dns")
-                val mtu = data.getInt("mtu")
-                val builder = Builder().setSession("Latchet").setMtu(mtu)
-                    .addAddress(data.getString("address"), 32).addDnsServer(dns)
-                    .allowFamily(OsConstants.AF_INET6).addDisallowedApplication(packageName)
-                val suffix = data.getString("suffix")
-                if (suffix.isNotBlank()) builder.addSearchDomain(suffix)
-                val routes = data.getJSONArray("routes")
-                for (i in 0 until routes.length()) {
-                    val (ip, bits) = routes.getString(i).split('/')
-                    val address = InetAddress.getByName(ip)
-                    val prefix = bits.toInt()
-                    if (i == 0 || privateRoute(address.address, prefix)) builder.addRoute(address, prefix)
-                }
-                currentCoroutineContext().ensureActive()
-                checkNotNull(builder.establish()).use { tun ->
+                Connection.reload = ::reload
+                var label = network
+                var appliedMode = initialMode
+                do {
+                    val config = Packet.config(node)
+                    val data = JSONObject(config)
+                    val exits = data.optJSONObject("exit")?.getJSONArray("via")
+                        ?.let { via -> List(via.length()) { via.getString(it) } }.orEmpty()
+                    val wanted = exitWanted()
+                    val exiting = wanted && exits.isNotEmpty()
+                    val suffix = data.getString("suffix")
+                    val next = builder(data, exiting)
+                    currentCoroutineContext().ensureActive()
+                    // The new interface takes over before the old one closes, so nothing leaves in between.
+                    val current = checkNotNull(next.establish())
+                    tun?.close()
+                    tun = current
                     Connection.node = node
-                    coroutineScope {
+                    val again = coroutineScope {
                         val power = launch {
                             powerModes.collect { mode ->
-                                node.setPowerMode(mode)
+                                if (mode != appliedMode) {
+                                    node.setPowerMode(mode)
+                                    appliedMode = mode
+                                }
                             }
                         }
                         val monitor = launch {
                             var version = -1L
                             while (isActive) {
                                 val status = node.status()
-                                val next = phase(status.state)
-                                if (next == Phase.ERROR) failed(status.code)
-                                check(next != Phase.ERROR)
+                                val phase = phase(status.state)
+                                if (phase == Phase.ERROR) failed(status.code)
+                                check(phase != Phase.ERROR)
                                 if (version != status.mapVersion) {
-                                    check(config == Packet.config(node))
+                                    if (config != Packet.config(node)) reload()
                                     version = status.mapVersion
                                 }
                                 ensureActive()
-                                Connection.screen.value = Screen(next, status.name, network, suffix, status.ip6, status.peers, status.code)
-                                val mode = powerMode(Connection.uiVisible.value, screenInteractive.value)
-                                val interval = pollIntervalMs(mode)
-                                if (mode == PowerMode.FOREGROUND) {
-                                    delay(interval)
-                                } else {
-                                    withTimeoutOrNull(interval) {
-                                        powerModes.first { it == PowerMode.FOREGROUND }
-                                    }
+                                status.network?.name?.takeIf { it != label }?.let {
+                                    label = it
+                                    getSharedPreferences("network", MODE_PRIVATE).edit().putString("displayName", it).apply()
                                 }
+                                Connection.screen.value = Screen(phase, status.name, label, suffix, status.ip6,
+                                    status.peers, status.code, exits, exiting)
+                                val interactive = screenInteractive.value
+                                val interval = pollIntervalMs(interactive)
+                                if (interactive) delay(interval)
+                                else withTimeoutOrNull(interval) { screenInteractive.first { it } }
                             }
                         }
-                        monitor.invokeOnCompletion { wake?.close() }
-                        pump(tun.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
-                            handle, InetAddress.getByName(dns).address, mtu)
-                        monitor.cancel()
-                        power.cancel()
+                        monitor.invokeOnCompletion { if (it != null && it !is CancellationException) wake?.close() }
+                        // The switch can change while the interface is being set up.
+                        if (wanted != exitWanted()) reload()
+                        pump(current.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
+                            handle, InetAddress.getByName(data.getString("dns")).address, data.getInt("mtu"))
+                            .also {
+                                monitor.cancel()
+                                power.cancel()
+                            }
                     }
-                }
+                } while (again)
             } finally {
+                Connection.reload = {}
+                tun?.close()
                 Packet.detach(handle)
             }
         } }
+    }
+
+    private fun exitWanted() = getSharedPreferences("network", MODE_PRIVATE).getBoolean("exit", false)
+
+    private fun reload() {
+        try {
+            wake?.let { Os.write(it.fileDescriptor, byteArrayOf(1), 0, 1) }
+        } catch (_: Exception) {
+            // The VPN is already stopping.
+        }
+    }
+
+    private fun builder(data: JSONObject, exiting: Boolean): Builder {
+        val dns = data.getString("dns")
+        val builder = Builder().setSession("Latchet").setMtu(data.getInt("mtu"))
+            .addAddress(data.getString("address"), 32).addDnsServer(dns)
+            .addDisallowedApplication(packageName)
+        val suffix = data.getString("suffix")
+        if (suffix.isNotBlank()) builder.addSearchDomain(suffix)
+        val routes = data.getJSONArray("routes")
+        for (i in 0 until routes.length()) {
+            val (ip, bits) = routes.getString(i).split('/')
+            val address = InetAddress.getByName(ip)
+            val prefix = bits.toInt()
+            if (i == 0 || privateRoute(address.address, prefix)) builder.addRoute(address, prefix)
+        }
+        // An exit node carries IPv4 only. Left alone, IPv6 would go around it;
+        // blocked, apps fall back to IPv4.
+        if (exiting) internetRoutes.forEach { (ip, bits) -> builder.addRoute(ip, bits) }
+        else builder.allowFamily(OsConstants.AF_INET6)
+        return builder
     }
 
     private fun disconnect() {

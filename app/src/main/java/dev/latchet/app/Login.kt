@@ -9,12 +9,12 @@ import javax.net.ssl.HttpsURLConnection
 
 internal const val HOST = "https://app.latchet.dev"
 
-private fun post(path: String, body: JSONObject): Pair<Int, JSONObject> {
-    val request = URL("$HOST/api/v1/device/$path").openConnection() as HttpsURLConnection
+private fun post(path: String, body: JSONObject, timeout: Int = 20000): Pair<Int, JSONObject> {
+    val request = URL("$HOST/api/v1/$path").openConnection() as HttpsURLConnection
     try {
         request.instanceFollowRedirects = false
-        request.connectTimeout = 20000
-        request.readTimeout = 20000
+        request.connectTimeout = timeout
+        request.readTimeout = timeout
         request.requestMethod = "POST"
         request.setRequestProperty("Content-Type", "application/json")
         request.doOutput = true
@@ -39,7 +39,7 @@ private fun post(path: String, body: JSONObject): Pair<Int, JSONObject> {
 }
 
 internal suspend fun login(show: (String) -> Unit): JSONObject = withTimeout(600000L) {
-    val (status, auth) = post("authorize", JSONObject().put("hostname", deviceName(Build.MODEL))
+    val (status, auth) = post("device/authorize", JSONObject().put("hostname", deviceName(Build.MODEL))
         .put("os", "android").put("arch", Build.SUPPORTED_ABIS.first()).put("version", Latchet.version))
     check(status == 200)
     val code = auth.getString("user_code")
@@ -54,7 +54,7 @@ internal suspend fun login(show: (String) -> Unit): JSONObject = withTimeout(600
             delay(wait * 1000)
             // A phone loses its connection briefly while the browser is in front; keep polling like the CLI does.
             val (http, response) = try {
-                post("token", body).also { failures = 0 }
+                post("device/token", body).also { failures = 0 }
             } catch (e: java.io.IOException) {
                 if (++failures >= 5) throw e
                 continue
@@ -72,4 +72,16 @@ internal suspend fun login(show: (String) -> Unit): JSONObject = withTimeout(600
         }
         grant
     }
+}
+
+/** Null when the service cannot tell; the key may still work. */
+internal fun preview(hash: String): Preview? {
+    val (status, reply) = post("join-keys/preview", JSONObject().put("key_hash", hash), 10000)
+    // A 404 without our error body comes from something in between, not from the key.
+    if (status == 404) return Preview.Dead.takeIf { reply.optJSONObject("error")?.opt("code") == "not_found" }
+    val name = reply.opt("network") as? String ?: return null
+    val suffix = reply.opt("suffix") as? String ?: return null
+    if (status != 200 || name.isEmpty() || name.length > 128 || suffix.length > 253 ||
+        (name + suffix).any(Char::isISOControl)) return null
+    return Preview.Network(name, suffix)
 }
