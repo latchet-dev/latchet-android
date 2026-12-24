@@ -23,6 +23,6 @@ source ./toolchain.sh
 ./build.sh
 ```
 
-Find the unsigned APKs in `app/build/outputs/apk/release/`. For a local debug install, connect a device with USB debugging enabled and run `gradle :app:installDebug`.
+`./build.sh` runs unit tests, Android Lint (`:app:lintDebug`), and builds the unsigned release APKs in `app/build/outputs/apk/release/`. For a local debug install, connect a device with USB debugging enabled and run `gradle :app:installDebug`.
 
 [Apache-2.0](LICENSE) · [Name and icon usage](TRADEMARKS.md)

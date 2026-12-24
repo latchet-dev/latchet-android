@@ -46,7 +46,7 @@ private class Forwarder(private val tun: FileDescriptor) {
         query[3] = 0
         // This app is excluded from the VPN. Android uses the phone's current
         // resolver, including its Private DNS configuration.
-        DnsResolver.getInstance().rawQuery(null, query, 0, Runnable::run, null,
+        DnsResolver.getInstance().rawQuery(null, query, DnsResolver.FLAG_EMPTY, Runnable::run, null,
             object : DnsResolver.Callback<ByteArray> {
                 override fun onError(error: DnsResolver.DnsException) { slots.release() }
                 override fun onAnswer(answer: ByteArray, rcode: Int) {
