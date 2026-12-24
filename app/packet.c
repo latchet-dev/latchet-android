@@ -30,13 +30,15 @@ jstring JNI(config)(JNIEnv *env, jobject self, jobject node) {
     return result;
 }
 
-void JNI(input)(JNIEnv *env, jobject self, jlong handle, jbyteArray data, jint len) {
+// False only while the queue is full, so the caller can offer the packet again.
+jboolean JNI(input)(JNIEnv *env, jobject self, jlong handle, jbyteArray data, jint len) {
     (void)self;
-    if (len <= 0 || len > (*env)->GetArrayLength(env, data)) return;
+    if (len <= 0 || len > (*env)->GetArrayLength(env, data)) return JNI_TRUE;
     jbyte *bytes = (*env)->GetByteArrayElements(env, data, NULL);
-    if (!bytes) return;
-    latchet_packet_input(handle, (uint8_t *)bytes, len, NULL);
+    if (!bytes) return JNI_TRUE;
+    int32_t result = latchet_packet_input(handle, (uint8_t *)bytes, len, NULL);
     (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
+    return result != LATCHET_ERROR;
 }
 
 void JNI(detach)(JNIEnv *env, jobject self, jlong handle) {

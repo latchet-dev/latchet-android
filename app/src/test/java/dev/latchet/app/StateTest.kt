@@ -1,8 +1,15 @@
 package dev.latchet.app
 
+import dev.latchet.Peer
+import dev.latchet.PeerStatus
+import dev.latchet.PowerMode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
-
+import java.util.Base64
 
 class StateTest {
     @Test fun modelBecomesADnsLabel() {
@@ -29,6 +36,24 @@ class StateTest {
         assertEquals("", networkLabel(Screen(), null, null))
     }
 
+    @Test fun onlyHostedKeysAreLookedUpAndOnlyByHash() {
+        val secret = "Yk3pQ7rT1mZ9xW2vB4nC6dE8fG0hJ5kL7mN1oP3qR5s"
+        fun key(server: String) = "latchet1." + Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"u":"$server","k":"${"9f".repeat(32)}","s":"$secret"}""".toByteArray())
+        // org.json is only a stub on the JVM.
+        fun read(json: String) = Regex("""^\{"u":"([^"]*)".*"s":"([^"]*)"\}$""").find(json)?.destructured
+            ?.let { (u, s) -> u to s }
+        fun parse(text: String) = keyTarget(text, ::read)
+        assertEquals(KeyTarget("latchet.dev", "0ff2347dde6e2845cc6af8746ae87fc6a69fcd1607224d5e7a1dec9b190574ae"),
+            parse(" " + key("control.latchet.dev:7300") + "\n"))
+        assertEquals(KeyTarget("control.example.net:7300"), parse(key("control.example.net:7300")))
+        assertEquals(KeyTarget("join.example.com"),
+            parse("latchet1_aebagbafaydqqcikbmga2dqpca.lropxugvofkmpwcqqufmu5pmde.join.example.com"))
+        assertNull(parse("latchet1."))
+        assertNull(parse("latchet1.!!"))
+        assertNull(parse(key("control.latchet.dev:7300").dropLast(9)))
+    }
+
     @Test fun oversizedDnsReplyInvitesTcpRetryWithOriginalQuestion() {
         val query = byteArrayOf(12, 34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1)
         val reply = udpAnswer(query, ByteArray(1600))
@@ -44,5 +69,78 @@ class StateTest {
         assertFalse(allows(172, 16, 11))
         assertFalse(allows(0, 0, 0))
         assertFalse(allows(8, 8, 32))
+    }
+
+    @Test fun fullTunnelCoversTheInternetAndLeavesTheLocalNetworkAlone() {
+        fun number(ip: String) = ip.split('.').fold(0L) { sum, part -> sum * 256 + part.toLong() }
+        fun covered(ip: String) = internetRoutes.count { (net, bits) -> number(ip) shr (32 - bits) == number(net) shr (32 - bits) }
+        for (ip in listOf("1.1.1.1", "8.8.8.8", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0",
+            "172.15.255.255", "172.32.0.0", "192.167.255.255", "192.169.0.0", "198.19.0.1", "223.255.255.255")) assertEquals(ip, 1, covered(ip))
+        for (ip in listOf("0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.1.1", "172.16.0.1", "172.31.255.255",
+            "192.168.1.1", "224.0.0.251", "255.255.255.255")) assertEquals(ip, 0, covered(ip))
+    }
+
+    @Test fun exitSwitchSaysWhereTrafficGoes() {
+        fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
+        val screen = Screen(Phase.CONNECTED, exits = listOf("gw1", "gw2"), exiting = true)
+        val up = screen.copy(peers = listOf(peer("gw1", false), peer("gw2", true)))
+        assertEquals(ExitState.Through("gw2"), exitState(up, true))
+        assertEquals(ExitState.Offered("gw2"), exitState(up.copy(exiting = false), false))
+        assertEquals(ExitState.Waiting, exitState(up.copy(exiting = false), true))
+        assertEquals(ExitState.Unreachable("gw1"), exitState(screen, true))
+        assertEquals(ExitState.Missing, exitState(Screen(Phase.CONNECTED), true))
+        assertEquals(ExitState.Waiting, exitState(Screen(), true))
+        assertNull(exitState(Screen(Phase.CONNECTED), false))
+    }
+
+    @Test fun powerModeIsForegroundOnlyWhenUiIsVisibleAndScreenIsOn() {
+        assertEquals(PowerMode.FOREGROUND, powerMode(uiVisible = true, screenInteractive = true))
+        assertEquals(PowerMode.BACKGROUND, powerMode(uiVisible = false, screenInteractive = true))
+        assertEquals(PowerMode.BACKGROUND, powerMode(uiVisible = true, screenInteractive = false))
+        assertEquals(PowerMode.BACKGROUND, powerMode(uiVisible = false, screenInteractive = false))
+        for (ui in listOf(true, false)) {
+            for (screen in listOf(true, false)) {
+                assertNotEquals(PowerMode.SILENT, powerMode(ui, screen))
+            }
+        }
+    }
+
+    @Test fun pollingBacksOffOnlyWhenScreenIsOff() {
+        assertEquals(SCREEN_ON_POLL_MS, pollIntervalMs(screenInteractive = true))
+        assertEquals(SCREEN_OFF_POLL_MS, pollIntervalMs(screenInteractive = false))
+    }
+
+    @Test fun briefBackgroundDipDoesNotSwitchOutOfForeground() = runBlocking {
+        val raw = MutableStateFlow(PowerMode.FOREGROUND)
+        val emitted = mutableListOf<PowerMode>()
+        val collector = launch {
+            raw.delayBackground(delayMs = 150L).collect { emitted += it }
+        }
+        delay(30)
+        raw.value = PowerMode.BACKGROUND
+        delay(40)
+        raw.value = PowerMode.FOREGROUND
+        delay(200)
+        collector.cancel()
+        assertEquals(listOf(PowerMode.FOREGROUND), emitted)
+    }
+
+    @Test fun sustainedBackgroundSwitchesAfterDelayAndReturnsImmediately() = runBlocking {
+        val raw = MutableStateFlow(PowerMode.FOREGROUND)
+        val emitted = mutableListOf<PowerMode>()
+        val collector = launch {
+            raw.delayBackground(delayMs = 100L).collect { emitted += it }
+        }
+        delay(30)
+        assertEquals(listOf(PowerMode.FOREGROUND), emitted)
+        raw.value = PowerMode.BACKGROUND
+        delay(40)
+        assertEquals(listOf(PowerMode.FOREGROUND), emitted)
+        delay(120)
+        assertEquals(listOf(PowerMode.FOREGROUND, PowerMode.BACKGROUND), emitted)
+        raw.value = PowerMode.FOREGROUND
+        delay(30)
+        assertEquals(listOf(PowerMode.FOREGROUND, PowerMode.BACKGROUND, PowerMode.FOREGROUND), emitted)
+        collector.cancel()
     }
 }

@@ -89,4 +89,14 @@
     <string name="full">网络的设备数已达上限，请联系网络管理员。</string>
     <string name="outdated">Latchet 版本太旧，请更新 App。</string>
     <string name="more">更多选项</string>
+    <string name="node_name">节点名称</string>
+    <string name="node_name_hint">其他设备用这个名字访问这台设备。</string>
+    <string name="node_address_hint">其他设备用 %s 访问这台设备。</string>
+    <string name="server">服务器</string>
+    <string name="exit_node">使用出口节点</string>
+    <string name="exit_off">打开后，这台设备经 %s 上网</string>
+    <string name="exit_on">正在经 %s 上网</string>
+    <string name="exit_unreachable">%s 不在线，现在上不了网。关掉开关可以恢复。</string>
+    <string name="exit_missing">网络里没有可用的出口节点，正在用这台设备自己的网络。</string>
+    <string name="exit_waiting">连接后生效</string>
 </resources>
