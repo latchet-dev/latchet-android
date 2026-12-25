@@ -7,12 +7,14 @@ import dev.latchet.Node
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
 import java.util.concurrent.Semaphore
+import java.util.concurrent.locks.LockSupport
 
 internal object Packet {
     external fun attach(node: Node, fd: Int): Long
+    external fun setTarget(handle: Long, tunFd: Int, dns: ByteArray?)
     external fun config(node: Node): String
     /** False while the queue is full; offer the same packet again. */
-    external fun input(handle: Long, bytes: ByteArray, length: Int): Boolean
+    external fun input(handle: Long, bytes: ByteBuffer, length: Int): Boolean
     external fun detach(handle: Long)
 }
 
@@ -80,34 +82,87 @@ private fun writePacket(fd: FileDescriptor, data: ByteArray, length: Int) {
     }
 }
 
+internal const val MAX_FAST_RETRIES = 5
+private const val MAX_OUTBOUND_BURST = 16
+
+internal fun retryBackoffNanos(attempt: Int): Long = when (attempt) {
+    0 -> 0L
+    1 -> 50_000L
+    2 -> 100_000L
+    3 -> 250_000L
+    4 -> 500_000L
+    else -> -1L
+}
+
 /** Carries packets until [wake] is closed or written to. True when it was written to. */
 internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescriptor,
                   handle: Long, dns: ByteArray, mtu: Int): Boolean {
     val poll = arrayOf(tun, replies, wake).map {
         StructPollfd().apply { fd = it; events = OsConstants.POLLIN.toShort() }
     }.toTypedArray()
-    val outbound = ByteArray(mtu)
+    val outbound = ByteBuffer.allocateDirect(mtu)
     val inbound = ByteArray(mtu)
     val forwarder = Forwarder(tun)
     // A packet the library had no room for. The tun is not read again until
     // it is taken, so the system holds the rest instead of losing it.
     var waiting = 0
+    var retries = 0
     try {
         while (true) {
+            val backoff = if (waiting == 0) -1L else retryBackoffNanos(retries)
             poll[0].events = if (waiting == 0) OsConstants.POLLIN.toShort() else 0
-            Os.poll(poll, if (waiting == 0) -1 else 1)
+            val timeout = when {
+                waiting == 0 -> -1
+                backoff < 0L -> 1
+                else -> 0
+            }
+            val ready = try {
+                Os.poll(poll, timeout)
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.EINTR) continue
+                throw e
+            }
             if (poll[2].revents.toInt() != 0) return Os.read(wake, ByteArray(16), 0, 16) > 0
             if (poll[1].revents.toInt() != 0) {
-                val count = Os.read(replies, inbound, 0, mtu)
-                check(count > 0)
-                if (refused(inbound, count, dns)) forwarder.resolve(inbound.copyOf(count))
-                else writePacket(tun, inbound, count)
+                val count = try {
+                    Os.read(replies, inbound, 0, mtu)
+                } catch (e: ErrnoException) {
+                    if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) 0 else throw e
+                }
+                if (count > 0 && refused(inbound, count, dns)) {
+                    forwarder.resolve(inbound.copyOf(count))
+                }
             }
-            if (waiting == 0 && poll[0].revents.toInt() != 0) {
-                waiting = Os.read(tun, outbound, 0, mtu)
-                check(waiting > 0)
+            if (waiting > 0) {
+                if (ready == 0 && backoff >= 0L) {
+                    if (backoff == 0L) Thread.yield() else LockSupport.parkNanos(backoff)
+                }
+                if (Packet.input(handle, outbound, waiting)) {
+                    waiting = 0
+                    retries = 0
+                } else if (retries < MAX_FAST_RETRIES) {
+                    retries++
+                }
+            } else if (poll[0].revents.toInt() != 0) {
+                var burst = 0
+                while (burst < MAX_OUTBOUND_BURST) {
+                    outbound.clear()
+                    val count = try {
+                        Os.read(tun, outbound)
+                    } catch (e: ErrnoException) {
+                        if (e.errno == OsConstants.EAGAIN) break
+                        if (e.errno == OsConstants.EINTR) continue
+                        throw e
+                    }
+                    if (count <= 0) break
+                    if (!Packet.input(handle, outbound, count)) {
+                        waiting = count
+                        retries = 0
+                        break
+                    }
+                    burst++
+                }
             }
-            if (waiting > 0 && Packet.input(handle, outbound, waiting)) waiting = 0
         }
     } finally {
         forwarder.close()
