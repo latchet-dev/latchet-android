@@ -50,7 +50,7 @@ class Tunnel : VpnService() {
             disconnect()
             return START_NOT_STICKY
         }
-        if (job != null) return START_STICKY
+        if (job != null) return START_NOT_STICKY
         val channel = NotificationChannel("vpn", "Latchet", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         startForeground(1, Notification.Builder(this, "vpn").setSmallIcon(R.drawable.notify)
@@ -63,29 +63,17 @@ class Tunnel : VpnService() {
         Connection.networkName = null
         Connection.key = null
         Connection.requestedName = null
-        val nodeDir = File(noBackupFilesDir, "node")
-        if (key == null && !hasEnrolledNode(nodeDir)) {
-            if (!Connection.screen.value.idle) {
-                updateScreen(Connection.screen.value.copy(phase = Phase.OFFLINE, code = null, peers = emptyList()))
-            } else {
-                QuickTile.requestUpdate(this)
-            }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
-        }
         val pipe = ParcelFileDescriptor.createPipe()
         wake = pipe[1]
         val ui = Connection.screen
-        updateScreen(ui.value.copy(phase = Phase.CONNECTING, code = null))
-        QuickTile.requestUpdate(this)
+        ui.value = ui.value.copy(phase = Phase.CONNECTING, code = null)
         registerScreenReceiver()
         job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
             var end = Phase.OFFLINE
             var code: String? = null
             try {
                 withContext(Dispatchers.IO) {
-                    Latchet.up(key, nodeDir, name).use { node ->
+                    Latchet.up(key, File(noBackupFilesDir, "node"), name).use { node ->
                         val initialMode = powerMode(Connection.uiVisible.value, screenInteractive.value)
                         node.setPowerMode(initialMode)
                         val status = node.status()
@@ -113,12 +101,12 @@ class Tunnel : VpnService() {
                     wake?.close()
                     wake = null
                     job = null
-                    updateScreen(ui.value.copy(phase = end, code = code, peers = emptyList()))
+                    ui.value = ui.value.copy(phase = end, code = code, peers = emptyList())
                     stopSelf()
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private suspend fun serve(
@@ -185,8 +173,8 @@ class Tunnel : VpnService() {
                                     label = it
                                     getSharedPreferences("network", MODE_PRIVATE).edit().putString("displayName", it).apply()
                                 }
-                                updateScreen(Screen(phase, status.name, label, suffix, status.ip6,
-                                    status.peers, status.code, exits, exiting))
+                                Connection.screen.value = Screen(phase, status.name, label, suffix, status.ip6,
+                                    status.peers, status.code, exits, exiting)
                                 val interactive = screenInteractive.value
                                 val interval = pollIntervalMs(interactive)
                                 if (interactive) delay(interval)
@@ -243,23 +231,15 @@ class Tunnel : VpnService() {
         return builder
     }
 
-    private fun updateScreen(next: Screen) {
-        val prev = Connection.screen.value
-        Connection.screen.value = next
-        if (prev.phase != next.phase || prev.network != next.network || prev.suffix != next.suffix) {
-            QuickTile.requestUpdate(this)
-        }
-    }
-
     private fun disconnect() {
         if (job == null) {
             if (!Connection.screen.value.idle) {
-                updateScreen(Connection.screen.value.copy(phase = Phase.OFFLINE, peers = emptyList()))
+                Connection.screen.value = Connection.screen.value.copy(phase = Phase.OFFLINE, peers = emptyList())
             }
             stopSelf()
             return
         }
-        updateScreen(Connection.screen.value.copy(phase = Phase.STOPPING))
+        Connection.screen.value = Connection.screen.value.copy(phase = Phase.STOPPING)
         job?.cancel()
         wake?.close()
     }

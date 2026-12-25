@@ -82,7 +82,6 @@ private fun deleteNetwork(context: Context): Boolean {
     // Before Android 11, clear() does not tell listeners about the change.
     prefs.edit().apply { prefs.all.keys.forEach(::remove) }.apply()
     Connection.screen.value = Screen()
-    QuickTile.requestUpdate(context)
     return true
 }
 
@@ -162,10 +161,7 @@ class Main : ComponentActivity() {
     /** Drops the last failure's message before another attempt to join. */
     private fun clearFailure() {
         model.problem = null
-        if (Connection.screen.value.phase == Phase.ERROR) {
-            Connection.screen.value = Screen()
-            QuickTile.requestUpdate(this)
-        }
+        if (Connection.screen.value.phase == Phase.ERROR) Connection.screen.value = Screen()
     }
 
     private fun scan() {

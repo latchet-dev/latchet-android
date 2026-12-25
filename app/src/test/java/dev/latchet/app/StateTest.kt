@@ -278,6 +278,31 @@ class StateTest {
         assertEquals(TileAction.OPEN_APP, tileClickAction(Screen(phase = Phase.ERROR), enrolled = false, vpnConsented = false))
     }
 
+    @Test fun freshProcessWithSavedNetworkShowsOfflineTileAndStartsOnTap() {
+        val dir = Files.createTempDirectory("latchet-fresh-tile-test").toFile()
+        try {
+            File(dir, "node.key").writeBytes(ByteArray(32))
+            File(dir, "state.json").writeText("{}")
+
+            val screen = Connection.screen.value
+            assertEquals(Screen(), screen)
+            assertEquals(Phase.OFFLINE, screen.phase)
+            assertTrue(hasEnrolledNode(dir))
+
+            val presentation = tilePresentation(
+                screen = screen,
+                enrolled = hasEnrolledNode(dir),
+                savedName = "Studio",
+                savedSuffix = "studio-2",
+            )
+            assertEquals(TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_offline), presentation)
+            assertEquals(TileAction.START, tileClickAction(screen, enrolled = hasEnrolledNode(dir), vpnConsented = true))
+            assertEquals(TileAction.OPEN_APP, tileClickAction(screen, enrolled = hasEnrolledNode(dir), vpnConsented = false))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun hasEnrolledNodeRequiresBothStateAndKeyFiles() {
         val dir = Files.createTempDirectory("latchet-node-test").toFile()
         try {

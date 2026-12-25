@@ -1,8 +1,6 @@
 package dev.latchet.app
 
 import android.app.PendingIntent
-import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.VpnService
@@ -99,15 +97,5 @@ class QuickTile : TileService() {
             TileStatus.INACTIVE -> Tile.STATE_INACTIVE
         }
         tile.updateTile()
-    }
-
-    companion object {
-        fun requestUpdate(context: Context) {
-            try {
-                requestListeningState(context, ComponentName(context, QuickTile::class.java))
-            } catch (_: Exception) {
-                // SystemUI may reject updates before the tile is added or on restricted profiles.
-            }
-        }
     }
 }
