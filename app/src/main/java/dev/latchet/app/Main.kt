@@ -99,6 +99,7 @@ class Main : ComponentActivity() {
     private val join by viewModels<Join>()
     private var signIn by mutableStateOf<SignIn>(SignIn.Preparing)
     private var loginJob: Job? = null
+    private var forgetting by mutableStateOf(false)
 
     private val vpnConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode != RESULT_OK) {
@@ -181,6 +182,23 @@ class Main : ComponentActivity() {
         return true
     }
 
+    private fun forgetNetwork() {
+        if (forgetting) return
+        problem = null
+        if (Connection.screen.value.idle) {
+            problem = if (forget()) null else R.string.forget_failed
+            return
+        }
+        forgetting = true
+        lifecycleScope.launch {
+            try {
+                problem = if (disconnectAndForget(Connection.screen, ::stop, ::forget)) null else R.string.forget_failed
+            } finally {
+                forgetting = false
+            }
+        }
+    }
+
     private fun sign() {
         clearFailure()
         signIn = SignIn.Preparing
@@ -200,16 +218,6 @@ class Main : ComponentActivity() {
                 }
             }
         }
-    }
-
-    private fun failure(code: String?) = when (code) {
-        "node_removed" -> R.string.removed
-        "node_expired" -> R.string.expired
-        "join_secret_required", "join_secret_invalid", "join_secret_expired", "join_secret_revoked",
-        "join_secret_exhausted", "invalid_join_token" -> R.string.key_dead
-        "node_limit" -> R.string.full
-        "version_unsupported" -> R.string.outdated
-        else -> R.string.failure
     }
 
     @Composable
@@ -339,11 +347,9 @@ class Main : ComponentActivity() {
     private fun Status(screen: Screen, name: String, network: String, snack: SnackbarHostState) {
         val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         val copy = Copier(snack)
-        val scope = rememberCoroutineScope()
-        val forgetOff = stringResource(R.string.forget_off)
         var menu by remember { mutableStateOf(false) }
         var confirming by remember { mutableStateOf(false) }
-        val idle = !screen.active && screen.phase != Phase.STOPPING
+        val idle = screen.idle
         val error = problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
         Scaffold(
             modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -357,9 +363,10 @@ class Main : ComponentActivity() {
                         DropdownMenu(menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.forget)) },
+                                enabled = !forgetting,
                                 onClick = {
                                     menu = false
-                                    if (idle) confirming = true else scope.launch { snack.showSnackbar(forgetOff) }
+                                    if (!forgetting) confirming = true
                                 },
                             )
                         }
@@ -368,7 +375,7 @@ class Main : ComponentActivity() {
             },
         ) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
-                item { Switchboard(screen, error) }
+                item { Switchboard(screen, error) { if (!forgetting) confirming = true } }
                 item {
                     ListItem(
                         overlineContent = { Text(stringResource(R.string.node)) },
@@ -409,12 +416,12 @@ class Main : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = { confirming = false },
                 title = { Text(stringResource(R.string.forget_title)) },
-                text = { Text(stringResource(R.string.forget_hint)) },
+                text = { Text(stringResource(if (idle) R.string.forget_hint else R.string.forget_hint_active)) },
                 confirmButton = {
                     TextButton(
                         onClick = {
                             confirming = false
-                            problem = if (forget()) null else R.string.forget_failed
+                            forgetNetwork()
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     ) { Text(stringResource(R.string.forget)) }
@@ -456,8 +463,18 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Switchboard(screen: Screen, error: Int?) {
+    private fun Switchboard(screen: Screen, error: Int?, onForget: () -> Unit) {
         val on = screen.active
+        val busy = screen.phase == Phase.CONNECTING || screen.phase == Phase.STOPPING
+        val enabled = screen.phase != Phase.STOPPING && !forgetting
+        val cause = if (screen.phase == Phase.CONNECTING) reconnectCause(screen.code) else null
+        val inlineForget = requiresForget(screen)
+        val subtitle = when (screen.phase) {
+            Phase.CONNECTED -> R.string.connected
+            Phase.CONNECTING -> if (cause != null) R.string.reconnecting else R.string.connecting
+            Phase.STOPPING -> R.string.stopping
+            else -> R.string.offline
+        }
         val container by animateColorAsState(
             if (screen.phase == Phase.CONNECTED) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
             tween(260), label = "vpn",
@@ -471,32 +488,53 @@ class Main : ComponentActivity() {
             shape = RoundedCornerShape(28.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             onClick = toggle,
-            enabled = screen.phase != Phase.STOPPING,
+            enabled = enabled,
         ) {
             Row(Modifier.padding(horizontal = 24.dp, vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.vpn), style = MaterialTheme.typography.titleLarge)
-                    AnimatedContent(screen.phase, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "phase") {
+                    AnimatedContent(subtitle, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "phase") {
                         Text(
-                            stringResource(when (it) {
-                                Phase.CONNECTED -> R.string.connected
-                                Phase.CONNECTING -> R.string.connecting
-                                Phase.STOPPING -> R.string.stopping
-                                else -> R.string.offline
-                            }),
+                            stringResource(it),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (it == R.string.reconnecting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                Switch(on, onCheckedChange = { toggle() }, enabled = screen.phase != Phase.STOPPING)
+                Switch(on, onCheckedChange = { toggle() }, enabled = enabled)
             }
-            AnimatedVisibility(error != null) {
+            AnimatedVisibility(cause != null) {
                 Text(
-                    error?.let { stringResource(it) }.orEmpty(),
-                    color = MaterialTheme.colorScheme.error,
+                    cause?.let { stringResource(it) }.orEmpty(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 20.dp),
+                )
+            }
+            AnimatedVisibility(error != null) {
+                Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = if (inlineForget) 12.dp else 20.dp)) {
+                    Text(
+                        error?.let { stringResource(it) }.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (inlineForget) {
+                        TextButton(
+                            onClick = onForget,
+                            enabled = !forgetting,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(top = 4.dp).offset(x = (-8).dp),
+                        ) {
+                            Text(stringResource(R.string.forget))
+                        }
+                    }
+                }
+            }
+            AnimatedVisibility(busy) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 )
             }
         }
@@ -733,7 +771,7 @@ class Main : ComponentActivity() {
                         Phase.CONNECTED -> Check(Level.PASS, R.string.check_server, stringResource(R.string.connected))
                         Phase.CONNECTING -> Check(Level.WARN, R.string.check_server,
                             stringResource(if (screen.code == null) R.string.connecting else R.string.reconnecting),
-                            screen.code?.let { stringResource(if (failure(it) == R.string.failure) R.string.server_unreachable else failure(it)) })
+                            reconnectCause(screen.code)?.let { stringResource(it) })
                         Phase.ERROR -> Check(Level.FAIL, R.string.check_server, stringResource(R.string.offline), stringResource(failure(screen.code)))
                         else -> Check(Level.IDLE, R.string.check_server, stringResource(R.string.offline), stringResource(R.string.check_off_hint))
                     }

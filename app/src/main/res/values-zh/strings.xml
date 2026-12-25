@@ -21,7 +21,7 @@
     <string name="forget">忘记网络</string>
     <string name="forget_title">忘记这个网络？</string>
     <string name="forget_hint">这台设备会退出网络，之后要用需要重新加入。</string>
-    <string name="forget_off">关闭 VPN 后才能忘记网络。</string>
+    <string name="forget_hint_active">这会断开 VPN 并让这台设备退出网络，之后要用需要重新加入。</string>
     <string name="aim">对准二维码</string>
     <string name="invalid">这不是加入密钥。加入密钥以 latchet1 开头。</string>
     <string name="forget_failed">没能删除这台设备上保存的网络，请重试。</string>
