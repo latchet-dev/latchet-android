@@ -8,7 +8,7 @@ Connect Android 10 or later to a Latchet network. The system VPN routes Latchet 
 
 Download `latchet-arm64-v8a.apk` from [Releases](https://github.com/latchet-dev/latchet-android/releases) for a 64-bit ARM device. Choose `latchet-universal.apk` if unsure. Open the APK and follow Android’s installation prompts.
 
-Sign in with Latchet, scan a QR code or paste a join key. Allow the VPN when prompted. Disconnect to keep the identity for later or choose “Forget this network” to delete it from the device.
+Sign in with Latchet, scan a QR code or paste a join key. Allow the VPN when prompted. Disconnect to keep the identity for later or choose “Forget network” to delete it from the device.
 
 ## Build from source
 
