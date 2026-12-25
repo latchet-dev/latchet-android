@@ -90,6 +90,7 @@
     <string name="troubleshooting_url">https://docs.latchet.dev/zh/troubleshooting</string>
     <string name="removed">这台设备已被移出网络。忘记网络后可以重新加入。</string>
     <string name="expired">这台设备在网络中的有效期已过。忘记网络后重新加入。</string>
+    <string name="key_unreadable">这个加入密钥不完整，请重新复制整段后再试。</string>
     <string name="key_dead">这个加入密钥已失效，请向网络管理员要一个新的。</string>
     <string name="full">网络的设备数已达上限，请联系网络管理员。</string>
     <string name="outdated">Latchet 版本太旧，请更新 App。</string>

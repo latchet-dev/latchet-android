@@ -153,6 +153,7 @@ class StateTest {
         assertEquals(R.string.removed, reconnectCause("node_removed"))
         assertEquals(R.string.expired, reconnectCause("node_expired"))
         assertEquals(R.string.key_dead, reconnectCause("join_secret_expired"))
+        assertEquals(R.string.key_unreadable, reconnectCause("invalid_join_token"))
         assertEquals(R.string.full, reconnectCause("node_limit"))
         assertEquals(R.string.outdated, reconnectCause("version_unsupported"))
     }

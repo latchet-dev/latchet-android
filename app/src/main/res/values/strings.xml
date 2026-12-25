@@ -90,6 +90,7 @@
     <string name="troubleshooting_url">https://docs.latchet.dev/troubleshooting</string>
     <string name="removed">This device was removed from the network. Forget the network, then join again.</string>
     <string name="expired">This device’s membership in the network expired. Forget the network, then join again.</string>
+    <string name="key_unreadable">This join key is incomplete. Copy the whole key and try again.</string>
     <string name="key_dead">This join key no longer works. Ask the network’s admin for a new one.</string>
     <string name="full">The network has reached its device limit. Contact the network’s admin.</string>
     <string name="outdated">This version of Latchet is too old. Update the app.</string>
