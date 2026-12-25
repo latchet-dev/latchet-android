@@ -156,6 +156,10 @@ class Main : ComponentActivity() {
         }
     }
 
+    private fun openTroubleshooting(code: String?) {
+        openUrl(troubleshootingUrl(getString(R.string.troubleshooting_url), code))
+    }
+
     private fun openUrl(url: String) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -337,7 +341,7 @@ class Main : ComponentActivity() {
                                         }
                                     }
                                     TextButton(
-                                        onClick = { openUrl(troubleshootingUrl(errorCode)) },
+                                        onClick = { openTroubleshooting(errorCode) },
                                         contentPadding = PaddingValues(horizontal = 0.dp),
                                     ) {
                                         Text(stringResource(R.string.troubleshooting))
@@ -543,7 +547,7 @@ class Main : ComponentActivity() {
                             }
                         }
                         TextButton(
-                            onClick = { openUrl(troubleshootingUrl(errorCode)) },
+                            onClick = { openTroubleshooting(errorCode) },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         ) {
                             Text(stringResource(R.string.troubleshooting))
@@ -793,15 +797,7 @@ class Main : ComponentActivity() {
                         headlineContent = { Text(stringResource(R.string.troubleshooting)) },
                         supportingContent = { Text(stringResource(R.string.troubleshooting_hint)) },
                         leadingContent = { Glyph(R.drawable.ic_diagnose) },
-                        modifier = Modifier.clickable { openUrl(troubleshootingUrl(code)) },
-                    )
-                }
-                item {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.service_status)) },
-                        supportingContent = { Text(stringResource(R.string.service_status_hint)) },
-                        leadingContent = { Glyph(R.drawable.ic_pass) },
-                        modifier = Modifier.clickable { openUrl(STATUS_URL) },
+                        modifier = Modifier.clickable { openTroubleshooting(code) },
                     )
                 }
             }

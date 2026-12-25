@@ -73,10 +73,6 @@ internal data class Screen(
     val idle get() = !active && phase != Phase.STOPPING
 }
 
-internal const val DOCS_BASE_URL = "https://docs.latchet.dev"
-internal const val TROUBLESHOOTING_URL = "$DOCS_BASE_URL/troubleshooting"
-internal const val STATUS_URL = "https://status.latchet.dev"
-
 private val GROUPED_TROUBLESHOOTING_ANCHORS = mapOf(
     "join_secret_invalid" to "join_secret_invalid-invalid_join_token",
     "invalid_join_token" to "join_secret_invalid-invalid_join_token",
@@ -86,10 +82,11 @@ private val GROUPED_TROUBLESHOOTING_ANCHORS = mapOf(
 )
 
 /** Maps a node error code to its troubleshooting page anchor, matching latchet-cli's docs_link.rs. */
-internal fun troubleshootingUrl(code: String?): String {
-    val normalized = code?.trim()?.takeIf { it.isNotEmpty() } ?: return TROUBLESHOOTING_URL
+internal fun troubleshootingUrl(baseUrl: String, code: String?): String {
+    val base = baseUrl.trimEnd('/')
+    val normalized = code?.trim()?.takeIf { it.isNotEmpty() } ?: return base
     val anchor = GROUPED_TROUBLESHOOTING_ANCHORS[normalized] ?: normalized
-    return "$TROUBLESHOOTING_URL#$anchor"
+    return "$base#$anchor"
 }
 
 internal fun failure(code: String?) = when (code) {
