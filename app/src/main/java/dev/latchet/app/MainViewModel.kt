@@ -117,6 +117,8 @@ internal class MainViewModel internal constructor(
         get() = testScope ?: viewModelScope
 
     fun go(next: Route) {
+        // A sign-in error belongs to that page; other errors follow the user home.
+        if (route == Route.Sign && next != Route.Sign) problem = null
         if (next != Route.Sign) {
             loginSeq++
             loginJob?.cancel()

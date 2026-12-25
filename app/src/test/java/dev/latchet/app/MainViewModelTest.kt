@@ -139,6 +139,24 @@ class MainViewModelTest {
         assertEquals(R.string.denied, model.problem)
     }
 
+    @Test fun leavingSignClearsItsError() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            runLogin = { SignIn.Ready("latchet1.secret", "pixel-9", "Studio") },
+        )
+        try {
+            model.startSignIn()
+            model.problem = R.string.denied
+            model.go(Route.Home)
+            assertNull(model.problem)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun peerProbeValidatesPortAndNodeAndCompletesWithElapsedTime() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         var clock = 1000L

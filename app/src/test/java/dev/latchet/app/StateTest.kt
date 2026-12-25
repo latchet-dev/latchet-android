@@ -214,4 +214,19 @@ class StateTest {
         assertEquals(0, stopped)
         assertEquals(1, deleted)
     }
+
+    @Test fun scannerFailureUsesUnavailableMessageInsteadOfPermissionMessage() {
+        assertEquals(R.string.camera_unavailable, scanProblem(ScanResult.Unavailable))
+        assertNotEquals(R.string.camera, scanProblem(ScanResult.Unavailable))
+        assertEquals(R.string.invalid, scanProblem(ScanResult.Decoded("not-a-key")))
+        assertNull(scanProblem(ScanResult.Decoded("  latchet1.payload  ")))
+        assertNull(scanProblem(ScanResult.Decoded("latchet1_token")))
+    }
+
+    @Test fun openSettingsActionOnlyAppearsForCameraPermissionDenial() {
+        assertTrue(showCameraSettings(R.string.camera))
+        assertFalse(showCameraSettings(R.string.camera_unavailable))
+        assertFalse(showCameraSettings(R.string.denied))
+        assertFalse(showCameraSettings(null))
+    }
 }
