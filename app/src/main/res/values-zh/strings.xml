@@ -101,4 +101,8 @@
     <string name="exit_unreachable">%s 不在线，现在上不了网。关掉开关可以恢复。</string>
     <string name="exit_missing">网络里没有可用的出口节点，正在用这台设备自己的网络。</string>
     <string name="exit_waiting">连接后生效</string>
+    <string name="networks">网络</string>
+    <string name="switch_network">切换网络</string>
+    <string name="add_network">添加网络</string>
+    <string name="active_network">当前</string>
 </resources>

@@ -107,6 +107,8 @@ internal class MainViewModel internal constructor(
         private set
     var forgetting by mutableStateOf(false)
         private set
+    var switching by mutableStateOf(false)
+        private set
 
     private var loginJob: Job? = null
     private var loginSeq = 0L
@@ -169,7 +171,7 @@ internal class MainViewModel internal constructor(
     }
 
     fun forgetNetwork(screens: StateFlow<Screen>, stop: () -> Unit, delete: () -> Boolean) {
-        if (forgetting) return
+        if (forgetting || switching) return
         problem = null
         forgetting = true
         scope.launch(mainDispatcher) {
@@ -177,6 +179,41 @@ internal class MainViewModel internal constructor(
                 if (!disconnectAndForget(screens, stop, { delete() })) problem = R.string.forget_failed
             } finally {
                 forgetting = false
+            }
+        }
+    }
+
+    fun switchProfile(
+        screens: StateFlow<Screen>,
+        stop: () -> Unit,
+        switchTo: () -> Boolean,
+        restart: () -> Unit,
+    ) {
+        if (forgetting || switching) return
+        problem = null
+        switching = true
+        scope.launch(mainDispatcher) {
+            try {
+                stopAndSwitch(screens, stop, { switchTo() }, restart)
+            } finally {
+                switching = false
+            }
+        }
+    }
+
+    fun connectAfterStop(
+        screens: StateFlow<Screen>,
+        stop: () -> Unit,
+        connect: () -> Unit,
+    ) {
+        if (forgetting || switching) return
+        problem = null
+        switching = true
+        scope.launch(mainDispatcher) {
+            try {
+                stopAndRun(screens, stop, connect)
+            } finally {
+                switching = false
             }
         }
     }

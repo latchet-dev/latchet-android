@@ -30,6 +30,7 @@ internal object Connection {
     var key: String? = null
     var requestedName: String? = null
     var networkName: String? = null
+    var profileId: String? = null
     /** The running node, for connection tests from the screen. */
     @Volatile var node: Node? = null
     /** Makes the running VPN read the exit node switch again. */
@@ -51,6 +52,8 @@ class Tunnel : VpnService() {
             return START_NOT_STICKY
         }
         if (job != null) return START_NOT_STICKY
+        val store = ProfileStore.from(this)
+        store.migrateLegacyIfNeeded()
         val channel = NotificationChannel("vpn", "Latchet", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         startForeground(1, Notification.Builder(this, "vpn").setSmallIcon(R.drawable.notify)
@@ -60,9 +63,16 @@ class Tunnel : VpnService() {
         val key = Connection.key
         val name = Connection.requestedName ?: key?.let { deviceName(android.os.Build.MODEL) }
         val network = Connection.networkName
+        val explicitProfileId = intent?.getStringExtra(EXTRA_PROFILE_ID)?.takeIf(::validProfileId)
+            ?: Connection.profileId?.takeIf(::validProfileId)
+        val profileId = explicitProfileId
+            ?: if (key != null) store.generateProfileId(network)
+            else store.activeProfile()?.id ?: DEFAULT_PROFILE_ID
+        val isNewProfile = key != null && store.get(profileId) == null
         Connection.networkName = null
         Connection.key = null
         Connection.requestedName = null
+        Connection.profileId = null
         val pipe = ParcelFileDescriptor.createPipe()
         wake = pipe[1]
         val ui = Connection.screen
@@ -71,24 +81,38 @@ class Tunnel : VpnService() {
         job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
             var end = Phase.OFFLINE
             var code: String? = null
+            var registered = false
+            val dir = profileDir(noBackupFilesDir, profileId)
             try {
                 withContext(Dispatchers.IO) {
-                    Latchet.up(key, File(noBackupFilesDir, "node"), name).use { node ->
+                    dir.mkdirs()
+                    Latchet.up(key, dir, name).use { node ->
                         val initialMode = powerMode(Connection.uiVisible.value, screenInteractive.value)
                         node.setPowerMode(initialMode)
                         val status = node.status()
-                        val prefs = getSharedPreferences("network", MODE_PRIVATE)
+                        val existing = store.get(profileId)
                         // A server that keeps no panel name leaves the one browser approval gave, if any.
                         val displayName = status.network?.name
-                            ?: if (key == null) prefs.getString("displayName", null) else network
-                        prefs.edit()
-                            .putString("name", status.name)
-                            .putString("displayName", displayName)
-                            .putString("suffix", status.network?.suffix).apply()
-                        serve(node, pipe[0], displayName.orEmpty(), initialMode) { code = it }
+                            ?: if (key == null) existing?.displayName else network
+                        store.upsert(
+                            Profile(
+                                id = profileId,
+                                name = status.name,
+                                displayName = displayName,
+                                suffix = status.network?.suffix,
+                                exit = existing?.exit ?: false,
+                                autostart = existing?.autostart ?: false,
+                            ),
+                            makeActive = true,
+                        )
+                        registered = true
+                        serve(node, pipe[0], displayName.orEmpty(), initialMode, profileId, store) { code = it }
                     }
                 }
             } catch (e: Exception) {
+                if (isNewProfile && !registered) {
+                    dir.deleteRecursively()
+                }
                 if (isActive) {
                     end = Phase.ERROR
                     if (e is LatchetException) code = e.code
@@ -114,6 +138,8 @@ class Tunnel : VpnService() {
         stop: ParcelFileDescriptor,
         network: String,
         initialMode: PowerMode,
+        profileId: String,
+        store: ProfileStore,
         failed: (String?) -> Unit,
     ) {
         val read = FileDescriptor()
@@ -138,7 +164,7 @@ class Tunnel : VpnService() {
                     val data = JSONObject(config)
                     val exits = data.optJSONObject("exit")?.getJSONArray("via")
                         ?.let { via -> List(via.length()) { via.getString(it) } }.orEmpty()
-                    val wanted = exitWanted()
+                    val wanted = exitWanted(store, profileId)
                     val exiting = wanted && exits.isNotEmpty()
                     val suffix = data.getString("suffix")
                     val next = builder(data, exiting)
@@ -171,7 +197,7 @@ class Tunnel : VpnService() {
                                 ensureActive()
                                 status.network?.name?.takeIf { it != label }?.let {
                                     label = it
-                                    getSharedPreferences("network", MODE_PRIVATE).edit().putString("displayName", it).apply()
+                                    store.updateDisplayName(profileId, it)
                                 }
                                 Connection.screen.value = Screen(phase, status.name, label, suffix, status.ip6,
                                     status.peers, status.code, exits, exiting)
@@ -183,7 +209,7 @@ class Tunnel : VpnService() {
                         }
                         monitor.invokeOnCompletion { if (it != null && it !is CancellationException) wake?.close() }
                         // The switch can change while the interface is being set up.
-                        if (wanted != exitWanted()) reload()
+                        if (wanted != exitWanted(store, profileId)) reload()
                         pump(current.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
                             handle, InetAddress.getByName(data.getString("dns")).address, data.getInt("mtu"))
                             .also {
@@ -200,7 +226,12 @@ class Tunnel : VpnService() {
         } }
     }
 
-    private fun exitWanted() = getSharedPreferences("network", MODE_PRIVATE).getBoolean("exit", false)
+    private fun exitWanted(store: ProfileStore, profileId: String) =
+        store.get(profileId)?.exit ?: false
+
+    companion object {
+        const val EXTRA_PROFILE_ID = "profile_id"
+    }
 
     private fun reload() {
         try {

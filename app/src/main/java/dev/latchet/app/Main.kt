@@ -44,6 +44,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
@@ -75,20 +77,17 @@ private fun stopTunnel(context: Context) {
     context.startService(Intent(context, Tunnel::class.java).setAction("stop"))
 }
 
-/** Removes the node's identity and settings. The tunnel must no longer be running. */
-private fun deleteNetwork(context: Context): Boolean {
-    if (!File(context.noBackupFilesDir, "node").deleteRecursively()) return false
-    val prefs = context.getSharedPreferences("network", Context.MODE_PRIVATE)
-    // Before Android 11, clear() does not tell listeners about the change.
-    prefs.edit().apply { prefs.all.keys.forEach(::remove) }.apply()
+/** Removes one saved profile's identity and settings. The tunnel must no longer be running. */
+private fun deleteProfile(context: Context, profileId: String): Boolean {
+    val store = ProfileStore.from(context)
+    if (!store.deleteProfile(profileId)) return false
     Connection.screen.value = Screen()
     return true
 }
 
-private data class SavedNetwork(val name: String, val displayName: String?, val suffix: String?)
-
 class Main : ComponentActivity() {
-    private val prefs by lazy { getSharedPreferences("network", MODE_PRIVATE) }
+    private val profilePrefs by lazy { getSharedPreferences(PROFILES_PREFS_NAME, MODE_PRIVATE) }
+    private val profileStore by lazy { ProfileStore.from(this) }
     private val model by viewModels<MainViewModel>()
     private val join by viewModels<Join>()
 
@@ -98,7 +97,7 @@ class Main : ComponentActivity() {
             model.problem = R.string.denied
         }
         // If the process died while Android asked, the key went with it and there is nothing to connect.
-        else if (join.pending != null || prefs.contains("name")) connect()
+        else if (join.pending != null || profileStore.activeProfile()?.name?.isNotBlank() == true) connect()
     }
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -107,6 +106,7 @@ class Main : ComponentActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        profileStore.migrateLegacyIfNeeded()
         enableEdgeToEdge()
         setContent { LatchetTheme { App() } }
     }
@@ -136,15 +136,31 @@ class Main : ComponentActivity() {
         if (prompt == null) connect() else vpnConsent.launch(prompt)
     }
 
+    private fun launchTunnel(pending: PendingJoin?, profileId: String?) {
+        Connection.screen.value = Screen(phase = Phase.CONNECTING)
+        Connection.key = pending?.key
+        Connection.requestedName = pending?.name
+        Connection.networkName = pending?.network
+        Connection.profileId = profileId
+        val intent = Intent(this, Tunnel::class.java)
+        if (profileId != null) intent.putExtra(Tunnel.EXTRA_PROFILE_ID, profileId)
+        startForegroundService(intent)
+    }
+
     private fun connect() {
+        val pending = join.pending
+        join.pending = null
         join.close()
         go(Route.Home)
-        Connection.screen.value = Connection.screen.value.copy(phase = Phase.CONNECTING)
-        Connection.key = join.pending?.key
-        Connection.requestedName = join.pending?.name
-        Connection.networkName = join.pending?.network
-        join.pending = null
-        startForegroundService(Intent(this, Tunnel::class.java))
+        val targetId = if (pending != null) null else profileStore.activeProfile()?.id
+        if (!Connection.screen.value.idle) {
+            val app = applicationContext
+            model.connectAfterStop(Connection.screen, { stopTunnel(app) }) {
+                launchTunnel(pending, targetId)
+            }
+        } else {
+            launchTunnel(pending, targetId)
+        }
     }
 
     private fun openAppSettings() {
@@ -170,10 +186,32 @@ class Main : ComponentActivity() {
         else cameraPermission.launch(Manifest.permission.CAMERA)
     }
 
-    private fun forgetNetwork() {
+    private fun forgetNetwork(profileId: String) {
         // The model outlives this activity, so the work must not hold on to it.
         val app = applicationContext
-        model.forgetNetwork(Connection.screen, { stopTunnel(app) }, { deleteNetwork(app) })
+        model.forgetNetwork(Connection.screen, { stopTunnel(app) }, { deleteProfile(app, profileId) })
+    }
+
+    private fun switchProfile(profileId: String) {
+        val app = applicationContext
+        model.switchProfile(
+            screens = Connection.screen,
+            stop = { stopTunnel(app) },
+            switchTo = {
+                val switched = ProfileStore.from(app).setActive(profileId)
+                if (switched) Connection.screen.value = Screen()
+                switched
+            },
+            restart = {
+                if (VpnService.prepare(app) == null) {
+                    Connection.screen.value = Screen(phase = Phase.CONNECTING)
+                    Connection.profileId = profileId
+                    app.startForegroundService(
+                        Intent(app, Tunnel::class.java).putExtra(Tunnel.EXTRA_PROFILE_ID, profileId),
+                    )
+                }
+            },
+        )
     }
 
     private fun sign() {
@@ -181,25 +219,20 @@ class Main : ComponentActivity() {
         model.startSignIn()
     }
 
-    private fun readSaved() = SavedNetwork(
-        prefs.getString("name", "").orEmpty(),
-        prefs.getString("displayName", null),
-        prefs.getString("suffix", null),
-    )
-
-    /** While disconnected, the saved network is all that changes when it is forgotten, so the pages must observe it. */
+    /** Observes the profile registry so switching, adding, or forgetting a profile updates the UI immediately. */
     @Composable
-    private fun savedNetwork(): State<SavedNetwork> = produceState(readSaved()) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> value = readSaved() }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        value = readSaved()
-        awaitDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    private fun profileRegistry(): State<ProfileRegistryState> = produceState(profileStore.state()) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> value = profileStore.state() }
+        profilePrefs.registerOnSharedPreferenceChangeListener(listener)
+        value = profileStore.state()
+        awaitDispose { profilePrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     @Composable
     private fun App() {
         val screen by Connection.screen.collectAsState()
-        val saved by savedNetwork()
+        val registry by profileRegistry()
+        val active = registry.active
         val snack = remember { SnackbarHostState() }
         BackHandler(model.route != Route.Home) { go(Route.Home) }
         AnimatedContent(
@@ -215,9 +248,16 @@ class Main : ComponentActivity() {
         ) { current ->
             when (current) {
                 Route.Home -> {
-                    val name = screen.name.ifEmpty { saved.name }
+                    val name = screen.name.ifEmpty { active?.name.orEmpty() }
                     if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
-                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), snack)
+                    else Status(
+                        screen = screen,
+                        registry = registry,
+                        active = active,
+                        name = name,
+                        network = networkLabel(screen, active?.displayName, active?.suffix),
+                        snack = snack,
+                    )
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
                 Route.Diagnose -> Diagnose(screen, snack)
@@ -337,29 +377,61 @@ class Main : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun Status(screen: Screen, name: String, network: String, snack: SnackbarHostState) {
+    private fun Status(
+        screen: Screen,
+        registry: ProfileRegistryState,
+        active: Profile?,
+        name: String,
+        network: String,
+        snack: SnackbarHostState,
+    ) {
         val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         val copy = Copier(snack)
         var menu by rememberSaveable { mutableStateOf(false) }
         var confirming by rememberSaveable { mutableStateOf(false) }
+        var switcherOpen by rememberSaveable { mutableStateOf(false) }
         val idle = screen.idle
+        val busy = model.forgetting || model.switching
         val error = model.problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
         Scaffold(
             modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
             snackbarHost = { SnackbarHost(snack) },
             topBar = {
                 LargeTopAppBar(
-                    title = { Text(network.ifBlank { "Latchet" }) },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !busy) { switcherOpen = true }
+                                .padding(end = 4.dp),
+                        ) {
+                            Text(network.ifBlank { "Latchet" })
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                Icons.Default.ArrowDropDown,
+                                contentDescription = stringResource(R.string.switch_network),
+                            )
+                        }
+                    },
                     scrollBehavior = scroll,
                     actions = {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.more)) }
                         DropdownMenu(menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.forget)) },
-                                enabled = !model.forgetting,
+                                text = { Text(stringResource(R.string.switch_network)) },
+                                enabled = !busy,
                                 onClick = {
                                     menu = false
-                                    if (!model.forgetting) confirming = true
+                                    switcherOpen = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.forget)) },
+                                enabled = !busy && active != null,
+                                onClick = {
+                                    menu = false
+                                    if (!busy && active != null) confirming = true
                                 },
                             )
                         }
@@ -368,7 +440,7 @@ class Main : ComponentActivity() {
             },
         ) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
-                item { Switchboard(screen, error) { if (!model.forgetting) confirming = true } }
+                item { Switchboard(screen, error) { if (!busy && active != null) confirming = true } }
                 item {
                     ListItem(
                         overlineContent = { Text(stringResource(R.string.node)) },
@@ -380,7 +452,7 @@ class Main : ComponentActivity() {
                         modifier = if (screen.active && screen.ip6.isNotEmpty()) Modifier.clickable { copy(screen.ip6) } else Modifier,
                     )
                 }
-                item { ExitNode(screen) }
+                item { ExitNode(screen, active) }
                 if (screen.phase == Phase.CONNECTED) devices(screen.peers)
                 item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
                 item {
@@ -391,21 +463,46 @@ class Main : ComponentActivity() {
                     )
                 }
                 item {
-                    var on by remember { mutableStateOf(prefs.getBoolean("autostart", false)) }
-                    val set = { value: Boolean ->
+                    var on by remember(active?.id, active?.autostart) { mutableStateOf(active?.autostart ?: false) }
+                    val set: (Boolean) -> Unit = { value ->
                         on = value
-                        prefs.edit().putBoolean("autostart", value).apply()
+                        active?.let { profileStore.updateAutostart(it.id, value) }
                     }
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.autostart)) },
                         leadingContent = { Glyph(R.drawable.ic_power) },
-                        trailingContent = { Switch(on, onCheckedChange = set) },
-                        modifier = Modifier.clickable { set(!on) },
+                        trailingContent = { Switch(on, onCheckedChange = set, enabled = active != null) },
+                        modifier = Modifier.clickable(enabled = active != null) { set(!on) },
                     )
                 }
             }
         }
-        if (confirming) {
+        if (switcherOpen) {
+            ProfileSwitcherSheet(
+                registry = registry,
+                activeId = active?.id,
+                busy = busy,
+                onDismiss = { switcherOpen = false },
+                onSelect = { profileId ->
+                    switcherOpen = false
+                    if (profileId != active?.id) switchProfile(profileId)
+                },
+                onSignIn = {
+                    switcherOpen = false
+                    sign()
+                },
+                onScan = {
+                    switcherOpen = false
+                    scan()
+                },
+                onJoinKey = {
+                    switcherOpen = false
+                    clearFailure()
+                    join.open()
+                },
+            )
+        }
+        if (confirming && active != null) {
             AlertDialog(
                 onDismissRequest = { confirming = false },
                 title = { Text(stringResource(R.string.forget_title)) },
@@ -414,7 +511,7 @@ class Main : ComponentActivity() {
                     TextButton(
                         onClick = {
                             confirming = false
-                            forgetNetwork()
+                            forgetNetwork(active.id)
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     ) { Text(stringResource(R.string.forget)) }
@@ -424,10 +521,89 @@ class Main : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun ProfileSwitcherSheet(
+        registry: ProfileRegistryState,
+        activeId: String?,
+        busy: Boolean,
+        onDismiss: () -> Unit,
+        onSelect: (String) -> Unit,
+        onSignIn: () -> Unit,
+        onScan: () -> Unit,
+        onJoinKey: () -> Unit,
+    ) {
+        ModalBottomSheet(onDismissRequest = onDismiss) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                Text(
+                    stringResource(R.string.networks),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                )
+                registry.profiles.forEach { profile ->
+                    val isActive = profile.id == activeId
+                    ListItem(
+                        headlineContent = {
+                            Text(
+                                profile.label,
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        },
+                        supportingContent = profile.name.takeIf { it.isNotBlank() }?.let { nodeName ->
+                            { Text(nodeName) }
+                        },
+                        trailingContent = if (isActive) {
+                            {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = stringResource(R.string.active_network),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        } else null,
+                        colors = ListItemDefaults.colors(
+                            containerColor = if (isActive) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                Color.Transparent
+                            },
+                        ),
+                        modifier = Modifier.clickable(enabled = !busy) { onSelect(profile.id) },
+                    )
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text(
+                    stringResource(R.string.add_network),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.sign)) },
+                    leadingContent = { Glyph(R.drawable.ic_account) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(enabled = !busy, onClick = onSignIn),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.scan)) },
+                    leadingContent = { Glyph(R.drawable.ic_scan) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(enabled = !busy, onClick = onScan),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.key_entry)) },
+                    leadingContent = { Glyph(R.drawable.ic_phone) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(enabled = !busy, onClick = onJoinKey),
+                )
+            }
+        }
+    }
+
     /** Only there when the network offers an exit node, or while the switch is still on without one. */
     @Composable
-    private fun ExitNode(screen: Screen) {
-        var on by remember { mutableStateOf(prefs.getBoolean("exit", false)) }
+    private fun ExitNode(screen: Screen, active: Profile?) {
+        var on by remember(active?.id, active?.exit) { mutableStateOf(active?.exit ?: false) }
         val connected = screen.phase == Phase.CONNECTED
         val (text, lost) = when (val exit = exitState(screen, on)) {
             is ExitState.Through -> stringResource(R.string.exit_on, exit.name) to false
@@ -438,9 +614,9 @@ class Main : ComponentActivity() {
             null -> "" to false
         }
         AnimatedVisibility(on || connected && screen.exits.isNotEmpty()) {
-            val set = { value: Boolean ->
+            val set: (Boolean) -> Unit = { value ->
                 on = value
-                prefs.edit().putBoolean("exit", value).apply()
+                active?.let { profileStore.updateExit(it.id, value) }
                 Connection.reload()
             }
             ListItem(
@@ -449,8 +625,8 @@ class Main : ComponentActivity() {
                     Text(text, color = if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 },
                 leadingContent = { Glyph(R.drawable.ic_exit) },
-                trailingContent = { Switch(on, onCheckedChange = set) },
-                modifier = Modifier.clickable { set(!on) },
+                trailingContent = { Switch(on, onCheckedChange = set, enabled = active != null) },
+                modifier = Modifier.clickable(enabled = active != null) { set(!on) },
             )
         }
     }
@@ -459,7 +635,7 @@ class Main : ComponentActivity() {
     private fun Switchboard(screen: Screen, error: Int?, onForget: () -> Unit) {
         val on = screen.active
         val busy = screen.phase == Phase.CONNECTING || screen.phase == Phase.STOPPING
-        val enabled = screen.phase != Phase.STOPPING && !model.forgetting
+        val enabled = screen.phase != Phase.STOPPING && !model.forgetting && !model.switching
         val cause = if (screen.phase == Phase.CONNECTING) reconnectCause(screen.code) else null
         val inlineForget = requiresForget(screen)
         val subtitle = when (screen.phase) {
@@ -712,7 +888,7 @@ class Main : ComponentActivity() {
             "node: ${screen.phase.name.lowercase()}, code=${screen.code ?: "-"}",
             "peers: ${screen.peers.size} visible, $online online, $direct direct, ${screen.peers.count { it.online && it.path == "relay" }} relay",
             "private_dns: ${if (privateDns != null) "strict" else "off_or_automatic"}",
-            "autostart: ${prefs.getBoolean("autostart", false)}",
+            "autostart: ${profileStore.activeProfile()?.autostart ?: false}",
         ).joinToString("\n")
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(stringResource(R.string.diagnose), { go(Route.Home) }) }) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {

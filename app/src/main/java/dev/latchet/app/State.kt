@@ -106,6 +106,39 @@ internal suspend fun disconnectAndForget(
     return delete()
 }
 
+/**
+ * Stops an active VPN if running, waits until [screens] is idle, runs [switchTo],
+ * and calls [restart] if the VPN had been active before switching.
+ */
+internal suspend fun stopAndSwitch(
+    screens: StateFlow<Screen>,
+    stop: () -> Unit,
+    switchTo: suspend () -> Boolean,
+    restart: () -> Unit,
+): Boolean {
+    val wasActive = screens.value.active
+    if (!screens.value.idle) {
+        if (wasActive) stop()
+        screens.first { it.idle }
+    }
+    val switched = switchTo()
+    if (switched && wasActive) restart()
+    return switched
+}
+
+/** Stops an active VPN if running, waits until [screens] is idle, then invokes [action]. */
+internal suspend fun stopAndRun(
+    screens: StateFlow<Screen>,
+    stop: () -> Unit,
+    action: () -> Unit,
+) {
+    if (!screens.value.idle) {
+        if (screens.value.active) stop()
+        screens.first { it.idle }
+    }
+    action()
+}
+
 /** The network's name in the panel, otherwise the suffix its addresses use. */
 internal fun networkLabel(screen: Screen, savedName: String?, savedSuffix: String?) =
     listOf(screen.network, savedName, screen.suffix, savedSuffix).firstOrNull { !it.isNullOrBlank() }.orEmpty()

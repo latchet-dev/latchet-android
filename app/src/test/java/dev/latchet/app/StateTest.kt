@@ -229,4 +229,50 @@ class StateTest {
         assertFalse(showCameraSettings(R.string.denied))
         assertFalse(showCameraSettings(null))
     }
+
+    @Test fun stopAndSwitchStopsWaitsSwitchesAndRestartsWhenActive() = runBlocking {
+        val screens = MutableStateFlow(Screen(phase = Phase.CONNECTED, name = "pixel-work"))
+        var stopped = 0
+        var switched = 0
+        var restarted = 0
+        val job = launch {
+            assertTrue(stopAndSwitch(
+                screens = screens,
+                stop = {
+                    stopped++
+                    screens.value = screens.value.copy(phase = Phase.STOPPING)
+                },
+                switchTo = {
+                    assertTrue(screens.value.idle)
+                    switched++
+                    true
+                },
+                restart = { restarted++ },
+            ))
+        }
+        delay(30)
+        assertEquals(1, stopped)
+        assertEquals(0, switched)
+        assertEquals(0, restarted)
+        screens.value = Screen(phase = Phase.OFFLINE)
+        job.join()
+        assertEquals(1, switched)
+        assertEquals(1, restarted)
+    }
+
+    @Test fun stopAndSwitchDoesNotRestartWhenOffline() = runBlocking {
+        val screens = MutableStateFlow(Screen(phase = Phase.OFFLINE))
+        var stopped = 0
+        var switched = 0
+        var restarted = 0
+        assertTrue(stopAndSwitch(
+            screens = screens,
+            stop = { stopped++ },
+            switchTo = { switched++; true },
+            restart = { restarted++ },
+        ))
+        assertEquals(0, stopped)
+        assertEquals(1, switched)
+        assertEquals(0, restarted)
+    }
 }

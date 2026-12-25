@@ -9,9 +9,13 @@ import android.net.VpnService
 class Boot : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        val prefs = context.getSharedPreferences("network", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("autostart", false) || !prefs.contains("name")) return
+        val store = ProfileStore.from(context)
+        store.migrateLegacyIfNeeded()
+        val active = store.activeProfile() ?: return
+        if (!active.autostart || active.name.isBlank()) return
         if (VpnService.prepare(context) != null) return
-        context.startForegroundService(Intent(context, Tunnel::class.java))
+        context.startForegroundService(
+            Intent(context, Tunnel::class.java).putExtra(Tunnel.EXTRA_PROFILE_ID, active.id),
+        )
     }
 }
