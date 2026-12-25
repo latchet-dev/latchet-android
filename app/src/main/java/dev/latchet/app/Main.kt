@@ -10,7 +10,6 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -64,53 +63,26 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.latchet.Latchet
-import dev.latchet.LatchetException
 import dev.latchet.PeerStatus
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
-import kotlin.time.Duration.Companion.seconds
-
-internal sealed interface Route {
-    val depth: Int
-
-    data object Home : Route { override val depth = 0 }
-    data class Peer(val key: String) : Route { override val depth = 1 }
-    data object Diagnose : Route { override val depth = 1 }
-    data object Sign : Route { override val depth = 1 }
-    data object Scan : Route { override val depth = 1 }
-}
-
-private sealed interface SignIn {
-    data object Preparing : SignIn
-    data class Code(val code: String) : SignIn
-    data class Ready(val key: String, val name: String, val network: String) : SignIn
-}
-
-private data class Outcome(val text: String, val good: Boolean)
 
 class Main : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("network", MODE_PRIVATE) }
-    private var route by mutableStateOf<Route>(Route.Home)
-    private var problem by mutableStateOf<Int?>(null)
+    private val model by viewModels<MainViewModel>()
     private val join by viewModels<Join>()
-    private var signIn by mutableStateOf<SignIn>(SignIn.Preparing)
-    private var loginJob: Job? = null
 
     private val vpnConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode != RESULT_OK) {
             join.pending = null
-            problem = R.string.denied
+            model.problem = R.string.denied
         }
         // If the process died while Android asked, the key went with it and there is nothing to connect.
         else if (join.pending != null || prefs.contains("name")) connect()
     }
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) go(Route.Scan) else problem = R.string.camera
+        if (it) go(Route.Scan) else model.problem = R.string.camera
     }
 
     override fun onCreate(state: Bundle?) {
@@ -129,22 +101,16 @@ class Main : ComponentActivity() {
         super.onStop()
     }
 
-    private fun go(next: Route) {
-        if (next != Route.Sign) {
-            loginJob?.cancel()
-            loginJob = null
-        }
-        route = next
-    }
+    private fun go(next: Route) = model.go(next)
 
     private fun valid(key: String) = key.startsWith("latchet1.") || key.startsWith("latchet1_")
 
     private fun prepare(key: String?, name: String? = null, network: String? = null) {
         if (key != null && !valid(key)) {
-            problem = R.string.invalid
+            model.problem = R.string.invalid
             return
         }
-        problem = null
+        model.problem = null
         join.pending = key?.let { PendingJoin(it, name, network) }
         val prompt = VpnService.prepare(this)
         if (prompt == null) connect() else vpnConsent.launch(prompt)
@@ -164,7 +130,7 @@ class Main : ComponentActivity() {
 
     /** Drops the last failure's message before another attempt to join. */
     private fun clearFailure() {
-        problem = null
+        model.problem = null
         if (Connection.screen.value.phase == Phase.ERROR) Connection.screen.value = Screen()
     }
 
@@ -183,23 +149,7 @@ class Main : ComponentActivity() {
 
     private fun sign() {
         clearFailure()
-        signIn = SignIn.Preparing
-        route = Route.Sign
-        loginJob?.cancel()
-        loginJob = lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                val grant = login { code -> runOnUiThread { signIn = SignIn.Code(code) } }
-                val ready = SignIn.Ready(grant.getString("join_key"), grant.getString("node_name"), grant.getString("network"))
-                runOnUiThread { signIn = ready }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                runOnUiThread {
-                    problem = R.string.login_error
-                    route = Route.Home
-                }
-            }
-        }
+        model.startSignIn()
     }
 
     private fun failure(code: String?) = when (code) {
@@ -216,9 +166,9 @@ class Main : ComponentActivity() {
     private fun App() {
         val screen by Connection.screen.collectAsState()
         val snack = remember { SnackbarHostState() }
-        BackHandler(route != Route.Home) { go(Route.Home) }
+        BackHandler(model.route != Route.Home) { go(Route.Home) }
         AnimatedContent(
-            targetState = route,
+            targetState = model.route,
             transitionSpec = {
                 // Shared X axis: forward slides in from the end, back from the start.
                 val forward = targetState.depth >= initialState.depth
@@ -286,7 +236,7 @@ class Main : ComponentActivity() {
     @Composable
     private fun Start(screen: Screen) {
         // A first join that failed leaves nothing saved, so its reason shows here.
-        val error = problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
+        val error = model.problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
         Scaffold { padding ->
             Column(
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 24.dp),
@@ -344,7 +294,7 @@ class Main : ComponentActivity() {
         var menu by remember { mutableStateOf(false) }
         var confirming by remember { mutableStateOf(false) }
         val idle = !screen.active && screen.phase != Phase.STOPPING
-        val error = problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
+        val error = model.problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
         Scaffold(
             modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
             snackbarHost = { SnackbarHost(snack) },
@@ -414,7 +364,7 @@ class Main : ComponentActivity() {
                     TextButton(
                         onClick = {
                             confirming = false
-                            problem = if (forget()) null else R.string.forget_failed
+                            model.problem = if (forget()) null else R.string.forget_failed
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     ) { Text(stringResource(R.string.forget)) }
@@ -463,7 +413,7 @@ class Main : ComponentActivity() {
             tween(260), label = "vpn",
         )
         val toggle: () -> Unit = {
-            problem = null
+            model.problem = null
             if (on) stop() else prepare(null)
         }
         Card(
@@ -555,29 +505,14 @@ class Main : ComponentActivity() {
     private fun PeerPage(screen: Screen, key: String, snack: SnackbarHostState) {
         val peer = screen.peers.firstOrNull { it.peer.key == key }
         val copy = Copier(snack)
-        var port by remember { mutableStateOf("") }
-        var testing by remember { mutableStateOf(false) }
-        var outcome by remember { mutableStateOf<Outcome?>(null) }
-        val scope = rememberCoroutineScope()
+        val probeState = model.peerProbe
+        val active = probeState.key == key
+        val port = if (active) probeState.port else ""
+        val testing = active && probeState.testing
+        val outcome = if (active) probeState.outcome else null
         val keyboard = LocalSoftwareKeyboardController.current
-        val run: () -> Unit = run@{
-            val number = port.toIntOrNull()
-            if (number == null || number !in 1..65535) {
-                outcome = Outcome(getString(R.string.port_invalid), false)
-                return@run
-            }
-            val node = Connection.node
-            if (node == null) {
-                outcome = Outcome(getString(R.string.dial_off), false)
-                return@run
-            }
-            keyboard?.hide()
-            testing = true
-            outcome = null
-            scope.launch {
-                outcome = probe(node, key, number)
-                testing = false
-            }
+        val run: () -> Unit = {
+            if (model.startProbe(key, Connection.node)) keyboard?.hide()
         }
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(peer?.peer?.name.orEmpty(), { go(Route.Home) }) }) { padding ->
             if (peer == null) return@Scaffold
@@ -598,7 +533,7 @@ class Main : ComponentActivity() {
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Top) {
                         OutlinedTextField(
                             value = port,
-                            onValueChange = { value -> port = value.filter(Char::isDigit).take(5) },
+                            onValueChange = { value -> model.updatePort(key, value) },
                             label = { Text(stringResource(R.string.port)) },
                             placeholder = { Text(stringResource(R.string.port_example)) },
                             singleLine = true,
@@ -621,7 +556,7 @@ class Main : ComponentActivity() {
                     AnimatedVisibility(outcome != null) {
                         val shown = outcome
                         if (shown != null) ListItem(
-                            headlineContent = { Text(shown.text) },
+                            headlineContent = { Text(probeOutcomeText(shown)) },
                             leadingContent = { Glyph(if (shown.good) R.drawable.ic_pass else R.drawable.ic_fail, if (shown.good) okColor else MaterialTheme.colorScheme.error) },
                         )
                     }
@@ -630,27 +565,11 @@ class Main : ComponentActivity() {
         }
     }
 
-    private suspend fun probe(node: dev.latchet.Node, key: String, port: Int): Outcome {
-        val started = SystemClock.elapsedRealtime()
-        return try {
-            node.dial(key, port, 10.seconds).close()
-            Outcome(getString(R.string.dial_ok, port, SystemClock.elapsedRealtime() - started), true)
-        } catch (e: LatchetException) {
-            Outcome(when (e.code) {
-                "port_not_published" -> getString(R.string.dial_not_published)
-                "service_unavailable" -> getString(R.string.dial_unavailable)
-                "policy_denied" -> getString(R.string.dial_denied)
-                "peer_paused" -> getString(R.string.dial_paused)
-                "peer_unreachable", "timeout" -> getString(R.string.dial_unreachable)
-                "not_running" -> getString(R.string.dial_off)
-                else -> getString(R.string.dial_failed, e.code)
-            }, false)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // The tunnel closed the node while the test was running.
-            Outcome(getString(R.string.dial_off), false)
-        }
+    @Composable
+    private fun probeOutcomeText(outcome: ProbeOutcome): String = when (outcome) {
+        is ProbeOutcome.Reachable -> stringResource(R.string.dial_ok, outcome.port, outcome.elapsedMs)
+        is ProbeOutcome.Message -> stringResource(outcome.messageRes)
+        is ProbeOutcome.Failed -> stringResource(R.string.dial_failed, outcome.code)
     }
 
     @Composable
@@ -772,7 +691,7 @@ class Main : ComponentActivity() {
                 navigationIcon = { IconButton(onClick = { go(Route.Home) }) { Icon(Icons.Default.Close, stringResource(R.string.cancel)) } },
             )
         }) { padding ->
-            AnimatedContent(signIn, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "sign",
+            AnimatedContent(model.signIn, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "sign",
                 modifier = Modifier.padding(padding)) { step ->
                 Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
                     when (step) {
@@ -799,7 +718,7 @@ class Main : ComponentActivity() {
                                     try {
                                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$HOST/device?code=${step.code}")))
                                     } catch (_: ActivityNotFoundException) {
-                                        problem = R.string.login_error
+                                        model.problem = R.string.login_error
                                         go(Route.Home)
                                     }
                                 },
@@ -832,9 +751,9 @@ class Main : ComponentActivity() {
                             go(Route.Home)
                             val key = value?.trim()
                             when {
-                                key == null -> problem = R.string.camera
-                                !valid(key) -> problem = R.string.invalid
-                                else -> { problem = null; join.open(key) }
+                                key == null -> model.problem = R.string.camera
+                                !valid(key) -> model.problem = R.string.invalid
+                                else -> { model.problem = null; join.open(key) }
                             }
                         }
                     }
