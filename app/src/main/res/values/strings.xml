@@ -85,6 +85,10 @@
     <string name="version">Version</string>
     <string name="copy_report">Copy diagnostics</string>
     <string name="report_hint">Doesn’t include keys, device names or addresses.</string>
+    <string name="troubleshooting">Troubleshooting</string>
+    <string name="troubleshooting_hint">Guides for connection and join errors.</string>
+    <string name="service_status">Service status</string>
+    <string name="service_status_hint">Check for ongoing Latchet outages.</string>
     <string name="removed">This device was removed from the network. Forget the network, then join again.</string>
     <string name="expired">This device’s membership in the network expired. Forget the network, then join again.</string>
     <string name="key_dead">This join key no longer works. Ask the network’s admin for a new one.</string>

@@ -85,6 +85,10 @@
     <string name="version">版本</string>
     <string name="copy_report">复制诊断信息</string>
     <string name="report_hint">不含密钥、设备名称和地址。</string>
+    <string name="troubleshooting">排查问题</string>
+    <string name="troubleshooting_hint">查看连接和加入错误的排查指南。</string>
+    <string name="service_status">服务状态</string>
+    <string name="service_status_hint">查看 Latchet 服务是否出现故障。</string>
     <string name="removed">这台设备已被移出网络。忘记网络后可以重新加入。</string>
     <string name="expired">这台设备在网络中的有效期已过。忘记网络后重新加入。</string>
     <string name="key_dead">这个加入密钥已失效，请向网络管理员要一个新的。</string>
