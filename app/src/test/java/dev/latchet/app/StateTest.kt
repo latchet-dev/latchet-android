@@ -64,6 +64,31 @@ class StateTest {
         assertArrayEquals(query.copyOfRange(4, query.size), reply.copyOfRange(4, reply.size))
     }
 
+    @Test fun refusedUdpDnsIsForwardedOnlyWhenExitModeIsOff() {
+        val resolver = byteArrayOf(100, 127, 0, 2)
+        fun dnsReplyPacket(src: ByteArray, rcode: Int): ByteArray = ByteArray(40).apply {
+            this[0] = 0x45
+            this[9] = 17
+            src.copyInto(this, 12)
+            this[20] = 0
+            this[21] = 53
+            this[30] = 0x85.toByte()
+            this[31] = (0x80 or rcode).toByte()
+        }
+        val refused = dnsReplyPacket(resolver, 5)
+        val ok = dnsReplyPacket(resolver, 0)
+        val servfail = dnsReplyPacket(resolver, 2)
+        val otherHost = dnsReplyPacket(byteArrayOf(1, 1, 1, 1), 5)
+
+        assertTrue(shouldForwardUdp(refused, refused.size, resolver, exiting = false))
+        assertFalse(shouldForwardUdp(refused, refused.size, resolver, exiting = true))
+        assertFalse(shouldForwardUdp(ok, ok.size, resolver, exiting = false))
+        assertFalse(shouldForwardUdp(ok, ok.size, resolver, exiting = true))
+        assertFalse(shouldForwardUdp(servfail, servfail.size, resolver, exiting = false))
+        assertFalse(shouldForwardUdp(servfail, servfail.size, resolver, exiting = true))
+        assertFalse(shouldForwardUdp(otherHost, otherHost.size, resolver, exiting = false))
+    }
+
     @Test fun privateTargetsCannotWidenToAnInternetRoute() {
         fun allows(a: Int, b: Int, bits: Int) = privateRoute(byteArrayOf(a.toByte(), b.toByte(), 0, 0), bits)
         assertTrue(allows(172, 16, 12))

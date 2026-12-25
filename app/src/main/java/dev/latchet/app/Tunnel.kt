@@ -141,6 +141,7 @@ class Tunnel : VpnService() {
                     val wanted = exitWanted()
                     val exiting = wanted && exits.isNotEmpty()
                     val suffix = data.getString("suffix")
+                    Packet.setExit(handle, exiting)
                     val next = builder(data, exiting)
                     currentCoroutineContext().ensureActive()
                     // The new interface takes over before the old one closes, so nothing leaves in between.
@@ -185,7 +186,7 @@ class Tunnel : VpnService() {
                         // The switch can change while the interface is being set up.
                         if (wanted != exitWanted()) reload()
                         pump(current.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
-                            handle, InetAddress.getByName(data.getString("dns")).address, data.getInt("mtu"))
+                            handle, InetAddress.getByName(data.getString("dns")).address, data.getInt("mtu"), exiting)
                             .also {
                                 monitor.cancel()
                                 power.cancel()

@@ -1,6 +1,7 @@
 package dev.latchet.app
 
 import android.net.DnsResolver
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.system.*
 import dev.latchet.Node
@@ -13,6 +14,7 @@ internal object Packet {
     external fun config(node: Node): String
     /** False while the queue is full; offer the same packet again. */
     external fun input(handle: Long, bytes: ByteArray, length: Int): Boolean
+    external fun setExit(handle: Long, exiting: Boolean)
     external fun detach(handle: Long)
 }
 
@@ -23,6 +25,10 @@ internal fun refused(packet: ByteArray, size: Int, resolver: ByteArray): Boolean
         resolver.indices.all { packet[12 + it] == resolver[it] } &&
         packet[20].toInt() == 0 && packet[21].toInt() == 53 &&
         packet[30].toInt() and 0x80 != 0 && packet[31].toInt() and 15 == 5
+
+// Never forward refused UDP queries to the host resolver while an exit node is active.
+internal fun shouldForwardUdp(packet: ByteArray, size: Int, resolver: ByteArray, exiting: Boolean): Boolean =
+    !exiting && refused(packet, size, resolver)
 
 // The stack emits a single question without EDNS. Signal TCP retry instead
 // of emitting a fragmented or overlong UDP answer.
@@ -36,39 +42,65 @@ internal fun udpAnswer(question: ByteArray, answer: ByteArray): ByteArray {
 
 private class Forwarder(private val tun: FileDescriptor) {
     private val slots = Semaphore(32)
+    private val inFlight = HashSet<CancellationSignal>()
     private var closed = false
 
-    @Synchronized fun close() { closed = true }
+    fun close() {
+        val pending = synchronized(this) {
+            closed = true
+            inFlight.toList().also { inFlight.clear() }
+        }
+        pending.forEach { it.cancel() }
+    }
 
     fun resolve(reply: ByteArray) {
         if (!slots.tryAcquire()) return
+        val signal = CancellationSignal()
+        synchronized(this) {
+            if (closed) {
+                slots.release()
+                return
+            }
+            inFlight.add(signal)
+        }
         val query = reply.copyOfRange(28, reply.size)
         query[2] = 1
         query[3] = 0
         // This app is excluded from the VPN. Android uses the phone's current
         // resolver, including its Private DNS configuration.
-        DnsResolver.getInstance().rawQuery(null, query, DnsResolver.FLAG_EMPTY, Runnable::run, null,
-            object : DnsResolver.Callback<ByteArray> {
-                override fun onError(error: DnsResolver.DnsException) { slots.release() }
-                override fun onAnswer(answer: ByteArray, rcode: Int) {
-                    slots.release()
-                    if (answer.size < 12) return
-                    val payload = udpAnswer(query, answer)
-                    val out = reply.copyOf(28 + payload.size)
-                    payload.copyInto(out, 30, 2)
-                    val ip = ByteBuffer.wrap(out)
-                    ip.putShort(2, out.size.toShort())
-                    ip.putShort(24, (out.size - 20).toShort())
-                    ip.putShort(26, 0) // UDP checksum is optional for IPv4.
-                    ip.putShort(10, 0)
-                    var sum = (0 until 20 step 2).sumOf { ip.getShort(it).toInt() and 65535 }
-                    while (sum > 65535) sum = (sum and 65535) + (sum ushr 16)
-                    ip.putShort(10, sum.inv().toShort())
-                    synchronized(this@Forwarder) {
-                        if (!closed) writePacket(tun, out, out.size)
+        try {
+            DnsResolver.getInstance().rawQuery(null, query, DnsResolver.FLAG_EMPTY, Runnable::run, signal,
+                object : DnsResolver.Callback<ByteArray> {
+                    private fun finish(): Boolean = synchronized(this@Forwarder) {
+                        val active = inFlight.remove(signal)
+                        if (active) slots.release()
+                        active && !closed
                     }
-                }
-            })
+                    override fun onError(error: DnsResolver.DnsException) { finish() }
+                    override fun onAnswer(answer: ByteArray, rcode: Int) {
+                        if (!finish() || answer.size < 12) return
+                        val payload = udpAnswer(query, answer)
+                        val out = reply.copyOf(28 + payload.size)
+                        payload.copyInto(out, 30, 2)
+                        val ip = ByteBuffer.wrap(out)
+                        ip.putShort(2, out.size.toShort())
+                        ip.putShort(24, (out.size - 20).toShort())
+                        ip.putShort(26, 0) // UDP checksum is optional for IPv4.
+                        ip.putShort(10, 0)
+                        var sum = (0 until 20 step 2).sumOf { ip.getShort(it).toInt() and 65535 }
+                        while (sum > 65535) sum = (sum and 65535) + (sum ushr 16)
+                        ip.putShort(10, sum.inv().toShort())
+                        synchronized(this@Forwarder) {
+                            if (!closed) writePacket(tun, out, out.size)
+                        }
+                    }
+                })
+        } catch (t: Throwable) {
+            synchronized(this) {
+                if (inFlight.remove(signal)) slots.release()
+            }
+            throw t
+        }
     }
 }
 
@@ -82,7 +114,7 @@ private fun writePacket(fd: FileDescriptor, data: ByteArray, length: Int) {
 
 /** Carries packets until [wake] is closed or written to. True when it was written to. */
 internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescriptor,
-                  handle: Long, dns: ByteArray, mtu: Int): Boolean {
+                  handle: Long, dns: ByteArray, mtu: Int, exiting: Boolean): Boolean {
     val poll = arrayOf(tun, replies, wake).map {
         StructPollfd().apply { fd = it; events = OsConstants.POLLIN.toShort() }
     }.toTypedArray()
@@ -100,7 +132,7 @@ internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescri
             if (poll[1].revents.toInt() != 0) {
                 val count = Os.read(replies, inbound, 0, mtu)
                 check(count > 0)
-                if (refused(inbound, count, dns)) forwarder.resolve(inbound.copyOf(count))
+                if (shouldForwardUdp(inbound, count, dns, exiting)) forwarder.resolve(inbound.copyOf(count))
                 else writePacket(tun, inbound, count)
             }
             if (waiting == 0 && poll[0].revents.toInt() != 0) {

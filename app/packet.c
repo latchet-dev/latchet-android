@@ -41,6 +41,12 @@ jboolean JNI(input)(JNIEnv *env, jobject self, jlong handle, jbyteArray data, ji
     return result != LATCHET_ERROR;
 }
 
+void JNI(setExit)(JNIEnv *env, jobject self, jlong handle, jboolean exiting) {
+    (void)env;
+    (void)self;
+    latchet_packet_set_exit(handle, exiting ? 1 : 0, NULL);
+}
+
 void JNI(detach)(JNIEnv *env, jobject self, jlong handle) {
     (void)env;
     (void)self;
