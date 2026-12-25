@@ -11,8 +11,13 @@ import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
+internal sealed interface ScanResult {
+    data class Decoded(val text: String) : ScanResult
+    data object Unavailable : ScanResult
+}
+
 // A single preview buffer bounds work even on a slow phone.
-internal class Scanner(context: Context, val result: (String?) -> Unit) :
+internal class Scanner(context: Context, val result: (ScanResult) -> Unit) :
     SurfaceView(context), SurfaceHolder.Callback {
     private var camera: Camera? = null
     private var worker: ExecutorService? = null
@@ -47,14 +52,18 @@ internal class Scanner(context: Context, val result: (String?) -> Unit) :
                         post {
                             if (camera === source) {
                                 if (text == null) source.setOneShotPreviewCallback(this)
-                                else result(text)
+                                else result(ScanResult.Decoded(text))
                             }
                         }
                     }
                 }
             }
             device.setOneShotPreviewCallback(callback)
-        } catch (_: Exception) { result(null) }
+        } catch (_: Exception) {
+            camera?.release()
+            camera = null
+            result(ScanResult.Unavailable)
+        }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {

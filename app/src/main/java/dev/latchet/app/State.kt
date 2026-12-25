@@ -4,10 +4,21 @@ import dev.latchet.PowerMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.transformLatest
 import java.security.MessageDigest
 import java.util.Base64
+
+internal fun validJoinKey(key: String) = key.startsWith("latchet1.") || key.startsWith("latchet1_")
+
+internal fun scanProblem(outcome: ScanResult): Int? = when (outcome) {
+    ScanResult.Unavailable -> R.string.camera_unavailable
+    is ScanResult.Decoded -> if (validJoinKey(outcome.text.trim())) null else R.string.invalid
+}
+
+internal fun showCameraSettings(error: Int?): Boolean = error == R.string.camera
 
 internal fun deviceName(model: String) = model.lowercase()
     .replace(Regex("[^a-z0-9]+"), "-").trim('-').take(63).trimEnd('-')
@@ -59,6 +70,40 @@ internal data class Screen(
     val exiting: Boolean = false,
 ) {
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
+    val idle get() = !active && phase != Phase.STOPPING
+}
+
+internal fun failure(code: String?) = when (code) {
+    "node_removed" -> R.string.removed
+    "node_expired" -> R.string.expired
+    "join_secret_required", "join_secret_invalid", "join_secret_expired", "join_secret_revoked",
+    "join_secret_exhausted", "invalid_join_token" -> R.string.key_dead
+    "node_limit" -> R.string.full
+    "version_unsupported" -> R.string.outdated
+    else -> R.string.failure
+}
+
+/** Concise cause shown during a reconnect attempt, or null when connecting without an error code. */
+internal fun reconnectCause(code: String?): Int? {
+    val key = code ?: return null
+    val mapped = failure(key)
+    return if (mapped == R.string.failure) R.string.server_unreachable else mapped
+}
+
+internal fun requiresForget(screen: Screen): Boolean =
+    screen.phase == Phase.ERROR && (screen.code == "node_removed" || screen.code == "node_expired")
+
+/** Stops an active VPN and waits until [screens] reaches an idle phase before running [delete]. */
+internal suspend fun disconnectAndForget(
+    screens: StateFlow<Screen>,
+    stop: () -> Unit,
+    delete: suspend () -> Boolean,
+): Boolean {
+    if (!screens.value.idle) {
+        if (screens.value.active) stop()
+        screens.first { it.idle }
+    }
+    return delete()
 }
 
 /** The network's name in the panel, otherwise the suffix its addresses use. */

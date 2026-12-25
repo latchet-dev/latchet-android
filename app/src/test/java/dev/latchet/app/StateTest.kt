@@ -143,4 +143,90 @@ class StateTest {
         assertEquals(listOf(PowerMode.FOREGROUND, PowerMode.BACKGROUND, PowerMode.FOREGROUND), emitted)
         collector.cancel()
     }
+
+    @Test fun reconnectCauseMatchesDiagnoseMapping() {
+        assertNull(reconnectCause(null))
+        assertEquals(R.string.server_unreachable, reconnectCause("timeout"))
+        assertEquals(R.string.server_unreachable, reconnectCause("connection_refused"))
+        assertEquals(R.string.removed, reconnectCause("node_removed"))
+        assertEquals(R.string.expired, reconnectCause("node_expired"))
+        assertEquals(R.string.key_dead, reconnectCause("join_secret_expired"))
+        assertEquals(R.string.full, reconnectCause("node_limit"))
+        assertEquals(R.string.outdated, reconnectCause("version_unsupported"))
+    }
+
+    @Test fun inlineForgetAppearsOnlyForRemovedOrExpiredErrors() {
+        assertTrue(requiresForget(Screen(phase = Phase.ERROR, code = "node_removed")))
+        assertTrue(requiresForget(Screen(phase = Phase.ERROR, code = "node_expired")))
+        assertFalse(requiresForget(Screen(phase = Phase.ERROR, code = "node_limit")))
+        assertFalse(requiresForget(Screen(phase = Phase.ERROR, code = null)))
+        assertFalse(requiresForget(Screen(phase = Phase.CONNECTING, code = "node_removed")))
+        assertFalse(requiresForget(Screen(phase = Phase.OFFLINE, code = "node_expired")))
+    }
+
+    @Test fun disconnectAndForgetDeletesImmediatelyWhenAlreadyIdle() = runBlocking {
+        for (phase in listOf(Phase.OFFLINE, Phase.ERROR)) {
+            val screens = MutableStateFlow(Screen(phase = phase))
+            var stopped = 0
+            var deleted = 0
+            assertTrue(disconnectAndForget(screens, stop = { stopped++ }, delete = { deleted++; true }))
+            assertEquals(0, stopped)
+            assertEquals(1, deleted)
+        }
+    }
+
+    @Test fun disconnectAndForgetWaitsForIdleBeforeDeletingWhenActive() = runBlocking {
+        val screens = MutableStateFlow(Screen(phase = Phase.CONNECTED, name = "pixel-9"))
+        var stopped = 0
+        var deleted = 0
+        val job = launch {
+            assertTrue(disconnectAndForget(screens, stop = {
+                stopped++
+                screens.value = screens.value.copy(phase = Phase.STOPPING)
+            }, delete = {
+                assertTrue(screens.value.idle)
+                deleted++
+                screens.value = Screen()
+                true
+            }))
+        }
+        delay(30)
+        assertEquals(1, stopped)
+        assertEquals(0, deleted)
+        screens.value = screens.value.copy(phase = Phase.OFFLINE)
+        job.join()
+        assertEquals(1, deleted)
+        assertEquals(Screen(), screens.value)
+    }
+
+    @Test fun disconnectAndForgetWaitsWithoutRestoppingWhenAlreadyStopping() = runBlocking {
+        val screens = MutableStateFlow(Screen(phase = Phase.STOPPING, name = "pixel-9"))
+        var stopped = 0
+        var deleted = 0
+        val job = launch {
+            assertFalse(disconnectAndForget(screens, stop = { stopped++ }, delete = { deleted++; false }))
+        }
+        delay(30)
+        assertEquals(0, stopped)
+        assertEquals(0, deleted)
+        screens.value = screens.value.copy(phase = Phase.ERROR, code = "node_removed")
+        job.join()
+        assertEquals(0, stopped)
+        assertEquals(1, deleted)
+    }
+
+    @Test fun scannerFailureUsesUnavailableMessageInsteadOfPermissionMessage() {
+        assertEquals(R.string.camera_unavailable, scanProblem(ScanResult.Unavailable))
+        assertNotEquals(R.string.camera, scanProblem(ScanResult.Unavailable))
+        assertEquals(R.string.invalid, scanProblem(ScanResult.Decoded("not-a-key")))
+        assertNull(scanProblem(ScanResult.Decoded("  latchet1.payload  ")))
+        assertNull(scanProblem(ScanResult.Decoded("latchet1_token")))
+    }
+
+    @Test fun openSettingsActionOnlyAppearsForCameraPermissionDenial() {
+        assertTrue(showCameraSettings(R.string.camera))
+        assertFalse(showCameraSettings(R.string.camera_unavailable))
+        assertFalse(showCameraSettings(R.string.denied))
+        assertFalse(showCameraSettings(null))
+    }
 }

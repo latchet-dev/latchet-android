@@ -75,7 +75,7 @@ jobs:
             sleep 5
           done
           echo "the emulator did not finish booting"; tail -30 "$RUNNER_TEMP/emulator.log"; exit 1
-      - name: Check private DNS and TCP from another UID
+      - name: Check the scanner, forgetting a network, private DNS and TCP from another UID
         run: |
           apk=app/build/outputs/apk
           adb install -t "$apk/debug/app-x86_64-debug.apk"
@@ -83,6 +83,8 @@ jobs:
           adb shell pm grant dev.latchet.app android.permission.CAMERA
           adb shell am instrument -w -e class dev.latchet.app.ScannerTest dev.latchet.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/scan.log"
           grep -F 'OK (1 test)' "$RUNNER_TEMP/scan.log"
+          adb shell am instrument -w -e class dev.latchet.app.ForgetTest dev.latchet.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/forget.log"
+          grep -F 'OK (1 test)' "$RUNNER_TEMP/forget.log"
           adb shell appops set dev.latchet.app ACTIVATE_VPN allow
           adb shell run-as dev.latchet.app mkdir -p no_backup
           adb shell -T run-as dev.latchet.app sh -c "'cat > no_backup/lab-key'" < "$RUNNER_TEMP/network/join.token"

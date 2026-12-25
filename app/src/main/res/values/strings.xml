@@ -17,11 +17,13 @@
     <string name="failure">Couldn’t connect. Check your internet connection and try again.</string>
     <string name="denied">Latchet needs permission to set up a VPN.</string>
     <string name="camera">No camera access. Allow it in Settings, or enter a join key instead.</string>
+    <string name="camera_unavailable">Couldn’t open the camera. Close other apps using it and try again, or enter a join key instead.</string>
+    <string name="open_settings">Open Settings</string>
     <string name="login_error">Sign-in didn’t finish. Try again.</string>
     <string name="forget">Forget network</string>
     <string name="forget_title">Forget this network?</string>
     <string name="forget_hint">This device will leave the network. To use it again, join again.</string>
-    <string name="forget_off">Turn off the VPN to forget this network.</string>
+    <string name="forget_hint_active">This will disconnect the VPN and make this device leave the network. To use it again, join again.</string>
     <string name="aim">Point at the QR code</string>
     <string name="invalid">That’s not a join key. Join keys start with latchet1.</string>
     <string name="forget_failed">Couldn’t delete the saved network on this device. Try again.</string>

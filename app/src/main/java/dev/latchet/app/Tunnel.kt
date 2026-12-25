@@ -232,10 +232,16 @@ class Tunnel : VpnService() {
     }
 
     private fun disconnect() {
+        if (job == null) {
+            if (!Connection.screen.value.idle) {
+                Connection.screen.value = Connection.screen.value.copy(phase = Phase.OFFLINE, peers = emptyList())
+            }
+            stopSelf()
+            return
+        }
         Connection.screen.value = Connection.screen.value.copy(phase = Phase.STOPPING)
         job?.cancel()
         wake?.close()
-        if (job == null) stopSelf()
     }
 
     private fun registerScreenReceiver() {
