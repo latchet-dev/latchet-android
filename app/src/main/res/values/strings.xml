@@ -17,6 +17,8 @@
     <string name="failure">Couldn’t connect. Check your internet connection and try again.</string>
     <string name="denied">Latchet needs permission to set up a VPN.</string>
     <string name="camera">No camera access. Allow it in Settings, or enter a join key instead.</string>
+    <string name="camera_unavailable">Couldn’t open the camera. Close other apps using it and try again, or enter a join key instead.</string>
+    <string name="open_settings">Open Settings</string>
     <string name="login_error">Sign-in didn’t finish. Try again.</string>
     <string name="forget">Forget network</string>
     <string name="forget_title">Forget this network?</string>

@@ -11,6 +11,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -130,6 +131,7 @@ class Main : ComponentActivity() {
     }
 
     private fun go(next: Route) {
+        if (route == Route.Sign && next != Route.Sign) problem = null
         if (next != Route.Sign) {
             loginJob?.cancel()
             loginJob = null
@@ -137,7 +139,7 @@ class Main : ComponentActivity() {
         route = next
     }
 
-    private fun valid(key: String) = key.startsWith("latchet1.") || key.startsWith("latchet1_")
+    private fun valid(key: String) = validJoinKey(key)
 
     private fun prepare(key: String?, name: String? = null, network: String? = null) {
         if (key != null && !valid(key)) {
@@ -151,6 +153,7 @@ class Main : ComponentActivity() {
     }
 
     private fun connect() {
+        join.close()
         go(Route.Home)
         Connection.screen.value = Connection.screen.value.copy(phase = Phase.CONNECTING)
         Connection.key = join.pending?.key
@@ -158,6 +161,15 @@ class Main : ComponentActivity() {
         Connection.networkName = join.pending?.network
         join.pending = null
         startForegroundService(Intent(this, Tunnel::class.java))
+    }
+
+    private fun openAppSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            // Keep the camera permission message visible when Settings cannot be opened.
+        }
     }
 
     private fun stop() = startService(Intent(this, Tunnel::class.java).setAction("stop"))
@@ -286,50 +298,66 @@ class Main : ComponentActivity() {
     @Composable
     private fun Start(screen: Screen) {
         // A first join that failed leaves nothing saved, so its reason shows here.
-        val error = problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
+        val error = (if (join.form == null) problem else null) ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
         Scaffold { padding ->
-            Column(
-                Modifier.fillMaxSize().padding(padding).padding(horizontal = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Spacer(Modifier.weight(1f))
-                Box(
-                    Modifier.size(88.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFF1C1815)),
-                    contentAlignment = Alignment.Center,
-                ) { Image(painterResource(R.drawable.mark), null, Modifier.size(132.dp)) }
-                Spacer(Modifier.height(24.dp))
-                Text("Latchet", style = MaterialTheme.typography.headlineMedium)
-                Spacer(Modifier.weight(1f))
-                Text(
-                    stringResource(R.string.join),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                )
-                Button(onClick = ::sign, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                    Icon(painterResource(R.drawable.ic_account), null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.sign))
+            BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Spacer(Modifier.height(0.dp))
+                    Column(Modifier.padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            Modifier.size(88.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFF1C1815)),
+                            contentAlignment = Alignment.Center,
+                        ) { Image(painterResource(R.drawable.mark), null, Modifier.size(132.dp)) }
+                        Spacer(Modifier.height(24.dp))
+                        Text("Latchet", style = MaterialTheme.typography.headlineMedium)
+                    }
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            stringResource(R.string.join),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        )
+                        Button(onClick = ::sign, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                            Icon(painterResource(R.drawable.ic_account), null, Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.sign))
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        FilledTonalButton(onClick = ::scan, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                            Icon(painterResource(R.drawable.ic_scan), null, Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.scan))
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        TextButton(onClick = { clearFailure(); join.open() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                            Text(stringResource(R.string.key_entry))
+                        }
+                        AnimatedVisibility(error != null) {
+                            Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                Text(
+                                    error?.let { stringResource(it) }.orEmpty(),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (showCameraSettings(error)) {
+                                    TextButton(
+                                        onClick = ::openAppSettings,
+                                        contentPadding = PaddingValues(horizontal = 0.dp),
+                                    ) {
+                                        Text(stringResource(R.string.open_settings))
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(24.dp))
+                    }
                 }
-                Spacer(Modifier.height(12.dp))
-                FilledTonalButton(onClick = ::scan, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                    Icon(painterResource(R.drawable.ic_scan), null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.scan))
-                }
-                Spacer(Modifier.height(4.dp))
-                TextButton(onClick = { clearFailure(); join.open() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                    Text(stringResource(R.string.key_entry))
-                }
-                AnimatedVisibility(error != null) {
-                    Text(
-                        error?.let { stringResource(it) }.orEmpty(),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    )
-                }
-                Spacer(Modifier.height(24.dp))
             }
         }
     }
@@ -774,47 +802,66 @@ class Main : ComponentActivity() {
         }) { padding ->
             AnimatedContent(signIn, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "sign",
                 modifier = Modifier.padding(padding)) { step ->
-                Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
-                    when (step) {
-                        SignIn.Preparing -> Row(Modifier.padding(vertical = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
-                            Spacer(Modifier.width(16.dp))
-                            Text(stringResource(R.string.preparing), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        is SignIn.Code -> {
-                            Text(stringResource(R.string.code), style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp, bottom = 12.dp))
-                            OutlinedCard(Modifier.fillMaxWidth()) {
-                                SelectionContainer {
-                                    Text(step.code, style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(horizontal = 24.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        when (step) {
+                            SignIn.Preparing -> Row(Modifier.padding(vertical = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                                Spacer(Modifier.width(16.dp))
+                                Text(stringResource(R.string.preparing), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            is SignIn.Code -> {
+                                Column {
+                                    Text(stringResource(R.string.code), style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp, bottom = 12.dp))
+                                    OutlinedCard(Modifier.fillMaxWidth()) {
+                                        SelectionContainer {
+                                            Text(step.code, style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                        }
+                                    }
+                                    Text(stringResource(R.string.approve), style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
+                                }
+                                Column(Modifier.padding(top = 16.dp)) {
+                                    Button(
+                                        onClick = {
+                                            try {
+                                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$HOST/device?code=${step.code}")))
+                                            } catch (_: ActivityNotFoundException) {
+                                                go(Route.Home)
+                                                problem = R.string.login_error
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                                    ) { Text(stringResource(R.string.browser)) }
+                                    Spacer(Modifier.height(24.dp))
                                 }
                             }
-                            Text(stringResource(R.string.approve), style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
-                            Spacer(Modifier.weight(1f))
-                            Button(
-                                onClick = {
-                                    try {
-                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$HOST/device?code=${step.code}")))
-                                    } catch (_: ActivityNotFoundException) {
-                                        problem = R.string.login_error
-                                        go(Route.Home)
+                            is SignIn.Ready -> {
+                                Column {
+                                    ListItem(headlineContent = { Text(stringResource(R.string.network)) }, supportingContent = { Text(step.network) })
+                                    ListItem(headlineContent = { Text(stringResource(R.string.node)) }, supportingContent = { Text(step.name) })
+                                }
+                                Column(Modifier.padding(top = 16.dp)) {
+                                    Button(onClick = { prepare(step.key, step.name, step.network) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                                        Text(stringResource(R.string.join_action))
                                     }
-                                },
-                                modifier = Modifier.fillMaxWidth().height(52.dp),
-                            ) { Text(stringResource(R.string.browser)) }
-                            Spacer(Modifier.height(24.dp))
-                        }
-                        is SignIn.Ready -> {
-                            ListItem(headlineContent = { Text(stringResource(R.string.network)) }, supportingContent = { Text(step.network) })
-                            ListItem(headlineContent = { Text(stringResource(R.string.node)) }, supportingContent = { Text(step.name) })
-                            Spacer(Modifier.weight(1f))
-                            Button(onClick = { prepare(step.key, step.name, step.network) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                                Text(stringResource(R.string.join_action))
+                                    AnimatedVisibility(problem != null) {
+                                        Text(
+                                            problem?.let { stringResource(it) }.orEmpty(),
+                                            color = MaterialTheme.colorScheme.error,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(24.dp))
+                                }
                             }
-                            Spacer(Modifier.height(24.dp))
                         }
                     }
                 }
@@ -827,14 +874,14 @@ class Main : ComponentActivity() {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
                 factory = { context ->
-                    Scanner(context) { value ->
+                    Scanner(context) { outcome ->
                         runOnUiThread {
                             go(Route.Home)
-                            val key = value?.trim()
-                            when {
-                                key == null -> problem = R.string.camera
-                                !valid(key) -> problem = R.string.invalid
-                                else -> { problem = null; join.open(key) }
+                            val error = scanProblem(outcome)
+                            if (error != null) problem = error
+                            else if (outcome is ScanResult.Decoded) {
+                                problem = null
+                                join.open(outcome.text.trim())
                             }
                         }
                     }
@@ -859,24 +906,29 @@ class Main : ComponentActivity() {
         var invalid by remember { mutableStateOf(false) }
         val preview = form.preview
         val dead = preview == Preview.Dead
+        val dismiss = {
+            problem = null
+            join.close()
+        }
         val submit = submit@{
             val key = form.key.trim()
             if (key.isEmpty() || dead) return@submit
-            if (!valid(key)) invalid = true
-            else {
+            if (!valid(key)) {
+                invalid = true
+                problem = null
+            } else {
                 val name = deviceName(form.name)
-                join.close()
                 prepare(key, name, (preview as? Preview.Network)?.name)
             }
         }
         AlertDialog(
-            onDismissRequest = join::close,
+            onDismissRequest = dismiss,
             title = { Text(stringResource(R.string.join)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     if (!form.scanned) OutlinedTextField(
                         value = form.key,
-                        onValueChange = { join.type(it.take(16384)); invalid = false },
+                        onValueChange = { join.type(it.take(16384)); invalid = false; problem = null },
                         label = { Text(stringResource(R.string.key)) },
                         singleLine = true,
                         isError = invalid,
@@ -897,7 +949,7 @@ class Main : ComponentActivity() {
                     }
                     if (!dead) OutlinedTextField(
                         value = form.name,
-                        onValueChange = { join.rename(it.take(63)) },
+                        onValueChange = { join.rename(it.take(63)); problem = null },
                         label = { Text(stringResource(R.string.node_name)) },
                         singleLine = true,
                         supportingText = {
@@ -911,12 +963,20 @@ class Main : ComponentActivity() {
                         keyboardActions = KeyboardActions(onGo = { submit() }),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    AnimatedVisibility(problem != null) {
+                        Text(
+                            problem?.let { stringResource(it) }.orEmpty(),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = submit, enabled = form.key.isNotBlank() && !dead) { Text(stringResource(R.string.join_action)) }
             },
-            dismissButton = { TextButton(onClick = join::close) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.cancel)) } },
         )
     }
 

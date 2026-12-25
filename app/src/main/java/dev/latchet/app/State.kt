@@ -9,6 +9,15 @@ import kotlinx.coroutines.flow.transformLatest
 import java.security.MessageDigest
 import java.util.Base64
 
+internal fun validJoinKey(key: String) = key.startsWith("latchet1.") || key.startsWith("latchet1_")
+
+internal fun scanProblem(outcome: ScanResult): Int? = when (outcome) {
+    ScanResult.Unavailable -> R.string.camera_unavailable
+    is ScanResult.Decoded -> if (validJoinKey(outcome.text.trim())) null else R.string.invalid
+}
+
+internal fun showCameraSettings(error: Int?): Boolean = error == R.string.camera
+
 internal fun deviceName(model: String) = model.lowercase()
     .replace(Regex("[^a-z0-9]+"), "-").trim('-').take(63).trimEnd('-')
     .ifEmpty { "android" }
