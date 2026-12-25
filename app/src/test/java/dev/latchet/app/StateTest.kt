@@ -9,6 +9,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.util.Base64
 
 class StateTest {
@@ -228,5 +230,67 @@ class StateTest {
         assertFalse(showCameraSettings(R.string.camera_unavailable))
         assertFalse(showCameraSettings(R.string.denied))
         assertFalse(showCameraSettings(null))
+    }
+
+    @Test fun tilePresentationCoversEveryPhase() {
+        assertEquals(
+            TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_setup),
+            tilePresentation(Screen(phase = Phase.OFFLINE), enrolled = false, savedName = null, savedSuffix = null),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_offline),
+            tilePresentation(Screen(phase = Phase.OFFLINE), enrolled = true, savedName = "Studio", savedSuffix = "studio-2"),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connecting),
+            tilePresentation(Screen(phase = Phase.CONNECTING), enrolled = true, savedName = "Studio", savedSuffix = null),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
+            tilePresentation(Screen(phase = Phase.CONNECTED, network = "Studio", suffix = "studio-2"), enrolled = true, savedName = null, savedSuffix = null),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.ACTIVE, subtitleText = "studio-2"),
+            tilePresentation(Screen(phase = Phase.CONNECTED), enrolled = true, savedName = null, savedSuffix = "studio-2"),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connected),
+            tilePresentation(Screen(phase = Phase.CONNECTED), enrolled = true, savedName = null, savedSuffix = null),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_stopping),
+            tilePresentation(Screen(phase = Phase.STOPPING), enrolled = true, savedName = "Studio", savedSuffix = null),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_error),
+            tilePresentation(Screen(phase = Phase.ERROR, code = "timeout"), enrolled = true, savedName = "Studio", savedSuffix = null),
+        )
+    }
+
+    @Test fun tileClickActionRespectsPhaseEnrollmentAndConsent() {
+        assertEquals(TileAction.STOP, tileClickAction(Screen(phase = Phase.CONNECTED), enrolled = true, vpnConsented = true))
+        assertEquals(TileAction.STOP, tileClickAction(Screen(phase = Phase.CONNECTING), enrolled = true, vpnConsented = false))
+        assertEquals(TileAction.NONE, tileClickAction(Screen(phase = Phase.STOPPING), enrolled = true, vpnConsented = true))
+        assertEquals(TileAction.START, tileClickAction(Screen(phase = Phase.OFFLINE), enrolled = true, vpnConsented = true))
+        assertEquals(TileAction.START, tileClickAction(Screen(phase = Phase.ERROR), enrolled = true, vpnConsented = true))
+        assertEquals(TileAction.OPEN_APP, tileClickAction(Screen(phase = Phase.OFFLINE), enrolled = false, vpnConsented = true))
+        assertEquals(TileAction.OPEN_APP, tileClickAction(Screen(phase = Phase.OFFLINE), enrolled = true, vpnConsented = false))
+        assertEquals(TileAction.OPEN_APP, tileClickAction(Screen(phase = Phase.ERROR), enrolled = false, vpnConsented = false))
+    }
+
+    @Test fun hasEnrolledNodeRequiresBothStateAndKeyFiles() {
+        val dir = Files.createTempDirectory("latchet-node-test").toFile()
+        try {
+            assertFalse(hasEnrolledNode(File(dir, "missing")))
+            assertFalse(hasEnrolledNode(dir))
+            File(dir, "node.key").writeBytes(ByteArray(32))
+            assertFalse(hasEnrolledNode(dir))
+            File(dir, "state.json").writeText("{}")
+            assertTrue(hasEnrolledNode(dir))
+            File(dir, "node.key").delete()
+            assertFalse(hasEnrolledNode(dir))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

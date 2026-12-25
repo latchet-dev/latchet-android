@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.transformLatest
+import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -180,3 +181,48 @@ internal fun Flow<PowerMode>.delayBackground(delayMs: Long = BACKGROUND_DELAY_MS
             emit(mode)
         }
         .distinctUntilChanged()
+
+/** Whether [nodeDir] holds a saved node identity that can reconnect without a join key. */
+internal fun hasEnrolledNode(nodeDir: File): Boolean =
+    File(nodeDir, "state.json").isFile && File(nodeDir, "node.key").isFile
+
+internal enum class TileStatus { ACTIVE, INACTIVE }
+
+internal data class TilePresentation(
+    val status: TileStatus,
+    val subtitleRes: Int? = null,
+    val subtitleText: String? = null,
+)
+
+internal enum class TileAction { START, STOP, OPEN_APP, NONE }
+
+internal fun tilePresentation(
+    screen: Screen,
+    enrolled: Boolean,
+    savedName: String?,
+    savedSuffix: String?,
+): TilePresentation = when (screen.phase) {
+    Phase.CONNECTED -> {
+        val label = networkLabel(screen, savedName, savedSuffix)
+        if (label.isNotBlank()) TilePresentation(TileStatus.ACTIVE, subtitleText = label)
+        else TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connected)
+    }
+    Phase.CONNECTING -> TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connecting)
+    Phase.STOPPING -> TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_stopping)
+    Phase.ERROR -> TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_error)
+    Phase.OFFLINE -> TilePresentation(
+        TileStatus.INACTIVE,
+        subtitleRes = if (enrolled) R.string.tile_offline else R.string.tile_setup,
+    )
+}
+
+internal fun tileClickAction(
+    screen: Screen,
+    enrolled: Boolean,
+    vpnConsented: Boolean,
+): TileAction = when {
+    screen.phase == Phase.STOPPING -> TileAction.NONE
+    screen.active -> TileAction.STOP
+    enrolled && vpnConsented -> TileAction.START
+    else -> TileAction.OPEN_APP
+}
