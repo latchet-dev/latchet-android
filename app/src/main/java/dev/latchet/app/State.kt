@@ -94,7 +94,8 @@ internal fun failure(code: String?) = when (code) {
     "node_removed" -> R.string.removed
     "node_expired" -> R.string.expired
     "join_secret_required", "join_secret_invalid", "join_secret_expired", "join_secret_revoked",
-    "join_secret_exhausted", "invalid_join_token" -> R.string.key_dead
+    "join_secret_exhausted" -> R.string.key_dead
+    "invalid_join_token" -> R.string.key_unreadable
     "node_limit" -> R.string.full
     "version_unsupported" -> R.string.outdated
     else -> R.string.failure
