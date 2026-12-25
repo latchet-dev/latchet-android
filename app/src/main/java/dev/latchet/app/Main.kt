@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -76,10 +77,14 @@ private fun stopTunnel(context: Context) {
 /** Removes the node's identity and settings. The tunnel must no longer be running. */
 private fun deleteNetwork(context: Context): Boolean {
     if (!File(context.noBackupFilesDir, "node").deleteRecursively()) return false
-    context.getSharedPreferences("network", Context.MODE_PRIVATE).edit().clear().apply()
+    val prefs = context.getSharedPreferences("network", Context.MODE_PRIVATE)
+    // Before Android 11, clear() does not tell listeners about the change.
+    prefs.edit().apply { prefs.all.keys.forEach(::remove) }.apply()
     Connection.screen.value = Screen()
     return true
 }
+
+private data class SavedNetwork(val name: String, val displayName: String?, val suffix: String?)
 
 class Main : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("network", MODE_PRIVATE) }
@@ -175,9 +180,25 @@ class Main : ComponentActivity() {
         model.startSignIn()
     }
 
+    private fun readSaved() = SavedNetwork(
+        prefs.getString("name", "").orEmpty(),
+        prefs.getString("displayName", null),
+        prefs.getString("suffix", null),
+    )
+
+    /** While disconnected, the saved network is all that changes when it is forgotten, so the pages must observe it. */
+    @Composable
+    private fun savedNetwork(): State<SavedNetwork> = produceState(readSaved()) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> value = readSaved() }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        value = readSaved()
+        awaitDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     @Composable
     private fun App() {
         val screen by Connection.screen.collectAsState()
+        val saved by savedNetwork()
         val snack = remember { SnackbarHostState() }
         BackHandler(model.route != Route.Home) { go(Route.Home) }
         AnimatedContent(
@@ -193,9 +214,9 @@ class Main : ComponentActivity() {
         ) { current ->
             when (current) {
                 Route.Home -> {
-                    val name = screen.name.ifEmpty { prefs.getString("name", "").orEmpty() }
+                    val name = screen.name.ifEmpty { saved.name }
                     if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
-                    else Status(screen, name, networkLabel(screen, prefs.getString("displayName", null), prefs.getString("suffix", null)), snack)
+                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), snack)
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
                 Route.Diagnose -> Diagnose(screen, snack)
