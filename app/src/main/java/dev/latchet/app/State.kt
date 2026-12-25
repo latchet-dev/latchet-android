@@ -179,6 +179,12 @@ internal fun exitState(screen: Screen, on: Boolean): ExitState? {
     }
 }
 
+internal fun notificationText(screen: Screen, wanted: Boolean): Int =
+    when (exitState(screen, wanted)) {
+        ExitState.Missing, is ExitState.Unreachable -> R.string.notify_exit_blocked
+        else -> R.string.notify
+    }
+
 internal const val SCREEN_ON_POLL_MS = 3_000L
 internal const val SCREEN_OFF_POLL_MS = 60_000L
 internal const val BACKGROUND_DELAY_MS = 30_000L
