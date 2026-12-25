@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -339,8 +340,8 @@ class Main : ComponentActivity() {
     private fun Status(screen: Screen, name: String, network: String, snack: SnackbarHostState) {
         val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         val copy = Copier(snack)
-        var menu by remember { mutableStateOf(false) }
-        var confirming by remember { mutableStateOf(false) }
+        var menu by rememberSaveable { mutableStateOf(false) }
+        var confirming by rememberSaveable { mutableStateOf(false) }
         val idle = screen.idle
         val error = model.problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
         Scaffold(
