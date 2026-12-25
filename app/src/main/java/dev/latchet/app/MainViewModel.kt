@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.seconds
@@ -84,7 +85,7 @@ internal suspend fun probePort(
     }
 }
 
-/** Holds navigation, error, sign-in, and peer probe state in memory across configuration changes. */
+/** Holds navigation, error, sign-in, peer probe, and forget state in memory across configuration changes. */
 internal class MainViewModel internal constructor(
     private val testScope: CoroutineScope? = null,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
@@ -103,6 +104,8 @@ internal class MainViewModel internal constructor(
     var signIn by mutableStateOf<SignIn>(SignIn.Preparing)
         private set
     var peerProbe by mutableStateOf(PeerProbeState())
+        private set
+    var forgetting by mutableStateOf(false)
         private set
 
     private var loginJob: Job? = null
@@ -159,6 +162,19 @@ internal class MainViewModel internal constructor(
                     route = Route.Home
                     loginJob = null
                 }
+            }
+        }
+    }
+
+    fun forgetNetwork(screens: StateFlow<Screen>, stop: () -> Unit, delete: () -> Boolean) {
+        if (forgetting) return
+        problem = null
+        forgetting = true
+        scope.launch(mainDispatcher) {
+            try {
+                if (!disconnectAndForget(screens, stop, { delete() })) problem = R.string.forget_failed
+            } finally {
+                forgetting = false
             }
         }
     }

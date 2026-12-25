@@ -21,7 +21,7 @@
     <string name="forget">Forget network</string>
     <string name="forget_title">Forget this network?</string>
     <string name="forget_hint">This device will leave the network. To use it again, join again.</string>
-    <string name="forget_off">Turn off the VPN to forget this network.</string>
+    <string name="forget_hint_active">This will disconnect the VPN and make this device leave the network. To use it again, join again.</string>
     <string name="aim">Point at the QR code</string>
     <string name="invalid">That’s not a join key. Join keys start with latchet1.</string>
     <string name="forget_failed">Couldn’t delete the saved network on this device. Try again.</string>

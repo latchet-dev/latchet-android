@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -216,6 +217,28 @@ class MainViewModelTest {
             model.updatePort("peer-b", "80")
             model.go(Route.Home)
             assertEquals(PeerProbeState(), model.peerProbe)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun forgetKeepsRunningInTheModelUntilTheTunnelIsIdle() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(testScope = scope, mainDispatcher = Dispatchers.Unconfined)
+        val screens = MutableStateFlow(Screen(phase = Phase.CONNECTED))
+        var stopped = 0
+        var deleted = 0
+        try {
+            val stop = { stopped++; screens.value = screens.value.copy(phase = Phase.STOPPING) }
+            model.forgetNetwork(screens, stop) { deleted++; false }
+            model.forgetNetwork(screens, stop) { deleted++; false }
+            assertTrue(model.forgetting)
+            assertEquals(1, stopped)
+            assertEquals(0, deleted)
+            screens.value = Screen()
+            assertEquals(1, deleted)
+            assertFalse(model.forgetting)
+            assertEquals(R.string.forget_failed, model.problem)
         } finally {
             scope.cancel()
         }
