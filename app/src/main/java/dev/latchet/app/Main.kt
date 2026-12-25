@@ -172,6 +172,18 @@ class Main : ComponentActivity() {
         }
     }
 
+    private fun openTroubleshooting(code: String?) {
+        openUrl(troubleshootingUrl(getString(R.string.troubleshooting_url), code))
+    }
+
+    private fun openUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            // Ignore when no browser handler is installed on the device.
+        }
+    }
+
     private fun stop() = stopTunnel(this)
 
     /** Drops the last failure's message before another attempt to join. */
@@ -312,6 +324,7 @@ class Main : ComponentActivity() {
     private fun Start(screen: Screen) {
         // A first join that failed leaves nothing saved, so its reason shows here.
         val error = (if (join.form == null) model.problem else null) ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
+        val errorCode = if (join.form == null && model.problem == null && screen.phase == Phase.ERROR) screen.code else null
         Scaffold { padding ->
             BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
                 Column(
@@ -358,12 +371,20 @@ class Main : ComponentActivity() {
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                                if (showCameraSettings(error)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    if (showCameraSettings(error)) {
+                                        TextButton(
+                                            onClick = ::openAppSettings,
+                                            contentPadding = PaddingValues(horizontal = 0.dp),
+                                        ) {
+                                            Text(stringResource(R.string.open_settings))
+                                        }
+                                    }
                                     TextButton(
-                                        onClick = ::openAppSettings,
+                                        onClick = { openTroubleshooting(errorCode) },
                                         contentPadding = PaddingValues(horizontal = 0.dp),
                                     ) {
-                                        Text(stringResource(R.string.open_settings))
+                                        Text(stringResource(R.string.troubleshooting))
                                     }
                                 }
                             }
@@ -681,20 +702,31 @@ class Main : ComponentActivity() {
                 )
             }
             AnimatedVisibility(error != null) {
-                Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = if (inlineForget) 12.dp else 20.dp)) {
+                val errorCode = if (model.problem == null && screen.phase == Phase.ERROR) screen.code else null
+                Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)) {
                     Text(
                         error?.let { stringResource(it) }.orEmpty(),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    if (inlineForget) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 4.dp).offset(x = (-8).dp),
+                    ) {
+                        if (inlineForget) {
+                            TextButton(
+                                onClick = onForget,
+                                enabled = !model.forgetting,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(stringResource(R.string.forget))
+                            }
+                        }
                         TextButton(
-                            onClick = onForget,
-                            enabled = !model.forgetting,
+                            onClick = { openTroubleshooting(errorCode) },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.padding(top = 4.dp).offset(x = (-8).dp),
                         ) {
-                            Text(stringResource(R.string.forget))
+                            Text(stringResource(R.string.troubleshooting))
                         }
                     }
                 }
@@ -933,6 +965,15 @@ class Main : ComponentActivity() {
                         supportingContent = { Text(stringResource(R.string.report_hint)) },
                         leadingContent = { Glyph(R.drawable.ic_copy) },
                         modifier = Modifier.clickable { copy(report) },
+                    )
+                }
+                item {
+                    val code = if (screen.phase == Phase.ERROR) screen.code else null
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.troubleshooting)) },
+                        supportingContent = { Text(stringResource(R.string.troubleshooting_hint)) },
+                        leadingContent = { Glyph(R.drawable.ic_diagnose) },
+                        modifier = Modifier.clickable { openTroubleshooting(code) },
                     )
                 }
             }

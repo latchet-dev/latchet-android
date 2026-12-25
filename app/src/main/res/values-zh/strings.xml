@@ -85,6 +85,9 @@
     <string name="version">版本</string>
     <string name="copy_report">复制诊断信息</string>
     <string name="report_hint">不含密钥、设备名称和地址。</string>
+    <string name="troubleshooting">排查问题</string>
+    <string name="troubleshooting_hint">查看连接和加入错误的排查指南。</string>
+    <string name="troubleshooting_url">https://docs.latchet.dev/zh/troubleshooting</string>
     <string name="removed">这台设备已被移出网络。忘记网络后可以重新加入。</string>
     <string name="expired">这台设备在网络中的有效期已过。忘记网络后重新加入。</string>
     <string name="key_dead">这个加入密钥已失效，请向网络管理员要一个新的。</string>
@@ -105,4 +108,11 @@
     <string name="switch_network">切换网络</string>
     <string name="add_network">添加网络</string>
     <string name="active_network">当前</string>
+    <string name="tile_label">Latchet</string>
+    <string name="tile_connected">已连接</string>
+    <string name="tile_connecting">正在连接…</string>
+    <string name="tile_stopping">正在断开…</string>
+    <string name="tile_offline">已关闭</string>
+    <string name="tile_setup">去设置</string>
+    <string name="tile_error">连接失败</string>
 </resources>
