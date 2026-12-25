@@ -116,8 +116,27 @@ class StateTest {
         assertEquals(ExitState.Waiting, exitState(up.copy(exiting = false), true))
         assertEquals(ExitState.Unreachable("gw1"), exitState(screen, true))
         assertEquals(ExitState.Missing, exitState(Screen(Phase.CONNECTED), true))
+        assertEquals(ExitState.Missing, exitState(Screen(Phase.CONNECTED, exiting = true), true))
         assertEquals(ExitState.Waiting, exitState(Screen(), true))
         assertNull(exitState(Screen(Phase.CONNECTED), false))
+    }
+
+    @Test fun notificationWarnsOnlyWhenExitBlocksInternetTraffic() {
+        fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
+        val through = Screen(Phase.CONNECTED, exits = listOf("gw1"), exiting = true, peers = listOf(peer("gw1", true)))
+        val unreachable = through.copy(peers = listOf(peer("gw1", false)))
+        val missing = Screen(Phase.CONNECTED, exits = emptyList(), exiting = true)
+
+        assertEquals(R.string.notify, notificationText(Screen(Phase.CONNECTED), wanted = false))
+        assertEquals(R.string.notify, notificationText(through, wanted = true))
+        assertEquals(R.string.notify, notificationText(Screen(Phase.CONNECTING, exits = emptyList(), exiting = true), wanted = true))
+        assertEquals(R.string.notify_exit_blocked, notificationText(missing, wanted = true))
+        assertEquals(R.string.notify_exit_blocked, notificationText(unreachable, wanted = true))
+        // Exit recovery returns to the normal notification.
+        assertEquals(R.string.notify, notificationText(through, wanted = true))
+        // Turning the exit switch off returns to the normal notification even while no exit exists.
+        assertEquals(R.string.notify, notificationText(missing.copy(exiting = false), wanted = false))
+        assertEquals(R.string.notify, notificationText(unreachable.copy(exiting = false), wanted = false))
     }
 
     @Test fun powerModeIsForegroundOnlyWhenUiIsVisibleAndScreenIsOn() {

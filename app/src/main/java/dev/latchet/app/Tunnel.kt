@@ -53,10 +53,7 @@ class Tunnel : VpnService() {
         if (job != null) return START_NOT_STICKY
         val channel = NotificationChannel("vpn", "Latchet", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        startForeground(1, Notification.Builder(this, "vpn").setSmallIcon(R.drawable.notify)
-            .setContentTitle("Latchet").setContentText(getString(R.string.notify))
-            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, Main::class.java),
-                PendingIntent.FLAG_IMMUTABLE)).setOngoing(true).build())
+        startForeground(1, notification(R.string.notify))
         val key = Connection.key
         val name = Connection.requestedName ?: key?.let { deviceName(android.os.Build.MODEL) }
         val network = Connection.networkName
@@ -133,16 +130,16 @@ class Tunnel : VpnService() {
                 Connection.reload = ::reload
                 var label = network
                 var appliedMode = initialMode
+                var notified = R.string.notify
                 do {
                     val config = Packet.config(node)
                     val data = JSONObject(config)
                     val exits = data.optJSONObject("exit")?.getJSONArray("via")
                         ?.let { via -> List(via.length()) { via.getString(it) } }.orEmpty()
                     val wanted = exitWanted()
-                    val exiting = wanted && exits.isNotEmpty()
                     val suffix = data.getString("suffix")
-                    Packet.setExit(handle, exiting)
-                    val next = builder(data, exiting)
+                    Packet.setExit(handle, wanted)
+                    val next = builder(data, wanted)
                     currentCoroutineContext().ensureActive()
                     // The new interface takes over before the old one closes, so nothing leaves in between.
                     val current = checkNotNull(next.establish())
@@ -174,8 +171,16 @@ class Tunnel : VpnService() {
                                     label = it
                                     getSharedPreferences("network", MODE_PRIVATE).edit().putString("displayName", it).apply()
                                 }
-                                Connection.screen.value = Screen(phase, status.name, label, suffix, status.ip6,
-                                    status.peers, status.code, exits, exiting)
+                                val screen = Screen(phase, status.name, label, suffix, status.ip6,
+                                    status.peers, status.code, exits, wanted)
+                                Connection.screen.value = screen
+                                val textRes = notificationText(screen, wanted)
+                                if (textRes != notified) {
+                                    // Updates the ongoing foreground VPN service notification (ID 1).
+                                    @Suppress("NotificationPermission")
+                                    getSystemService(NotificationManager::class.java).notify(1, notification(textRes))
+                                    notified = textRes
+                                }
                                 val interactive = screenInteractive.value
                                 val interval = pollIntervalMs(interactive)
                                 if (interactive) delay(interval)
@@ -186,7 +191,7 @@ class Tunnel : VpnService() {
                         // The switch can change while the interface is being set up.
                         if (wanted != exitWanted()) reload()
                         pump(current.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
-                            handle, InetAddress.getByName(data.getString("dns")).address, data.getInt("mtu"), exiting)
+                            handle, InetAddress.getByName(data.getString("dns")).address, data.getInt("mtu"), wanted)
                             .also {
                                 monitor.cancel()
                                 power.cancel()
@@ -200,6 +205,19 @@ class Tunnel : VpnService() {
             }
         } }
     }
+
+    private fun notification(textRes: Int): Notification =
+        Notification.Builder(this, "vpn")
+            .setSmallIcon(R.drawable.notify)
+            .setContentTitle("Latchet")
+            .setContentText(getString(textRes))
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this, 0, Intent(this, Main::class.java), PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
+            .setOngoing(true)
+            .build()
 
     private fun exitWanted() = getSharedPreferences("network", MODE_PRIVATE).getBoolean("exit", false)
 
