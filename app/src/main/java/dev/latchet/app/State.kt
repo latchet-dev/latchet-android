@@ -249,3 +249,26 @@ internal fun tileClickAction(
     enrolled && vpnConsented -> TileAction.START
     else -> TileAction.OPEN_APP
 }
+
+internal data class ObservedNetwork(
+    val kind: String,
+    val validated: Boolean,
+    val privateDnsServer: String?,
+)
+
+internal data class NetworkSnapshot(
+    val kind: String? = null,
+    val validated: Boolean = false,
+    val privateDnsServer: String? = null,
+)
+
+internal fun summarizeNetworks(networks: Collection<ObservedNetwork>): NetworkSnapshot {
+    val uplink = networks.firstOrNull { it.validated } ?: networks.firstOrNull()
+    val privateDns = networks.firstNotNullOfOrNull { it.privateDnsServer?.takeIf(String::isNotBlank) }
+    return NetworkSnapshot(
+        kind = uplink?.kind,
+        validated = uplink?.validated == true,
+        privateDnsServer = privateDns,
+    )
+}
+
