@@ -113,17 +113,4 @@
     <string name="tile_offline">Off</string>
     <string name="tile_setup">Set up</string>
     <string name="tile_error">Error</string>
-    <string name="turn_on_vpn">Turn on VPN</string>
-    <string name="back_to_devices">Back to devices</string>
-    <string name="copy_address">Copy address</string>
-    <string name="peer_vpn_off_title">VPN is disconnected</string>
-    <string name="peer_vpn_off_body">Live device status is paused until you reconnect.</string>
-    <string name="peer_vpn_connecting_body">Live device status will resume once connected.</string>
-    <string name="peer_removed_title">Device is no longer visible</string>
-    <string name="peer_removed_body">This device was removed from the network or is no longer allowed by access rules.</string>
-    <string name="peer_last_seen_online">Last seen online before disconnect</string>
-    <string name="peer_last_seen_paused">Last seen paused before disconnect</string>
-    <string name="peer_last_seen_offline">Last seen offline before disconnect</string>
-    <string name="peer_no_longer_visible">No longer visible</string>
-    <string name="peer_removed_port_hint">This device must be visible on the network to test a port.</string>
 </resources>

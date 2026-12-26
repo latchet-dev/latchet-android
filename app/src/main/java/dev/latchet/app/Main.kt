@@ -145,9 +145,8 @@ class Main : ComponentActivity() {
     }
 
     private fun connect() {
-        val joining = join.pending != null
         join.close()
-        if (joining || model.route == Route.Sign || model.route == Route.Scan) go(Route.Home)
+        go(Route.Home)
         Connection.screen.value = Connection.screen.value.copy(phase = Phase.CONNECTING)
         Connection.key = join.pending?.key
         Connection.requestedName = join.pending?.name
@@ -166,13 +165,15 @@ class Main : ComponentActivity() {
     }
 
     private fun openNetworkSettings() {
-        launchFirstAvailable(
-            listOf(
-                Intent(Settings.ACTION_WIRELESS_SETTINGS),
-                Intent(Settings.ACTION_SETTINGS),
-            ),
-            ::startActivity,
-        )
+        try {
+            startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+        } catch (_: ActivityNotFoundException) {
+            try {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            } catch (_: ActivityNotFoundException) {
+                // Keep Diagnose open when no Settings activity is available.
+            }
+        }
     }
 
     private fun openTroubleshooting(code: String?) {
@@ -606,7 +607,7 @@ class Main : ComponentActivity() {
                 headlineContent = { Text(peer.peer.name, maxLines = 1) },
                 supportingContent = { Text(summary(peer, ::getString)) },
                 leadingContent = { Avatar(peer) },
-                modifier = Modifier.clickable { model.openPeer(peer) }.animateItem(),
+                modifier = Modifier.clickable { go(Route.Peer(peer.peer.key)) }.animateItem(),
             )
         }
     }
@@ -635,13 +636,7 @@ class Main : ComponentActivity() {
 
     @Composable
     private fun PeerPage(screen: Screen, key: String, snack: SnackbarHostState) {
-        val livePeer = screen.peers.firstOrNull { it.peer.key == key }
-        LaunchedEffect(livePeer) {
-            if (livePeer != null) model.rememberPeer(livePeer)
-        }
-        val shownPeer = livePeer ?: model.lastPeer?.takeIf { it.peer.key == key }
-        val banner = peerBannerState(livePeer, screen)
-        val canTest = livePeer != null
+        val peer = screen.peers.firstOrNull { it.peer.key == key }
         val copy = Copier(snack)
         val probeState = model.peerProbe
         val active = probeState.key == key
@@ -650,194 +645,55 @@ class Main : ComponentActivity() {
         val outcome = if (active) probeState.outcome else null
         val keyboard = LocalSoftwareKeyboardController.current
         val run: () -> Unit = {
-            if (canTest && model.startProbe(key, Connection.node)) keyboard?.hide()
+            if (model.startProbe(key, Connection.node)) keyboard?.hide()
         }
-        val title = shownPeer?.peer?.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.devices)
-        Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(title, { go(Route.Home) }) }) { padding ->
+        Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(peer?.peer?.name.orEmpty(), { go(Route.Home) }) }) { padding ->
+            if (peer == null) return@Scaffold
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
-                if (banner !is PeerBannerState.Live) {
-                    item { PeerStatusBanner(banner) }
+                item {
+                    Detail(R.string.state, stringResource(when {
+                        peer.online -> R.string.online
+                        peer.paused -> R.string.paused
+                        else -> R.string.peer_offline
+                    }))
                 }
-                if (livePeer != null) {
-                    item {
-                        Detail(R.string.state, stringResource(when {
-                            livePeer.online -> R.string.online
-                            livePeer.paused -> R.string.paused
-                            else -> R.string.peer_offline
-                        }))
+                if (peer.online && peer.path != null) item { Detail(R.string.path, pathText(peer.path, ::getString)) }
+                if (peer.online && peer.rttMs != null) item { Detail(R.string.latency, getString(R.string.ms, peer.rttMs)) }
+                if (peer.peer.ip6.isNotEmpty()) item { Detail(R.string.address, peer.peer.ip6) { copy(peer.peer.ip6) } }
+                if (peer.peer.tags.isNotEmpty()) item { Detail(R.string.tags, peer.peer.tags.joinToString(", ")) }
+                item { Subheader(R.string.test_port) }
+                item {
+                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Top) {
+                        OutlinedTextField(
+                            value = port,
+                            onValueChange = { value -> model.updatePort(key, value) },
+                            label = { Text(stringResource(R.string.port)) },
+                            placeholder = { Text(stringResource(R.string.port_example)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { if (port.isNotEmpty() && !testing) run() }),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Button(
+                            onClick = run,
+                            enabled = port.isNotEmpty() && !testing,
+                            modifier = Modifier.padding(top = 8.dp).height(48.dp),
+                        ) { Text(stringResource(R.string.test)) }
                     }
-                    if (livePeer.online && livePeer.path != null) item { Detail(R.string.path, pathText(livePeer.path, ::getString)) }
-                    if (livePeer.online && livePeer.rttMs != null) item { Detail(R.string.latency, getString(R.string.ms, livePeer.rttMs)) }
-                    if (livePeer.peer.ip6.isNotEmpty()) item {
-                        Detail(
-                            label = R.string.address,
-                            value = livePeer.peer.ip6,
-                            action = { copy(livePeer.peer.ip6) },
-                            trailingContent = {
-                                IconButton(onClick = { copy(livePeer.peer.ip6) }) {
-                                    Icon(painterResource(R.drawable.ic_copy), stringResource(R.string.copy_address), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            },
+                }
+                item {
+                    AnimatedVisibility(testing) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp))
+                    }
+                    AnimatedVisibility(outcome != null) {
+                        val shown = outcome
+                        if (shown != null) ListItem(
+                            headlineContent = { Text(probeOutcomeText(shown)) },
+                            leadingContent = { Glyph(if (shown.good) R.drawable.ic_pass else R.drawable.ic_fail, if (shown.good) okColor else MaterialTheme.colorScheme.error) },
                         )
                     }
-                    if (livePeer.peer.tags.isNotEmpty()) item { Detail(R.string.tags, livePeer.peer.tags.joinToString(", ")) }
-                } else if (shownPeer != null) {
-                    item {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        ) {
-                            Column(Modifier.padding(vertical = 4.dp)) {
-                                Detail(
-                                    label = R.string.state,
-                                    value = stringResource(lastKnownPeerStatusRes(shownPeer, banner)),
-                                    containerColor = Color.Transparent,
-                                )
-                                if (shownPeer.peer.ip6.isNotEmpty()) {
-                                    Detail(
-                                        label = R.string.address,
-                                        value = shownPeer.peer.ip6,
-                                        action = { copy(shownPeer.peer.ip6) },
-                                        containerColor = Color.Transparent,
-                                        trailingContent = {
-                                            IconButton(onClick = { copy(shownPeer.peer.ip6) }) {
-                                                Icon(painterResource(R.drawable.ic_copy), stringResource(R.string.copy_address), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                        },
-                                    )
-                                }
-                                if (shownPeer.peer.tags.isNotEmpty()) {
-                                    Detail(
-                                        label = R.string.tags,
-                                        value = shownPeer.peer.tags.joinToString(", "),
-                                        containerColor = Color.Transparent,
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
-                if (shownPeer != null) {
-                    item { Subheader(R.string.test_port) }
-                    item {
-                        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Top) {
-                            OutlinedTextField(
-                                value = port,
-                                onValueChange = { value -> model.updatePort(key, value) },
-                                enabled = canTest,
-                                label = { Text(stringResource(R.string.port)) },
-                                placeholder = { Text(stringResource(R.string.port_example)) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
-                                keyboardActions = KeyboardActions(onGo = { if (canTest && port.isNotEmpty() && !testing) run() }),
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Button(
-                                onClick = run,
-                                enabled = canTest && port.isNotEmpty() && !testing,
-                                modifier = Modifier.padding(top = 8.dp).height(48.dp),
-                            ) { Text(stringResource(R.string.test)) }
-                        }
-                    }
-                    if (!canTest) {
-                        item {
-                            Text(
-                                stringResource(
-                                    if (banner is PeerBannerState.PeerRemoved) R.string.peer_removed_port_hint
-                                    else R.string.dial_off
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
-                    }
-                    item {
-                        AnimatedVisibility(testing) {
-                            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp))
-                        }
-                        AnimatedVisibility(outcome != null) {
-                            val shown = outcome
-                            if (shown != null) ListItem(
-                                headlineContent = { Text(probeOutcomeText(shown)) },
-                                leadingContent = { Glyph(if (shown.good) R.drawable.ic_pass else R.drawable.ic_fail, if (shown.good) okColor else MaterialTheme.colorScheme.error) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun PeerStatusBanner(banner: PeerBannerState) {
-        val title = when (banner) {
-            is PeerBannerState.VpnDisconnected -> when (banner.phase) {
-                Phase.CONNECTING -> stringResource(if (banner.code == null) R.string.connecting else R.string.reconnecting)
-                Phase.STOPPING -> stringResource(R.string.stopping)
-                else -> stringResource(R.string.peer_vpn_off_title)
-            }
-            PeerBannerState.PeerRemoved -> stringResource(R.string.peer_removed_title)
-            PeerBannerState.Live -> return
-        }
-        val body = when (banner) {
-            is PeerBannerState.VpnDisconnected -> when (banner.phase) {
-                Phase.CONNECTING -> reconnectCause(banner.code)?.let { stringResource(it) } ?: stringResource(R.string.peer_vpn_connecting_body)
-                Phase.ERROR -> stringResource(failure(banner.code))
-                else -> stringResource(R.string.peer_vpn_off_body)
-            }
-            PeerBannerState.PeerRemoved -> stringResource(R.string.peer_removed_body)
-            PeerBannerState.Live -> return
-        }
-        val busy = banner is PeerBannerState.VpnDisconnected && (banner.phase == Phase.CONNECTING || banner.phase == Phase.STOPPING)
-        val canTurnOn = banner is PeerBannerState.VpnDisconnected && banner.canTurnOnVpn
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        ) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-                    Glyph(R.drawable.ic_warn, MaterialTheme.colorScheme.primary)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (canTurnOn && model.problem != null) {
-                    Text(
-                        model.problem?.let { stringResource(it) }.orEmpty(),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (canTurnOn) {
-                        Button(onClick = { prepare(null) }) {
-                            Text(stringResource(R.string.turn_on_vpn))
-                        }
-                        TextButton(onClick = { go(Route.Home) }) {
-                            Text(stringResource(R.string.back_to_devices))
-                        }
-                    } else if (banner is PeerBannerState.PeerRemoved) {
-                        Button(onClick = { go(Route.Home) }) {
-                            Text(stringResource(R.string.back_to_devices))
-                        }
-                    } else {
-                        TextButton(onClick = { go(Route.Home) }) {
-                            Text(stringResource(R.string.back_to_devices))
-                        }
-                    }
-                }
-            }
-            AnimatedVisibility(busy) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(4.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                )
             }
         }
     }
@@ -850,18 +706,10 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Detail(
-        label: Int,
-        value: String,
-        containerColor: Color = ListItemDefaults.containerColor,
-        trailingContent: (@Composable () -> Unit)? = null,
-        action: (() -> Unit)? = null,
-    ) {
+    private fun Detail(label: Int, value: String, action: (() -> Unit)? = null) {
         ListItem(
             headlineContent = { Text(stringResource(label)) },
             supportingContent = { Text(value) },
-            trailingContent = trailingContent,
-            colors = ListItemDefaults.colors(containerColor = containerColor),
             modifier = if (action != null) Modifier.clickable(onClick = action) else Modifier,
         )
     }
@@ -1075,19 +923,17 @@ class Main : ComponentActivity() {
                         supportingContent = { Text(stringResource(R.string.report_hint)) },
                         leadingContent = { Glyph(R.drawable.ic_copy) },
                         modifier = Modifier.clickable {
-                            copy(
-                                formatDiagnosticsReport(
-                                    version = Latchet.version,
-                                    commit = Latchet.commit,
-                                    androidRelease = Build.VERSION.RELEASE,
-                                    sdkInt = Build.VERSION.SDK_INT,
-                                    manufacturer = Build.MANUFACTURER,
-                                    model = Build.MODEL,
-                                    network = networkState.value,
-                                    screen = screen,
-                                    autostart = prefs.getBoolean("autostart", false),
-                                )
-                            )
+                            val current = networkState.value
+                            val report = listOf(
+                                "Latchet ${Latchet.version} (${Latchet.commit}) Android app",
+                                "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}",
+                                "network: ${current.kind ?: "none"}, validated=${current.validated}",
+                                "node: ${screen.phase.name.lowercase()}, code=${screen.code ?: "-"}",
+                                "peers: ${screen.peers.size} visible, $online online, $direct direct, ${screen.peers.count { it.online && it.path == "relay" }} relay",
+                                "private_dns: ${if (current.privateDnsServer != null) "strict" else "off_or_automatic"}",
+                                "autostart: ${prefs.getBoolean("autostart", false)}",
+                            ).joinToString("\n")
+                            copy(report)
                         },
                     )
                 }

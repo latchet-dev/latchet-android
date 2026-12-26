@@ -3,8 +3,6 @@ package dev.latchet.app
 import android.app.Activity
 import android.content.Context
 import dev.latchet.LatchetException
-import dev.latchet.Peer
-import dev.latchet.PeerStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -294,45 +292,5 @@ class MainViewModelTest {
         )
         assertEquals(ProbeOutcome.Message(R.string.dial_off), generic)
         assertFalse(generic.good)
-    }
-
-    @Test fun lastPeerSnapshotPersistsForActivePeerAndClearsOnNavigation() {
-        val model = MainViewModel()
-        val initial = PeerStatus(
-            Peer(name = "studio-mac", key = "peer-1", ip6 = "fd7a:115c:a1e0::4", tags = listOf("work", "build")),
-            online = true,
-            path = "direct",
-            rttMs = 14,
-        )
-        val updated = initial.copy(online = false, path = null, rttMs = null)
-        val other = PeerStatus(
-            Peer(name = "nas", key = "peer-2", ip6 = "fd7a:115c:a1e0::5", tags = emptyList()),
-            online = true,
-            path = "relay",
-            rttMs = 45,
-        )
-
-        model.openPeer(initial)
-        assertEquals(Route.Peer("peer-1"), model.route)
-        assertEquals(initial, model.lastPeer)
-
-        // Updating the active peer refreshes the snapshot; unrelated peers are ignored.
-        model.rememberPeer(updated)
-        assertEquals(updated, model.lastPeer)
-        model.rememberPeer(other)
-        assertEquals(updated, model.lastPeer)
-
-        // Navigating to the same peer preserves the snapshot.
-        model.go(Route.Peer("peer-1"))
-        assertEquals(updated, model.lastPeer)
-
-        // Switching to a different peer or leaving PeerPage clears the snapshot.
-        model.go(Route.Peer("peer-2"))
-        assertNull(model.lastPeer)
-
-        model.rememberPeer(other)
-        assertEquals(other, model.lastPeer)
-        model.go(Route.Home)
-        assertNull(model.lastPeer)
     }
 }
