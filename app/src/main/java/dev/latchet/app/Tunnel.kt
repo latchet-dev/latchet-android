@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.combine
 import org.json.JSONObject
 import java.io.File
 import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 internal object Connection {
     val screen = MutableStateFlow(Screen())
@@ -33,8 +35,8 @@ internal object Connection {
     var networkName: String? = null
     /** The running node, for connection tests from the screen. */
     @Volatile var node: Node? = null
-    /** Makes the running VPN read the exit node switch again. */
-    @Volatile var reload: () -> Unit = {}
+    /** Applies an exit selection change to the running VPN, returning false if native setExit failed. */
+    @Volatile var applyExit: ((ExitSelection) -> Boolean)? = null
     val refreshRequests = MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -135,17 +137,46 @@ class Tunnel : VpnService() {
             val handle = Packet.attach(node, output.fd)
             check(handle != 0L)
             var tun: ParcelFileDescriptor? = null
+            val packetLock = Any()
+            var detached = false
+            val appliedExiting = AtomicBoolean(false)
+            val notified = AtomicInteger(R.string.notify)
+
+            fun applyPinnedExit(key: String?): Boolean = synchronized(packetLock) {
+                !detached && Packet.setExit(handle, key)
+            }
+
+            fun updateNotification(screen: Screen, selection: ExitSelection) {
+                val textRes = notificationText(screen, selection)
+                if (notified.getAndSet(textRes) != textRes) {
+                    // Updates the ongoing foreground VPN service notification (ID 1).
+                    @Suppress("NotificationPermission")
+                    getSystemService(NotificationManager::class.java).notify(1, notification(textRes))
+                }
+            }
+
             try {
-                Connection.reload = ::reload
+                Connection.applyExit = { next ->
+                    applyExitSelection(
+                        selection = next,
+                        currentlyExiting = appliedExiting.get(),
+                        applyNative = ::applyPinnedExit,
+                        persist = { writeExitSelection(getSharedPreferences("network", MODE_PRIVATE), it) },
+                        reload = ::reload,
+                        updateNotification = { updateNotification(Connection.screen.value, it) },
+                    )
+                }
                 var label = network
                 var appliedMode = initialMode
-                var notified = R.string.notify
                 do {
                     val config = Packet.config(node)
                     val data = JSONObject(config)
                     val exits = data.optJSONObject("exit")?.getJSONArray("via")
                         ?.let { via -> List(via.length()) { via.getString(it) } }.orEmpty()
-                    val wanted = exitWanted()
+                    val selection = exitSelection()
+                    val wanted = selection.enabled
+                    appliedExiting.set(wanted)
+                    check(applyPinnedExit(selection.pinnedKey))
                     val suffix = data.getString("suffix")
                     val next = builder(data, wanted)
                     currentCoroutineContext().ensureActive()
@@ -190,18 +221,26 @@ class Tunnel : VpnService() {
                                 val screen = Screen(phase, status.name, label, suffix, status.ip6,
                                     status.peers, status.code, exits, wanted)
                                 Connection.screen.value = screen
-                                val textRes = notificationText(screen, wanted)
-                                if (textRes != notified) {
-                                    // Updates the ongoing foreground VPN service notification (ID 1).
-                                    @Suppress("NotificationPermission")
-                                    getSystemService(NotificationManager::class.java).notify(1, notification(textRes))
-                                    notified = textRes
+                                val activeExit = exitSelection()
+                                if (activeExit is ExitSelection.Pinned) {
+                                    val refreshedName = pinnedDisplayName(screen, activeExit)
+                                    if (refreshedName != activeExit.name) {
+                                        writeExitSelection(
+                                            getSharedPreferences("network", MODE_PRIVATE),
+                                            activeExit.copy(name = refreshedName),
+                                        )
+                                    }
                                 }
+                                updateNotification(screen, activeExit)
                             }
                         }
                         monitor.invokeOnCompletion { if (it != null && it !is CancellationException) wake?.close() }
-                        // The switch can change while the interface is being set up.
-                        if (wanted != exitWanted()) reload()
+                        // The exit selection can change while the interface is being set up.
+                        val currentSelection = exitSelection()
+                        if (currentSelection != selection) {
+                            check(applyPinnedExit(currentSelection.pinnedKey))
+                            if (wanted != currentSelection.enabled) reload()
+                        }
                         pump(current.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
                             handle, data.getInt("mtu"))
                             .also {
@@ -211,7 +250,10 @@ class Tunnel : VpnService() {
                     }
                 } while (again)
             } finally {
-                Connection.reload = {}
+                Connection.applyExit = null
+                synchronized(packetLock) {
+                    detached = true
+                }
                 Packet.setTarget(handle, -1, null)
                 tun?.close()
                 Packet.detach(handle)
@@ -232,7 +274,7 @@ class Tunnel : VpnService() {
             .setOngoing(true)
             .build()
 
-    private fun exitWanted() = getSharedPreferences("network", MODE_PRIVATE).getBoolean("exit", false)
+    private fun exitSelection() = readExitSelection(getSharedPreferences("network", MODE_PRIVATE))
 
     private fun reload() {
         try {
