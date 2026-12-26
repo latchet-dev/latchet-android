@@ -37,6 +37,7 @@ class QuickTile : TileService() {
         collector = scope.launch {
             Connection.screen.drop(1).collect { syncTile() }
         }
+        Connection.requestRefresh()
     }
 
     override fun onStopListening() {
