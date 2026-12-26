@@ -17,9 +17,10 @@ import dev.latchet.LatchetException
 import dev.latchet.Node
 import dev.latchet.PowerMode
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.io.File
 import java.net.InetAddress
@@ -34,6 +35,14 @@ internal object Connection {
     @Volatile var node: Node? = null
     /** Makes the running VPN read the exit node switch again. */
     @Volatile var reload: () -> Unit = {}
+    val refreshRequests = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    /** Requests an immediate status refresh from the running monitor. */
+    fun requestRefresh() {
+        refreshRequests.tryEmit(Unit)
+    }
 }
 
 class Tunnel : VpnService() {
@@ -159,7 +168,12 @@ class Tunnel : VpnService() {
                         }
                         val monitor = launch {
                             var version = -1L
-                            while (isActive) {
+                            monitorStatus(
+                                uiVisible = Connection.uiVisible,
+                                screenInteractive = screenInteractive,
+                                nativeEvents = node.nativeEvents(),
+                                refreshRequests = Connection.refreshRequests,
+                            ) {
                                 val status = node.status()
                                 val phase = phase(status.state)
                                 if (phase == Phase.ERROR) failed(status.code)
@@ -168,7 +182,7 @@ class Tunnel : VpnService() {
                                     if (config != Packet.config(node)) reload()
                                     version = status.mapVersion
                                 }
-                                ensureActive()
+                                currentCoroutineContext().ensureActive()
                                 status.network?.name?.takeIf { it != label }?.let {
                                     label = it
                                     getSharedPreferences("network", MODE_PRIVATE).edit().putString("displayName", it).apply()
@@ -183,10 +197,6 @@ class Tunnel : VpnService() {
                                     getSystemService(NotificationManager::class.java).notify(1, notification(textRes))
                                     notified = textRes
                                 }
-                                val interactive = screenInteractive.value
-                                val interval = pollIntervalMs(interactive)
-                                if (interactive) delay(interval)
-                                else withTimeoutOrNull(interval) { screenInteractive.first { it } }
                             }
                         }
                         monitor.invokeOnCompletion { if (it != null && it !is CancellationException) wake?.close() }

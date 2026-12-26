@@ -1,12 +1,20 @@
 package dev.latchet.app
 
+import dev.latchet.NativeEvent
 import dev.latchet.Peer
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -126,9 +134,247 @@ class StateTest {
         }
     }
 
-    @Test fun pollingBacksOffOnlyWhenScreenIsOff() {
-        assertEquals(SCREEN_ON_POLL_MS, pollIntervalMs(screenInteractive = true))
-        assertEquals(SCREEN_OFF_POLL_MS, pollIntervalMs(screenInteractive = false))
+    @Test fun pollingRunsOnlyWhenUiIsVisibleAndScreenIsOn() {
+        assertEquals(FOREGROUND_POLL_MS, pollIntervalMs(uiVisible = true, screenInteractive = true))
+        assertNull(pollIntervalMs(uiVisible = false, screenInteractive = true))
+        assertNull(pollIntervalMs(uiVisible = true, screenInteractive = false))
+        assertNull(pollIntervalMs(uiVisible = false, screenInteractive = false))
+    }
+
+    @Test fun nativeEventsFilterToStateChangingKinds() {
+        for (kind in listOf("control", "netmap", "lagged")) {
+            assertTrue(kind, shouldRefreshOnEvent(NativeEvent(kind = kind)))
+        }
+        for (kind in listOf("path", "connection", "udp_drop", "ingress", "shutdown_incomplete", "netmap_rejected", "future_kind")) {
+            assertFalse(kind, shouldRefreshOnEvent(NativeEvent(kind = kind)))
+        }
+    }
+
+    @Test fun backgroundMonitorDoesNotPollOnTimerWhenScreenIsOn() = runBlocking {
+        val uiVisible = MutableStateFlow(false)
+        val screenInteractive = MutableStateFlow(true)
+        val refreshes = AtomicInteger(0)
+        val firstRefresh = CompletableDeferred<Unit>()
+        val job = launch {
+            monitorStatus(
+                uiVisible = uiVisible,
+                screenInteractive = screenInteractive,
+                nativeEvents = emptyFlow(),
+                refreshRequests = emptyFlow(),
+                pollInterval = { visible, interactive -> if (visible && interactive) 40L else null },
+            ) {
+                if (refreshes.incrementAndGet() == 1) firstRefresh.complete(Unit)
+            }
+        }
+        withTimeout(1_000) { firstRefresh.await() }
+        // Wait several poll intervals while backgrounded with screen on: zero timer wake-ups allowed.
+        delay(200)
+        job.cancel()
+        assertEquals(1, refreshes.get())
+    }
+
+    @Test fun backgroundMonitorRefreshesOnControlNetmapAndLaggedEventsOnly() = runBlocking {
+        val uiVisible = MutableStateFlow(false)
+        val screenInteractive = MutableStateFlow(true)
+        val events = MutableSharedFlow<NativeEvent>(extraBufferCapacity = 16)
+        val refreshes = AtomicInteger(0)
+        var gate = CompletableDeferred<Unit>()
+        val job = launch {
+            monitorStatus(
+                uiVisible = uiVisible,
+                screenInteractive = screenInteractive,
+                nativeEvents = events,
+                refreshRequests = emptyFlow(),
+                pollInterval = { visible, interactive -> if (visible && interactive) 40L else null },
+            ) {
+                refreshes.incrementAndGet()
+                gate.complete(Unit)
+            }
+        }
+        withTimeout(1_000) { gate.await() }
+        assertEquals(1, refreshes.get())
+
+        // Non-state-changing events must not trigger status refreshes.
+        events.tryEmit(NativeEvent(kind = "path"))
+        events.tryEmit(NativeEvent(kind = "connection"))
+        events.tryEmit(NativeEvent(kind = "udp_drop"))
+        delay(100)
+        assertEquals(1, refreshes.get())
+
+        for ((index, kind) in listOf("control", "netmap", "lagged").withIndex()) {
+            gate = CompletableDeferred()
+            events.tryEmit(NativeEvent(kind = kind))
+            withTimeout(1_000) { gate.await() }
+            assertEquals(index + 2, refreshes.get())
+        }
+        job.cancel()
+    }
+
+    @Test fun rapidBurstOfNativeEventsCoalescesIntoSingleFollowUpRefresh() = runBlocking {
+        val uiVisible = MutableStateFlow(false)
+        val screenInteractive = MutableStateFlow(true)
+        val events = MutableSharedFlow<NativeEvent>(extraBufferCapacity = 64)
+        val refreshes = AtomicInteger(0)
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondDone = CompletableDeferred<Unit>()
+        val job = launch {
+            monitorStatus(
+                uiVisible = uiVisible,
+                screenInteractive = screenInteractive,
+                nativeEvents = events,
+                refreshRequests = emptyFlow(),
+                pollInterval = { visible, interactive -> if (visible && interactive) 40L else null },
+            ) {
+                when (refreshes.incrementAndGet()) {
+                    1 -> {
+                        firstStarted.complete(Unit)
+                        releaseFirst.await()
+                    }
+                    2 -> secondDone.complete(Unit)
+                }
+            }
+        }
+        withTimeout(1_000) { firstStarted.await() }
+        repeat(20) { i ->
+            val kind = when (i % 3) {
+                0 -> "netmap"
+                1 -> "control"
+                else -> "lagged"
+            }
+            events.tryEmit(NativeEvent(kind = kind))
+        }
+        delay(50)
+        releaseFirst.complete(Unit)
+        withTimeout(1_000) { secondDone.await() }
+        delay(100)
+        job.cancel()
+        assertEquals(2, refreshes.get())
+    }
+
+    @Test fun foregroundResumeRefreshesImmediatelyAndPollsOnlyWhileVisible() = runBlocking {
+        val uiVisible = MutableStateFlow(false)
+        val screenInteractive = MutableStateFlow(true)
+        val refreshes = AtomicInteger(0)
+        val initialDone = CompletableDeferred<Unit>()
+        val resumeDone = CompletableDeferred<Unit>()
+        val pollTickDone = CompletableDeferred<Unit>()
+        val job = launch {
+            monitorStatus(
+                uiVisible = uiVisible,
+                screenInteractive = screenInteractive,
+                nativeEvents = emptyFlow(),
+                refreshRequests = emptyFlow(),
+                pollInterval = { visible, interactive -> if (visible && interactive) 80L else null },
+            ) {
+                when (refreshes.incrementAndGet()) {
+                    1 -> initialDone.complete(Unit)
+                    2 -> resumeDone.complete(Unit)
+                    3 -> pollTickDone.complete(Unit)
+                }
+            }
+        }
+        withTimeout(1_000) { initialDone.await() }
+        delay(120)
+        assertEquals(1, refreshes.get())
+
+        // Entering foreground triggers an immediate refresh without waiting for the poll timer.
+        uiVisible.value = true
+        withTimeout(50) { resumeDone.await() }
+        // Staying visible triggers periodic polling.
+        withTimeout(1_000) { pollTickDone.await() }
+
+        // Returning to background stops periodic polling immediately.
+        uiVisible.value = false
+        delay(40)
+        val countAfterBackground = refreshes.get()
+        delay(200)
+        job.cancel()
+        assertEquals(countAfterBackground, refreshes.get())
+    }
+
+    @Test fun explicitRefreshRequestWakesBackgroundMonitorImmediately() = runBlocking {
+        val uiVisible = MutableStateFlow(false)
+        val screenInteractive = MutableStateFlow(true)
+        val refreshRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val refreshes = AtomicInteger(0)
+        val initialDone = CompletableDeferred<Unit>()
+        val tileRefreshDone = CompletableDeferred<Unit>()
+        val job = launch {
+            monitorStatus(
+                uiVisible = uiVisible,
+                screenInteractive = screenInteractive,
+                nativeEvents = emptyFlow(),
+                refreshRequests = refreshRequests,
+                pollInterval = { visible, interactive -> if (visible && interactive) 40L else null },
+            ) {
+                when (refreshes.incrementAndGet()) {
+                    1 -> initialDone.complete(Unit)
+                    2 -> tileRefreshDone.complete(Unit)
+                }
+            }
+        }
+        withTimeout(1_000) { initialDone.await() }
+        assertTrue(refreshRequests.tryEmit(Unit))
+        withTimeout(1_000) { tileRefreshDone.await() }
+        job.cancel()
+        assertEquals(2, refreshes.get())
+    }
+
+    @Test fun cancellingMonitorClosesNativeEventSubscriptionCleanly() = runBlocking {
+        val uiVisible = MutableStateFlow(false)
+        val screenInteractive = MutableStateFlow(true)
+        val subscribed = CompletableDeferred<Unit>()
+        val closed = CompletableDeferred<Unit>()
+        val nativeEvents = flow<NativeEvent> {
+            subscribed.complete(Unit)
+            try {
+                delay(Long.MAX_VALUE)
+            } finally {
+                closed.complete(Unit)
+            }
+        }
+        val job = launch {
+            monitorStatus(
+                uiVisible = uiVisible,
+                screenInteractive = screenInteractive,
+                nativeEvents = nativeEvents,
+                refreshRequests = emptyFlow(),
+            ) {}
+        }
+        withTimeout(1_000) { subscribed.await() }
+        job.cancel()
+        withTimeout(1_000) { closed.await() }
+    }
+
+    @Test fun exitStateSetLookupMatchesNestedScanAcrossDuplicatesAndScale() {
+        fun peer(name: String, key: String, online: Boolean) =
+            PeerStatus(Peer(name = name, key = key, ip6 = "", tags = emptyList()), online, null, null)
+
+        // Duplicate peer name where the first entry is offline and the second is online.
+        val dupScreen = Screen(
+            phase = Phase.CONNECTED,
+            exits = listOf("gw1", "gw2"),
+            exiting = true,
+            peers = listOf(peer("gw1", "k1", false), peer("gw1", "k2", true), peer("gw2", "k3", true)),
+        )
+        assertEquals(ExitState.Through("gw1"), exitState(dupScreen, true))
+
+        // Preference order picks the first online exit even when later exits are also online.
+        val largePeers = (0 until 500).map { i -> peer("peer-$i", "key-$i", online = i % 7 == 0) }
+        val largeExits = listOf("peer-1", "peer-2", "peer-49", "peer-7")
+        val largeScreen = Screen(phase = Phase.CONNECTED, exits = largeExits, exiting = true, peers = largePeers)
+        assertEquals(ExitState.Through("peer-49"), exitState(largeScreen, true))
+        assertEquals(ExitState.Offered("peer-49"), exitState(largeScreen.copy(exiting = false), false))
+
+        // All exits offline falls back to the first preferred exit name.
+        val offlineExits = Screen(
+            phase = Phase.CONNECTED,
+            exits = listOf("peer-1", "peer-2", "peer-3"),
+            exiting = true,
+            peers = largePeers,
+        )
+        assertEquals(ExitState.Unreachable("peer-1"), exitState(offlineExits, true))
     }
 
     @Test fun briefBackgroundDipDoesNotSwitchOutOfForeground() = runBlocking {
