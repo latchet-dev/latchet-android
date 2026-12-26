@@ -16,7 +16,8 @@ typedef struct {
     int has_dns;
 } packet_context;
 
-// Matches refused() in Packet.kt: IPv4 UDP port 53 DNS REFUSED from the active resolver.
+// Only the stack's own REFUSED replies may leave the network. Reuse its
+// normalized question, never an application's original DNS packet.
 static int is_refused(const uint8_t *bytes, size_t len, const uint8_t resolver[4]) {
     return len >= 40 &&
         bytes[0] == 0x45 &&
@@ -126,7 +127,8 @@ void JNI(detach)(JNIEnv *env, jobject self, jlong handle) {
     ctx->tun_fd = -1;
     ctx->has_dns = 0;
     pthread_mutex_unlock(&ctx->lock);
-    latchet_packet_detach(ctx->handle, NULL);
-    pthread_mutex_destroy(&ctx->lock);
-    free(ctx);
+    if (latchet_packet_detach(ctx->handle, NULL) == LATCHET_OK) {
+        pthread_mutex_destroy(&ctx->lock);
+        free(ctx);
+    }
 }

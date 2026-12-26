@@ -193,7 +193,7 @@ class Tunnel : VpnService() {
                         // The switch can change while the interface is being set up.
                         if (wanted != exitWanted()) reload()
                         pump(current.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
-                            handle, dns, data.getInt("mtu"))
+                            handle, data.getInt("mtu"))
                             .also {
                                 monitor.cancel()
                                 power.cancel()
