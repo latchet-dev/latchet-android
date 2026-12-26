@@ -1,11 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <jni.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #include "latchet_packet.h"
 
-// The descriptor belongs to the pump until detach has drained the callback.
+typedef struct {
+    latchet_packet handle;
+    pthread_mutex_t lock;
+    int dns_fd;
+    int tun_fd;
+    uint8_t dns[4];
+    int has_dns;
+} packet_context;
+
+// Only the stack's own REFUSED replies may leave the network. Reuse its
+// normalized question, never an application's original DNS packet.
+static int is_refused(const uint8_t *bytes, size_t len, const uint8_t resolver[4]) {
+    return len >= 40 &&
+        bytes[0] == 0x45 &&
+        bytes[9] == 17 &&
+        memcmp(bytes + 12, resolver, 4) == 0 &&
+        bytes[20] == 0 &&
+        bytes[21] == 53 &&
+        (bytes[30] & 0x80) != 0 &&
+        (bytes[31] & 15) == 5;
+}
+
+// Runs sequentially on library threads and must never block or call latchet_packet_detach.
+// Holding ctx->lock across the non-blocking write/send guarantees setTarget() cannot race
+// with closing a previous TUN descriptor.
 static int32_t output(void *context, const uint8_t *bytes, size_t len) {
-    return send((int)(intptr_t)context, bytes, len, MSG_DONTWAIT | MSG_NOSIGNAL) == (ssize_t)len ? 0 : -1;
+    packet_context *ctx = (packet_context *)context;
+    if (!ctx || !bytes || len == 0) return -1;
+    pthread_mutex_lock(&ctx->lock);
+    ssize_t written = -1;
+    if (ctx->tun_fd >= 0) {
+        if (ctx->has_dns && is_refused(bytes, len, ctx->dns)) {
+            written = send(ctx->dns_fd, bytes, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        } else {
+            written = write(ctx->tun_fd, bytes, len);
+        }
+    }
+    pthread_mutex_unlock(&ctx->lock);
+    return written == (ssize_t)len ? 0 : -1;
 }
 
 static latchet_node node_handle(JNIEnv *env, jobject node) {
@@ -16,9 +56,45 @@ static latchet_node node_handle(JNIEnv *env, jobject node) {
 #define JNI(name) JNIEXPORT JNICALL Java_dev_latchet_app_Packet_##name
 jlong JNI(attach)(JNIEnv *env, jobject self, jobject node, jint fd) {
     (void)self;
-    latchet_packet handle = 0;
-    latchet_packet_attach(node_handle(env, node), output, (void *)(intptr_t)fd, &handle, NULL);
-    return handle;
+    packet_context *ctx = (packet_context *)calloc(1, sizeof(packet_context));
+    if (!ctx) return 0;
+    if (pthread_mutex_init(&ctx->lock, NULL) != 0) {
+        free(ctx);
+        return 0;
+    }
+    ctx->dns_fd = fd;
+    ctx->tun_fd = -1;
+    ctx->has_dns = 0;
+    if (latchet_packet_attach(node_handle(env, node), output, ctx, &ctx->handle, NULL) != LATCHET_OK ||
+        ctx->handle == 0) {
+        pthread_mutex_destroy(&ctx->lock);
+        free(ctx);
+        return 0;
+    }
+    return (jlong)(intptr_t)ctx;
+}
+
+void JNI(setTarget)(JNIEnv *env, jobject self, jlong handle, jint tun_fd, jbyteArray dns) {
+    (void)self;
+    if (handle == 0) return;
+    uint8_t dns_bytes[4] = {0, 0, 0, 0};
+    int has_dns = 0;
+    if (dns != NULL && (*env)->GetArrayLength(env, dns) == 4) {
+        (*env)->GetByteArrayRegion(env, dns, 0, 4, (jbyte *)dns_bytes);
+        if (!(*env)->ExceptionCheck(env)) {
+            has_dns = 1;
+        }
+    }
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
+    pthread_mutex_lock(&ctx->lock);
+    ctx->tun_fd = tun_fd;
+    if (has_dns) {
+        memcpy(ctx->dns, dns_bytes, 4);
+        ctx->has_dns = 1;
+    } else {
+        ctx->has_dns = 0;
+    }
+    pthread_mutex_unlock(&ctx->lock);
 }
 
 jstring JNI(config)(JNIEnv *env, jobject self, jobject node) {
@@ -31,18 +107,28 @@ jstring JNI(config)(JNIEnv *env, jobject self, jobject node) {
 }
 
 // False only while the queue is full, so the caller can offer the packet again.
-jboolean JNI(input)(JNIEnv *env, jobject self, jlong handle, jbyteArray data, jint len) {
+jboolean JNI(input)(JNIEnv *env, jobject self, jlong handle, jobject buffer, jint len) {
     (void)self;
-    if (len <= 0 || len > (*env)->GetArrayLength(env, data)) return JNI_TRUE;
-    jbyte *bytes = (*env)->GetByteArrayElements(env, data, NULL);
-    if (!bytes) return JNI_TRUE;
-    int32_t result = latchet_packet_input(handle, (uint8_t *)bytes, len, NULL);
-    (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
+    if (handle == 0 || !buffer || len <= 0) return JNI_TRUE;
+    void *bytes = (*env)->GetDirectBufferAddress(env, buffer);
+    jlong cap = (*env)->GetDirectBufferCapacity(env, buffer);
+    if (!bytes || cap < 0 || (jlong)len > cap) return JNI_TRUE;
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
+    int32_t result = latchet_packet_input(ctx->handle, (const uint8_t *)bytes, (size_t)len, NULL);
     return result != LATCHET_ERROR;
 }
 
 void JNI(detach)(JNIEnv *env, jobject self, jlong handle) {
     (void)env;
     (void)self;
-    latchet_packet_detach(handle, NULL);
+    if (handle == 0) return;
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
+    pthread_mutex_lock(&ctx->lock);
+    ctx->tun_fd = -1;
+    ctx->has_dns = 0;
+    pthread_mutex_unlock(&ctx->lock);
+    if (latchet_packet_detach(ctx->handle, NULL) == LATCHET_OK) {
+        pthread_mutex_destroy(&ctx->lock);
+        free(ctx);
+    }
 }

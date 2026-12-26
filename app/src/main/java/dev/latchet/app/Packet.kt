@@ -10,19 +10,12 @@ import java.util.concurrent.Semaphore
 
 internal object Packet {
     external fun attach(node: Node, fd: Int): Long
+    external fun setTarget(handle: Long, tunFd: Int, dns: ByteArray?)
     external fun config(node: Node): String
     /** False while the queue is full; offer the same packet again. */
-    external fun input(handle: Long, bytes: ByteArray, length: Int): Boolean
+    external fun input(handle: Long, bytes: ByteBuffer, length: Int): Boolean
     external fun detach(handle: Long)
 }
-
-// Only the stack's own REFUSED replies may leave the network. Reuse its
-// normalized question, never an application's original DNS packet.
-internal fun refused(packet: ByteArray, size: Int, resolver: ByteArray): Boolean =
-    size >= 40 && packet[0].toInt() == 0x45 && packet[9].toInt() == 17 &&
-        resolver.indices.all { packet[12 + it] == resolver[it] } &&
-        packet[20].toInt() == 0 && packet[21].toInt() == 53 &&
-        packet[30].toInt() and 0x80 != 0 && packet[31].toInt() and 15 == 5
 
 // The stack emits a single question without EDNS. Signal TCP retry instead
 // of emitting a fragmented or overlong UDP answer.
@@ -82,11 +75,11 @@ private fun writePacket(fd: FileDescriptor, data: ByteArray, length: Int) {
 
 /** Carries packets until [wake] is closed or written to. True when it was written to. */
 internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescriptor,
-                  handle: Long, dns: ByteArray, mtu: Int): Boolean {
+                  handle: Long, mtu: Int): Boolean {
     val poll = arrayOf(tun, replies, wake).map {
         StructPollfd().apply { fd = it; events = OsConstants.POLLIN.toShort() }
     }.toTypedArray()
-    val outbound = ByteArray(mtu)
+    val outbound = ByteBuffer.allocateDirect(mtu)
     val inbound = ByteArray(mtu)
     val forwarder = Forwarder(tun)
     // A packet the library had no room for. The tun is not read again until
@@ -100,11 +93,11 @@ internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescri
             if (poll[1].revents.toInt() != 0) {
                 val count = Os.read(replies, inbound, 0, mtu)
                 check(count > 0)
-                if (refused(inbound, count, dns)) forwarder.resolve(inbound.copyOf(count))
-                else writePacket(tun, inbound, count)
+                forwarder.resolve(inbound.copyOf(count))
             }
             if (waiting == 0 && poll[0].revents.toInt() != 0) {
-                waiting = Os.read(tun, outbound, 0, mtu)
+                outbound.clear()
+                waiting = Os.read(tun, outbound)
                 check(waiting > 0)
             }
             if (waiting > 0 && Packet.input(handle, outbound, waiting)) waiting = 0
