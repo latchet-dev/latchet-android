@@ -114,9 +114,6 @@
     <string name="tile_setup">Set up</string>
     <string name="tile_error">Error</string>
     <string name="paste_key">Paste key</string>
-    <string name="show_key">Show key</string>
-    <string name="hide_key">Hide key</string>
     <string name="clear_key">Clear</string>
     <string name="copy_address">Copy address</string>
-    <string name="copy_code">Copy code</string>
 </resources>

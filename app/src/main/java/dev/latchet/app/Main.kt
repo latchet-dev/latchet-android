@@ -64,7 +64,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.latchet.Latchet
@@ -234,7 +233,7 @@ class Main : ComponentActivity() {
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
                 Route.Diagnose -> Diagnose(screen, snack)
-                Route.Sign -> Sign(snack)
+                Route.Sign -> Sign()
                 Route.Scan -> Scan()
             }
         }
@@ -815,18 +814,14 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Sign(snack: SnackbarHostState) {
-        val copy = Copier(snack)
-        Scaffold(
-            snackbarHost = { SnackbarHost(snack) },
-            topBar = {
-                @OptIn(ExperimentalMaterial3Api::class)
-                TopAppBar(
-                    title = { Text(stringResource(R.string.sign_title)) },
-                    navigationIcon = { IconButton(onClick = { go(Route.Home) }) { Icon(Icons.Default.Close, stringResource(R.string.cancel)) } },
-                )
-            },
-        ) { padding ->
+    private fun Sign() {
+        Scaffold(topBar = {
+            @OptIn(ExperimentalMaterial3Api::class)
+            TopAppBar(
+                title = { Text(stringResource(R.string.sign_title)) },
+                navigationIcon = { IconButton(onClick = { go(Route.Home) }) { Icon(Icons.Default.Close, stringResource(R.string.cancel)) } },
+            )
+        }) { padding ->
             AnimatedContent(model.signIn, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "sign",
                 modifier = Modifier.padding(padding)) { step ->
                 BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -850,14 +845,6 @@ class Main : ComponentActivity() {
                                                 fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                         }
-                                    }
-                                    FilledTonalButton(
-                                        onClick = { copy(step.code) },
-                                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(48.dp),
-                                    ) {
-                                        Icon(painterResource(R.drawable.ic_copy), null, Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(stringResource(R.string.copy_code))
                                     }
                                     Text(stringResource(R.string.approve), style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
@@ -939,12 +926,10 @@ class Main : ComponentActivity() {
     @Composable
     private fun JoinDialog(form: JoinForm) {
         var invalid by remember { mutableStateOf(false) }
-        var showKey by remember { mutableStateOf(false) }
         val clipboard = LocalClipboardManager.current
         val preview = form.preview
         val dead = preview == Preview.Dead
         val dismiss = {
-            showKey = false
             model.problem = null
             join.close()
         }
@@ -983,25 +968,16 @@ class Main : ComponentActivity() {
                                     Icon(painterResource(R.drawable.ic_paste), stringResource(R.string.paste_key))
                                 }
                             } else {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { showKey = !showKey }) {
-                                        Icon(
-                                            painterResource(if (showKey) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
-                                            stringResource(if (showKey) R.string.hide_key else R.string.show_key),
-                                        )
-                                    }
-                                    IconButton(onClick = {
-                                        join.type("")
-                                        invalid = false
-                                        showKey = false
-                                        model.problem = null
-                                    }) {
-                                        Icon(Icons.Default.Close, stringResource(R.string.clear_key))
-                                    }
+                                IconButton(onClick = {
+                                    join.type("")
+                                    invalid = false
+                                    model.problem = null
+                                }) {
+                                    Icon(Icons.Default.Close, stringResource(R.string.clear_key))
                                 }
                             }
                         },
-                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { submit() }),
                         modifier = Modifier.fillMaxWidth(),
