@@ -245,8 +245,8 @@ class Tunnel : VpnService() {
     private fun builder(data: JSONObject, exiting: Boolean): Builder {
         val dns = data.getString("dns")
         val routes = data.getJSONArray("routes")
-        val addressV6 = if (data.isNull("address_v6")) null else data.optString("address_v6").ifBlank { null }
-        val overlayV6 = if (data.isNull("overlay_v6")) null else data.optString("overlay_v6").ifBlank { null }
+        val addressV6 = if (data.isNull("address_v6")) null else data.getString("address_v6")
+        val overlayV6 = if (data.isNull("overlay_v6")) null else data.getString("overlay_v6")
         val plan = vpnPlan(
             addressV4 = data.getString("address"),
             routesV4 = List(routes.length()) { routes.getString(it) },
