@@ -7,11 +7,16 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -64,8 +69,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.latchet.Latchet
 import dev.latchet.PeerStatus
 import kotlinx.coroutines.launch
@@ -153,6 +162,18 @@ class Main : ComponentActivity() {
             startActivity(intent)
         } catch (_: ActivityNotFoundException) {
             // Keep the camera permission message visible when Settings cannot be opened.
+        }
+    }
+
+    private fun openNetworkSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+        } catch (_: ActivityNotFoundException) {
+            try {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            } catch (_: ActivityNotFoundException) {
+                // Keep Diagnose open when no Settings activity is available.
+            }
         }
     }
 
@@ -589,7 +610,7 @@ class Main : ComponentActivity() {
         }
         items(peers.sortedWith(compareBy({ !it.online }, { it.peer.name })), key = { it.peer.key }) { peer ->
             ListItem(
-                headlineContent = { Text(peer.peer.name, maxLines = 1) },
+                headlineContent = { Text(peer.peer.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = { Text(summary(peer, ::getString)) },
                 leadingContent = { Avatar(peer) },
                 modifier = Modifier.clickable { go(Route.Peer(peer.peer.key)) }.animateItem(),
@@ -687,7 +708,6 @@ class Main : ComponentActivity() {
     private fun probeOutcomeText(outcome: ProbeOutcome): String = when (outcome) {
         is ProbeOutcome.Reachable -> stringResource(R.string.dial_ok, outcome.port, outcome.elapsedMs)
         is ProbeOutcome.Message -> stringResource(outcome.messageRes)
-        is ProbeOutcome.Failed -> stringResource(R.string.dial_failed, outcome.code)
     }
 
     @Composable
@@ -706,10 +726,29 @@ class Main : ComponentActivity() {
     private enum class Level { PASS, WARN, FAIL, IDLE }
 
     @Composable
-    private fun Check(level: Level, label: Int, value: String, hint: String? = null) {
+    private fun Check(
+        level: Level,
+        label: Int,
+        value: String,
+        hint: String? = null,
+        actionLabel: Int? = null,
+        onAction: (() -> Unit)? = null,
+    ) {
         ListItem(
             headlineContent = { Text(stringResource(label)) },
-            supportingContent = { Text(if (hint == null) value else "$value\n$hint") },
+            supportingContent = {
+                Column {
+                    Text(if (hint == null) value else "$value\n$hint")
+                    if (actionLabel != null && onAction != null) {
+                        TextButton(
+                            onClick = onAction,
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                        ) {
+                            Text(stringResource(actionLabel))
+                        }
+                    }
+                }
+            },
             leadingContent = {
                 when (level) {
                     Level.PASS -> Glyph(R.drawable.ic_pass, okColor)
@@ -721,47 +760,133 @@ class Main : ComponentActivity() {
         )
     }
 
+    private fun readObservedNetwork(
+        connectivity: ConnectivityManager,
+        network: Network,
+        capabilities: NetworkCapabilities? = null,
+        linkProperties: LinkProperties? = null,
+    ): ObservedNetwork? {
+        val caps = capabilities ?: connectivity.getNetworkCapabilities(network) ?: return null
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return null
+        }
+        val kind = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            else -> "other"
+        }
+        val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        // Strict Private DNS sends every lookup to the chosen server, which cannot answer for network names.
+        val privateDns = (linkProperties ?: connectivity.getLinkProperties(network))
+            ?.privateDnsServerName
+            ?.takeIf(String::isNotBlank)
+        return ObservedNetwork(kind = kind, validated = validated, privateDnsServer = privateDns)
+    }
+
+    @Composable
+    private fun rememberNetworkSnapshot(): State<NetworkSnapshot> {
+        val connectivity = remember { getSystemService(ConnectivityManager::class.java) }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val snapshot = remember {
+            mutableStateOf(
+                connectivity?.activeNetwork
+                    ?.let { readObservedNetwork(connectivity, it) }
+                    ?.let { summarizeNetworks(listOf(it)) }
+                    ?: NetworkSnapshot()
+            )
+        }
+        DisposableEffect(connectivity, lifecycleOwner) {
+            if (connectivity == null) return@DisposableEffect onDispose {}
+            val tracked = LinkedHashMap<Network, ObservedNetwork>()
+            fun publish() {
+                snapshot.value = summarizeNetworks(tracked.values)
+            }
+            fun update(network: Network, caps: NetworkCapabilities? = null, link: LinkProperties? = null) {
+                val observed = readObservedNetwork(connectivity, network, caps, link)
+                if (observed != null) tracked[network] = observed else tracked.remove(network)
+                publish()
+            }
+            fun refreshTracked() {
+                val candidates = LinkedHashSet<Network>(tracked.keys)
+                connectivity.activeNetwork?.let { candidates.add(it) }
+                for (network in candidates) {
+                    val observed = readObservedNetwork(connectivity, network)
+                    if (observed != null) tracked[network] = observed else tracked.remove(network)
+                }
+                publish()
+            }
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = update(network)
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+                    update(network, caps = networkCapabilities)
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                    update(network, link = linkProperties)
+                override fun onLost(network: Network) {
+                    tracked.remove(network)
+                    publish()
+                }
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            val mainHandler = Handler(Looper.getMainLooper())
+            var registered = false
+            try {
+                connectivity.registerNetworkCallback(request, callback, mainHandler)
+                registered = true
+            } catch (_: RuntimeException) {
+                // Fall back to activeNetwork refresh if callback registration is rejected.
+            }
+            refreshTracked()
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) refreshTracked()
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                if (registered) {
+                    try {
+                        connectivity.unregisterNetworkCallback(callback)
+                    } catch (_: IllegalArgumentException) {
+                        // Already unregistered.
+                    }
+                }
+            }
+        }
+        return snapshot
+    }
+
     @Composable
     private fun Diagnose(screen: Screen, snack: SnackbarHostState) {
         val copy = Copier(snack)
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        @Suppress("DEPRECATION")
-        val networks = connectivity.allNetworks.mapNotNull { network ->
-            connectivity.getNetworkCapabilities(network)?.takeIf {
-                !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            }?.let { network to it }
-        }
-        val uplink = networks.firstOrNull { it.second.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) } ?: networks.firstOrNull()
-        val kind = uplink?.second?.let {
-            when {
-                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-                it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-                it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-                else -> "other"
-            }
-        }
-        val validated = uplink?.second?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        // Strict Private DNS sends every lookup to the chosen server, which cannot answer for network names.
-        val privateDns = networks.firstNotNullOfOrNull { connectivity.getLinkProperties(it.first)?.privateDnsServerName }
+        val networkState = rememberNetworkSnapshot()
+        val network = networkState.value
         val online = screen.peers.count { it.online }
         val direct = screen.peers.count { it.online && it.path == "direct" }
         val version = Regex("""\d+\.\d+\.\d+\S*""").find(Latchet.version)?.value ?: Latchet.version
-        val report = listOf(
-            "Latchet ${Latchet.version} (${Latchet.commit}) Android app",
-            "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}",
-            "network: ${kind ?: "none"}, validated=$validated",
-            "node: ${screen.phase.name.lowercase()}, code=${screen.code ?: "-"}",
-            "peers: ${screen.peers.size} visible, $online online, $direct direct, ${screen.peers.count { it.online && it.path == "relay" }} relay",
-            "private_dns: ${if (privateDns != null) "strict" else "off_or_automatic"}",
-            "autostart: ${prefs.getBoolean("autostart", false)}",
-        ).joinToString("\n")
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(stringResource(R.string.diagnose), { go(Route.Home) }) }) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
                 item {
                     when {
-                        uplink == null -> Check(Level.FAIL, R.string.check_network, stringResource(R.string.net_none), stringResource(R.string.net_none_hint))
-                        !validated -> Check(Level.WARN, R.string.check_network, stringResource(R.string.net_unchecked), stringResource(R.string.net_unchecked_hint))
-                        else -> Check(Level.PASS, R.string.check_network, stringResource(when (kind) {
+                        network.kind == null -> Check(
+                            Level.FAIL,
+                            R.string.check_network,
+                            stringResource(R.string.net_none),
+                            stringResource(R.string.net_none_hint),
+                            R.string.open_settings,
+                            ::openNetworkSettings,
+                        )
+                        !network.validated -> Check(
+                            Level.WARN,
+                            R.string.check_network,
+                            stringResource(R.string.net_unchecked),
+                            stringResource(R.string.net_unchecked_hint),
+                            R.string.open_settings,
+                            ::openNetworkSettings,
+                        )
+                        else -> Check(Level.PASS, R.string.check_network, stringResource(when (network.kind) {
                             "wifi" -> R.string.net_wifi
                             "cellular" -> R.string.net_cell
                             "ethernet" -> R.string.net_ethernet
@@ -787,8 +912,17 @@ class Main : ComponentActivity() {
                             if (direct == 0) stringResource(R.string.relay_hint) else null)
                     }
                 }
-                if (privateDns != null) item {
-                    Check(Level.WARN, R.string.check_dns, privateDns, stringResource(R.string.dns_hint, privateDns))
+                network.privateDnsServer?.let { privateDns ->
+                    item {
+                        Check(
+                            Level.WARN,
+                            R.string.check_dns,
+                            privateDns,
+                            stringResource(R.string.dns_hint, privateDns),
+                            R.string.open_settings,
+                            ::openNetworkSettings,
+                        )
+                    }
                 }
                 item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
                 item { Detail(R.string.version, version) }
@@ -797,7 +931,19 @@ class Main : ComponentActivity() {
                         headlineContent = { Text(stringResource(R.string.copy_report)) },
                         supportingContent = { Text(stringResource(R.string.report_hint)) },
                         leadingContent = { Glyph(R.drawable.ic_copy) },
-                        modifier = Modifier.clickable { copy(report) },
+                        modifier = Modifier.clickable {
+                            val current = networkState.value
+                            val report = listOf(
+                                "Latchet ${Latchet.version} (${Latchet.commit}) Android app",
+                                "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}",
+                                "network: ${current.kind ?: "none"}, validated=${current.validated}",
+                                "node: ${screen.phase.name.lowercase()}, code=${screen.code ?: "-"}",
+                                "peers: ${screen.peers.size} visible, $online online, $direct direct, ${screen.peers.count { it.online && it.path == "relay" }} relay",
+                                "private_dns: ${if (current.privateDnsServer != null) "strict" else "off_or_automatic"}",
+                                "autostart: ${prefs.getBoolean("autostart", false)}",
+                            ).joinToString("\n")
+                            copy(report)
+                        },
                     )
                 }
                 item {
@@ -836,6 +982,7 @@ class Main : ComponentActivity() {
                                 Text(stringResource(R.string.preparing), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             is SignIn.Code -> {
+                                var noBrowser by rememberSaveable(step.code) { mutableStateOf(false) }
                                 Column {
                                     Text(stringResource(R.string.code), style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp, bottom = 12.dp))
@@ -848,6 +995,14 @@ class Main : ComponentActivity() {
                                     }
                                     Text(stringResource(R.string.approve), style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
+                                    AnimatedVisibility(noBrowser) {
+                                        Text(
+                                            stringResource(R.string.login_no_browser, "${HOST.removePrefix("https://")}/device"),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(top = 12.dp),
+                                        )
+                                    }
                                 }
                                 Column(Modifier.padding(top = 16.dp)) {
                                     Button(
@@ -855,8 +1010,7 @@ class Main : ComponentActivity() {
                                             try {
                                                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$HOST/device?code=${step.code}")))
                                             } catch (_: ActivityNotFoundException) {
-                                                go(Route.Home)
-                                                model.problem = R.string.login_error
+                                                noBrowser = true
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -881,6 +1035,22 @@ class Main : ComponentActivity() {
                                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                                         )
                                     }
+                                    Spacer(Modifier.height(24.dp))
+                                }
+                            }
+                            is SignIn.Failed -> {
+                                Column(Modifier.padding(top = 16.dp)) {
+                                    Text(
+                                        stringResource(step.messageRes),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                Column(Modifier.padding(top = 16.dp)) {
+                                    Button(
+                                        onClick = { model.startSignIn() },
+                                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                                    ) { Text(stringResource(R.string.login_retry)) }
                                     Spacer(Modifier.height(24.dp))
                                 }
                             }

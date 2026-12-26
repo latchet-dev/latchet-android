@@ -79,6 +79,14 @@ class VpnTest {
             ParcelFileDescriptor.AutoCloseOutputStream(input).use { it.write("hello\n".toByteArray()) }
             val echo = ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readLine() }
             assertEquals("hello", echo)
+            // Public names are resolved via UDP REFUSED forwarding through the native output filter.
+            val resolved = ParcelFileDescriptor.AutoCloseInputStream(
+                shell.executeShellCommand("timeout 15 ping -c 1 -W 1 dns.google")
+            ).bufferedReader().use { it.readLine().orEmpty() }
+            assertTrue(
+                "expected public DNS resolution over UDP, got: $resolved",
+                Regex("""^PING dns\.google \(\d+\.\d+\.\d+\.\d+\)""", RegexOption.IGNORE_CASE).containsMatchIn(resolved),
+            )
         } finally {
             context.startService(service.setAction("stop"))
             runBlocking { withTimeout(10000) { Connection.screen.first { it.phase == Phase.OFFLINE } } }

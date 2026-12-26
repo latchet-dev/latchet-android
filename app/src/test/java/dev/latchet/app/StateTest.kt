@@ -346,4 +346,21 @@ class StateTest {
         val huge = "a".repeat(MAX_JOIN_KEY_INPUT + 100)
         assertEquals(MAX_JOIN_KEY_INPUT, joinKeyClipboardInput(huge)?.length)
     }
+
+    @Test fun summarizeNetworksPrefersValidatedUplinkAndCapturesPrivateDns() {
+        assertEquals(NetworkSnapshot(), summarizeNetworks(emptyList()))
+
+        val unvalidatedWifi = ObservedNetwork(kind = "wifi", validated = false, privateDnsServer = "dns.example")
+        val validatedCell = ObservedNetwork(kind = "cellular", validated = true, privateDnsServer = null)
+        assertEquals(
+            NetworkSnapshot(kind = "cellular", validated = true, privateDnsServer = "dns.example"),
+            summarizeNetworks(listOf(unvalidatedWifi, validatedCell)),
+        )
+
+        val blankDns = ObservedNetwork(kind = "wifi", validated = true, privateDnsServer = "   ")
+        assertEquals(
+            NetworkSnapshot(kind = "wifi", validated = true, privateDnsServer = null),
+            summarizeNetworks(listOf(blankDns)),
+        )
+    }
 }

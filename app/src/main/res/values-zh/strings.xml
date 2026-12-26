@@ -13,7 +13,7 @@
     <string name="connecting">正在连接…</string>
     <string name="connected">已连接</string>
     <string name="stopping">正在断开…</string>
-    <string name="node">节点</string>
+    <string name="node">设备</string>
     <string name="network">网络</string>
     <string name="failure">连接失败，请检查网络后重试。</string>
     <string name="denied">需要允许 Latchet 创建 VPN 才能连接。</string>
@@ -21,6 +21,11 @@
     <string name="camera_unavailable">打不开相机。请关闭正在使用相机的其他应用后重试，或者改为输入加入密钥。</string>
     <string name="open_settings">打开设置</string>
     <string name="login_error">登录没有完成，请重试。</string>
+    <string name="login_denied">登录已被拒绝，请重试。</string>
+    <string name="login_expired">确认码已过期，请重试。</string>
+    <string name="login_network">连不上 Latchet，请检查网络后重试。</string>
+    <string name="login_retry">重试</string>
+    <string name="login_no_browser">这台设备上没有浏览器。请在其他设备上打开 %s 并输入这个确认码。</string>
     <string name="forget">忘记网络</string>
     <string name="forget_title">忘记这个网络？</string>
     <string name="forget_hint">这台设备会退出网络，之后要用需要重新加入。</string>
@@ -61,7 +66,7 @@
     <string name="dial_paused">那台设备为了省电暂停了连接，稍后再试。</string>
     <string name="dial_unreachable">连不上那台设备。它可能已离线，或者途中的网络挡住了连接。</string>
     <string name="dial_off">打开 VPN 后才能测试。</string>
-    <string name="dial_failed">测试没有完成（%s），请重试。</string>
+    <string name="dial_failed">测试没有完成，请重试。</string>
     <string name="diagnose">诊断</string>
     <string name="autostart">开机后自动连接</string>
     <string name="check_network">设备网络</string>
@@ -96,7 +101,7 @@
     <string name="full">网络的设备数已达上限，请联系网络管理员。</string>
     <string name="outdated">Latchet 版本太旧，请更新 App。</string>
     <string name="more">更多选项</string>
-    <string name="node_name">节点名称</string>
+    <string name="node_name">设备名称</string>
     <string name="node_name_hint">其他设备用这个名字访问这台设备。</string>
     <string name="node_address_hint">其他设备用 %s 访问这台设备。</string>
     <string name="server">服务器</string>

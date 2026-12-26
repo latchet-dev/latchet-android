@@ -141,9 +141,12 @@ class Tunnel : VpnService() {
                     val next = builder(data, wanted)
                     currentCoroutineContext().ensureActive()
                     // The new interface takes over before the old one closes, so nothing leaves in between.
+                    val dns = InetAddress.getByName(data.getString("dns")).address
                     val current = checkNotNull(next.establish())
-                    tun?.close()
+                    val previous = tun
                     tun = current
+                    Packet.setTarget(handle, current.fd, dns)
+                    previous?.close()
                     Connection.node = node
                     val again = coroutineScope {
                         val power = launch {
@@ -190,7 +193,7 @@ class Tunnel : VpnService() {
                         // The switch can change while the interface is being set up.
                         if (wanted != exitWanted()) reload()
                         pump(current.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
-                            handle, InetAddress.getByName(data.getString("dns")).address, data.getInt("mtu"))
+                            handle, data.getInt("mtu"))
                             .also {
                                 monitor.cancel()
                                 power.cancel()
@@ -199,6 +202,7 @@ class Tunnel : VpnService() {
                 } while (again)
             } finally {
                 Connection.reload = {}
+                Packet.setTarget(handle, -1, null)
                 tun?.close()
                 Packet.detach(handle)
             }
@@ -231,6 +235,7 @@ class Tunnel : VpnService() {
     private fun builder(data: JSONObject, exiting: Boolean): Builder {
         val dns = data.getString("dns")
         val builder = Builder().setSession("Latchet").setMtu(data.getInt("mtu"))
+            .setBlocking(false)
             .addAddress(data.getString("address"), 32).addDnsServer(dns)
             .addDisallowedApplication(packageName)
         val suffix = data.getString("suffix")

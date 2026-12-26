@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 
 internal sealed interface Route {
@@ -32,6 +33,18 @@ internal sealed interface SignIn {
     data object Preparing : SignIn
     data class Code(val code: String) : SignIn
     data class Ready(val key: String, val name: String, val network: String) : SignIn
+    data class Failed(val messageRes: Int) : SignIn
+}
+
+internal fun loginFailureMessage(error: Throwable): Int = when (error) {
+    is LoginException -> when (error.reason) {
+        LoginFailure.DENIED -> R.string.login_denied
+        LoginFailure.EXPIRED -> R.string.login_expired
+        LoginFailure.NETWORK -> R.string.login_network
+        LoginFailure.UNKNOWN -> R.string.login_error
+    }
+    is IOException -> R.string.login_network
+    else -> R.string.login_error
 }
 
 internal sealed interface ProbeOutcome {
@@ -42,10 +55,6 @@ internal sealed interface ProbeOutcome {
     }
 
     data class Message(val messageRes: Int) : ProbeOutcome {
-        override val good = false
-    }
-
-    data class Failed(val code: String) : ProbeOutcome {
         override val good = false
     }
 }
@@ -75,7 +84,7 @@ internal suspend fun probePort(
             "peer_paused" -> ProbeOutcome.Message(R.string.dial_paused)
             "peer_unreachable", "timeout" -> ProbeOutcome.Message(R.string.dial_unreachable)
             "not_running" -> ProbeOutcome.Message(R.string.dial_off)
-            else -> ProbeOutcome.Failed(e.code)
+            else -> ProbeOutcome.Message(R.string.dial_failed)
         }
     } catch (e: CancellationException) {
         throw e
@@ -157,11 +166,9 @@ internal class MainViewModel internal constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 if (loginSeq == seq) {
-                    problem = R.string.login_error
-                    signIn = SignIn.Preparing
-                    route = Route.Home
+                    signIn = SignIn.Failed(loginFailureMessage(e))
                     loginJob = null
                 }
             }
