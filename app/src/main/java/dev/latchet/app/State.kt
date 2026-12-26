@@ -1,13 +1,20 @@
 package dev.latchet.app
 
+import dev.latchet.NativeEvent
 import dev.latchet.PowerMode
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.launch
 import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
@@ -193,15 +200,69 @@ internal fun isExitBlocked(screen: Screen, exitWanted: Boolean): Boolean =
 internal fun notificationText(screen: Screen, wanted: Boolean): Int =
     if (isExitBlocked(screen, wanted)) R.string.notify_exit_blocked else R.string.notify
 
-internal const val SCREEN_ON_POLL_MS = 3_000L
-internal const val SCREEN_OFF_POLL_MS = 60_000L
+internal const val FOREGROUND_POLL_MS = 3_000L
 internal const val BACKGROUND_DELAY_MS = 30_000L
 
 internal fun powerMode(uiVisible: Boolean, screenInteractive: Boolean): PowerMode =
     if (uiVisible && screenInteractive) PowerMode.FOREGROUND else PowerMode.BACKGROUND
 
-internal fun pollIntervalMs(screenInteractive: Boolean): Long =
-    if (screenInteractive) SCREEN_ON_POLL_MS else SCREEN_OFF_POLL_MS
+internal fun pollIntervalMs(uiVisible: Boolean, screenInteractive: Boolean): Long? =
+    if (uiVisible && screenInteractive) FOREGROUND_POLL_MS else null
+
+internal fun shouldRefreshOnEvent(event: NativeEvent): Boolean =
+    event.kind == "control" || event.kind == "netmap" || event.kind == "lagged"
+
+/**
+ * Drives VPN status refreshes from native events in the background and periodic polling only
+ * while the UI is visible with the screen on, coalescing rapid bursts into a single refresh.
+ */
+internal suspend fun monitorStatus(
+    uiVisible: StateFlow<Boolean>,
+    screenInteractive: StateFlow<Boolean>,
+    nativeEvents: Flow<NativeEvent>,
+    refreshRequests: Flow<Unit>,
+    pollInterval: (Boolean, Boolean) -> Long? = ::pollIntervalMs,
+    wait: suspend (Long) -> Unit = ::delay,
+    refresh: suspend () -> Unit,
+) = coroutineScope {
+    val triggers = Channel<Unit>(Channel.CONFLATED)
+    triggers.trySend(Unit)
+
+    val eventCollector = launch(start = CoroutineStart.UNDISPATCHED) {
+        nativeEvents.collect { event ->
+            if (shouldRefreshOnEvent(event)) triggers.trySend(Unit)
+        }
+    }
+    val requestCollector = launch(start = CoroutineStart.UNDISPATCHED) {
+        refreshRequests.collect {
+            triggers.trySend(Unit)
+        }
+    }
+    val poller = launch(start = CoroutineStart.UNDISPATCHED) {
+        var previous = pollInterval(uiVisible.value, screenInteractive.value)
+        uiVisible.combine(screenInteractive, pollInterval)
+            .distinctUntilChanged()
+            .collectLatest { interval ->
+                val enteredForeground = interval != null && previous == null
+                previous = interval
+                if (interval == null) return@collectLatest
+                if (enteredForeground) triggers.trySend(Unit)
+                while (true) {
+                    wait(interval)
+                    triggers.trySend(Unit)
+                }
+            }
+    }
+    try {
+        for (trigger in triggers) {
+            refresh()
+        }
+    } finally {
+        eventCollector.cancel()
+        requestCollector.cancel()
+        poller.cancel()
+    }
+}
 
 /** Delays transitions into [PowerMode.BACKGROUND] so screen rotations or brief app switches do not trigger a relay reconnect. */
 @OptIn(ExperimentalCoroutinesApi::class)
