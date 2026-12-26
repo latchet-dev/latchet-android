@@ -751,7 +751,10 @@ class Main : ComponentActivity() {
         }
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(peer?.peer?.name.orEmpty(), { go(Route.Home) }) }) { padding ->
             if (peer == null) return@Scaffold
-            LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                contentPadding = padding,
+                modifier = Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
+            ) {
                 item {
                     Detail(R.string.state, stringResource(when {
                         peer.online -> R.string.online
