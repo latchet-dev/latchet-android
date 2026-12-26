@@ -168,6 +168,49 @@ internal val internetRoutes: List<Pair<String, Int>> by lazy {
     }
 }
 
+internal data class Cidr(val address: String, val prefix: Int)
+
+internal data class VpnPlan(
+    val addresses: List<Cidr>,
+    val routes: List<Cidr>,
+    val allowIpv6: Boolean,
+)
+
+/**
+ * Computes the VPN interface addresses, routes, and IPv6 bypass flag from packet config.
+ *
+ * - Normal mode adds the `/128` overlay IPv6 address and `/48` overlay route when present,
+ *   allowing public IPv6 to keep using the physical network.
+ * - Exit-node mode adds no IPv6 address or route and withholds `AF_INET6` bypass, so Android
+ *   blocks IPv6 and apps fall back to IPv4 through the exit node.
+ */
+internal fun vpnPlan(
+    addressV4: String,
+    routesV4: List<String>,
+    addressV6: String?,
+    overlayV6: String?,
+    exiting: Boolean,
+): VpnPlan {
+    val addresses = mutableListOf(Cidr(addressV4, 32))
+    val routes = mutableListOf<Cidr>()
+    routesV4.forEachIndexed { index, entry ->
+        val (ip, bits) = entry.split('/')
+        val address = java.net.InetAddress.getByName(ip)
+        val prefix = bits.toInt()
+        if (index == 0 || privateRoute(address.address, prefix)) {
+            routes += Cidr(ip, prefix)
+        }
+    }
+    if (exiting) {
+        internetRoutes.forEach { (ip, bits) -> routes += Cidr(ip, bits) }
+    } else if (addressV6 != null && overlayV6 != null) {
+        val (ip, bits) = overlayV6.split('/')
+        addresses += Cidr(addressV6, 128)
+        routes += Cidr(ip, bits.toInt())
+    }
+    return VpnPlan(addresses = addresses, routes = routes, allowIpv6 = !exiting)
+}
+
 /** What the exit node switch has to say. */
 internal sealed interface ExitState {
     data class Offered(val name: String) : ExitState

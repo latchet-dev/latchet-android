@@ -50,7 +50,7 @@ class VpnTest {
                 }
             }
             require(dns.matches(Regex("[0-9.]+")))
-            // The VPN carries IPv4 only. Private AAAA queries get an empty answer.
+            // Private DNS answers A records only; private AAAA queries get an empty answer.
             for ((type, count) in listOf(1 to 1, 28 to 0)) {
                 val query = ByteArrayOutputStream().apply {
                     write(byteArrayOf(1, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0))

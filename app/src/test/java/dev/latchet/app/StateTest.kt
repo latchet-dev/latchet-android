@@ -796,4 +796,83 @@ class StateTest {
         assertTrue(filterPeers(makePeers(7), PeerFilter(onlineOnly = true)).showSearch)
         assertTrue(filterPeers(makePeers(7), PeerFilter(query = "peer")).showSearch)
     }
+
+    @Test fun vpnPlanRoutesOverlayIpv6OnlyInNormalMode() {
+        val plan = vpnPlan(
+            addressV4 = "100.127.0.1",
+            routesV4 = listOf("100.127.0.0/16", "10.20.0.0/24", "8.8.8.8/32"),
+            addressV6 = "fd88:833a:6602:7b4e:61b8:69b4:5cb:a128",
+            overlayV6 = "fd88:833a:6602::/48",
+            exiting = false,
+        )
+        assertEquals(
+            listOf(
+                Cidr("100.127.0.1", 32),
+                Cidr("fd88:833a:6602:7b4e:61b8:69b4:5cb:a128", 128),
+            ),
+            plan.addresses,
+        )
+        assertEquals(
+            listOf(
+                Cidr("100.127.0.0", 16),
+                Cidr("10.20.0.0", 24),
+                Cidr("fd88:833a:6602::", 48),
+            ),
+            plan.routes,
+        )
+        assertFalse(plan.routes.contains(Cidr("::", 0)))
+        assertTrue(plan.allowIpv6)
+    }
+
+    @Test fun vpnPlanAddsNoIpv6InExitNodeMode() {
+        val plan = vpnPlan(
+            addressV4 = "100.127.0.1",
+            routesV4 = listOf("100.127.0.0/16"),
+            addressV6 = "fd88:833a:6602:7b4e:61b8:69b4:5cb:a128",
+            overlayV6 = "fd88:833a:6602::/48",
+            exiting = true,
+        )
+        assertEquals(listOf(Cidr("100.127.0.1", 32)), plan.addresses)
+        assertEquals(
+            listOf(Cidr("100.127.0.0", 16)) + internetRoutes.map { (ip, bits) -> Cidr(ip, bits) },
+            plan.routes,
+        )
+        assertFalse(plan.routes.any { ':' in it.address })
+        assertFalse(plan.allowIpv6)
+    }
+
+    @Test fun vpnPlanFallsBackToIpv4OnlyWhenOverlayIpv6IsAbsent() {
+        val normal = vpnPlan(
+            addressV4 = "100.127.0.1",
+            routesV4 = listOf("100.127.0.0/16"),
+            addressV6 = null,
+            overlayV6 = null,
+            exiting = false,
+        )
+        assertEquals(listOf(Cidr("100.127.0.1", 32)), normal.addresses)
+        assertEquals(listOf(Cidr("100.127.0.0", 16)), normal.routes)
+        assertTrue(normal.allowIpv6)
+
+        val partial = vpnPlan(
+            addressV4 = "100.127.0.1",
+            routesV4 = listOf("100.127.0.0/16"),
+            addressV6 = "fd88:833a:6602:7b4e:61b8:69b4:5cb:a128",
+            overlayV6 = null,
+            exiting = false,
+        )
+        assertEquals(listOf(Cidr("100.127.0.1", 32)), partial.addresses)
+        assertEquals(listOf(Cidr("100.127.0.0", 16)), partial.routes)
+        assertTrue(partial.allowIpv6)
+
+        val exiting = vpnPlan(
+            addressV4 = "100.127.0.1",
+            routesV4 = listOf("100.127.0.0/16"),
+            addressV6 = null,
+            overlayV6 = null,
+            exiting = true,
+        )
+        assertEquals(listOf(Cidr("100.127.0.1", 32)), exiting.addresses)
+        assertFalse(exiting.routes.any { ':' in it.address })
+        assertFalse(exiting.allowIpv6)
+    }
 }
