@@ -13,7 +13,7 @@
     <string name="connecting">Connecting…</string>
     <string name="connected">Connected</string>
     <string name="stopping">Disconnecting…</string>
-    <string name="node">Node</string>
+    <string name="node">Device</string>
     <string name="network">Network</string>
     <string name="failure">Couldn’t connect. Check your internet connection and try again.</string>
     <string name="denied">Latchet needs permission to set up a VPN.</string>
@@ -21,6 +21,11 @@
     <string name="camera_unavailable">Couldn’t open the camera. Close other apps using it and try again, or enter a join key instead.</string>
     <string name="open_settings">Open Settings</string>
     <string name="login_error">Sign-in didn’t finish. Try again.</string>
+    <string name="login_denied">Sign-in was denied. Try again.</string>
+    <string name="login_expired">This confirmation code expired. Try again.</string>
+    <string name="login_network">Couldn’t reach Latchet. Check your internet connection and try again.</string>
+    <string name="login_retry">Try again</string>
+    <string name="login_no_browser">No browser found on this device. Open %s on another device and enter this code.</string>
     <string name="forget">Forget network</string>
     <string name="forget_title">Forget this network?</string>
     <string name="forget_hint">This device will leave the network. To use it again, join again.</string>
@@ -61,7 +66,7 @@
     <string name="dial_paused">That device paused its connections to save power. Try again later.</string>
     <string name="dial_unreachable">Couldn’t reach that device. It may be offline, or a network on the way is blocking it.</string>
     <string name="dial_off">Turn on the VPN to test.</string>
-    <string name="dial_failed">The test didn’t finish (%s). Try again.</string>
+    <string name="dial_failed">The test didn’t finish. Try again.</string>
     <string name="diagnose">Diagnostics</string>
     <string name="autostart">Connect after restart</string>
     <string name="check_network">Device network</string>
@@ -96,7 +101,7 @@
     <string name="full">The network has reached its device limit. Contact the network’s admin.</string>
     <string name="outdated">This version of Latchet is too old. Update the app.</string>
     <string name="more">More options</string>
-    <string name="node_name">Node name</string>
+    <string name="node_name">Device name</string>
     <string name="node_name_hint">Other devices reach this device by this name.</string>
     <string name="node_address_hint">Other devices reach this device at %s.</string>
     <string name="server">Server</string>

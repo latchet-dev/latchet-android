@@ -14,6 +14,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.IOException
 
 class MainViewModelTest {
 
@@ -71,22 +72,51 @@ class MainViewModelTest {
         }
     }
 
-    @Test fun signInFailureRoutesToHomeWithLoginError() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val model = MainViewModel(
-            testScope = scope,
-            mainDispatcher = Dispatchers.Unconfined,
-            ioDispatcher = Dispatchers.Unconfined,
-            runLogin = { throw IllegalStateException("network down") },
+    @Test fun signInFailureStaysOnSignWithTypedErrorAndSupportsRetry() = runBlocking {
+        val cases = listOf(
+            LoginException(LoginFailure.DENIED) to R.string.login_denied,
+            LoginException(LoginFailure.EXPIRED) to R.string.login_expired,
+            LoginException(LoginFailure.NETWORK) to R.string.login_network,
+            LoginException(LoginFailure.UNKNOWN) to R.string.login_error,
+            IOException("offline") to R.string.login_network,
+            IllegalStateException("unexpected") to R.string.login_error,
         )
-        try {
-            model.startSignIn()
-            assertEquals(Route.Home, model.route)
-            assertEquals(R.string.login_error, model.problem)
-            assertEquals(SignIn.Preparing, model.signIn)
-        } finally {
-            scope.cancel()
+        for ((error, expectedRes) in cases) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            var attempt = 0
+            val grant = SignIn.Ready("latchet1.secret", "pixel-9", "Studio")
+            val model = MainViewModel(
+                testScope = scope,
+                mainDispatcher = Dispatchers.Unconfined,
+                ioDispatcher = Dispatchers.Unconfined,
+                runLogin = { show ->
+                    if (++attempt == 1) throw error
+                    show("ABCD-1234")
+                    grant
+                },
+            )
+            try {
+                model.startSignIn()
+                assertEquals(Route.Sign, model.route)
+                assertNull(model.problem)
+                assertEquals(SignIn.Failed(expectedRes), model.signIn)
+
+                // Retrying from SignIn.Failed stays on Route.Sign and can succeed.
+                model.startSignIn()
+                assertEquals(Route.Sign, model.route)
+                assertNull(model.problem)
+                assertEquals(grant, model.signIn)
+            } finally {
+                scope.cancel()
+            }
         }
+    }
+
+    @Test fun tokenErrorReasonClassifiesDeviceAuthErrors() {
+        assertEquals(LoginFailure.DENIED, tokenErrorReason("access_denied"))
+        assertEquals(LoginFailure.EXPIRED, tokenErrorReason("expired_token"))
+        assertEquals(LoginFailure.UNKNOWN, tokenErrorReason("invalid_grant"))
+        assertEquals(LoginFailure.UNKNOWN, tokenErrorReason(null))
     }
 
     @Test fun navigatingAwayFromSignCancelsLoginJobAndResetsState() = runBlocking {
@@ -271,7 +301,7 @@ class MainViewModelTest {
             "peer_unreachable" to ProbeOutcome.Message(R.string.dial_unreachable),
             "timeout" to ProbeOutcome.Message(R.string.dial_unreachable),
             "not_running" to ProbeOutcome.Message(R.string.dial_off),
-            "weird_error" to ProbeOutcome.Failed("weird_error"),
+            "weird_error" to ProbeOutcome.Message(R.string.dial_failed),
         )
         for ((code, expected) in cases) {
             val actual = probePort(
