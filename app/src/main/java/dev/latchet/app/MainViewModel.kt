@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.latchet.LatchetException
 import dev.latchet.Node
+import dev.latchet.PeerStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -105,6 +106,8 @@ internal class MainViewModel internal constructor(
         private set
     var peerProbe by mutableStateOf(PeerProbeState())
         private set
+    var lastPeer by mutableStateOf<PeerStatus?>(null)
+        private set
     var forgetting by mutableStateOf(false)
         private set
 
@@ -131,7 +134,22 @@ internal class MainViewModel internal constructor(
             probeJob = null
             peerProbe = if (next is Route.Peer) PeerProbeState(key = next.key) else PeerProbeState()
         }
+        if (next !is Route.Peer || next.key != lastPeer?.peer?.key) {
+            lastPeer = null
+        }
         route = next
+    }
+
+    fun openPeer(peer: PeerStatus) {
+        lastPeer = peer
+        go(Route.Peer(peer.peer.key))
+    }
+
+    fun rememberPeer(peer: PeerStatus) {
+        val current = route
+        if (current is Route.Peer && current.key == peer.peer.key) {
+            lastPeer = peer
+        }
     }
 
     fun startSignIn() {

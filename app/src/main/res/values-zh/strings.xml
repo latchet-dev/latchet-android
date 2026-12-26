@@ -113,4 +113,17 @@
     <string name="tile_offline">已关闭</string>
     <string name="tile_setup">去设置</string>
     <string name="tile_error">连接失败</string>
+    <string name="turn_on_vpn">打开 VPN</string>
+    <string name="back_to_devices">返回设备列表</string>
+    <string name="copy_address">复制地址</string>
+    <string name="peer_vpn_off_title">VPN 已断开</string>
+    <string name="peer_vpn_off_body">重新连接前，实时设备状态已暂停。</string>
+    <string name="peer_vpn_connecting_body">连接后将自动恢复实时设备状态。</string>
+    <string name="peer_removed_title">看不到这台设备了</string>
+    <string name="peer_removed_body">这台设备可能已移出网络，或访问规则不再允许连接。</string>
+    <string name="peer_last_seen_online">断开前最后状态：在线</string>
+    <string name="peer_last_seen_paused">断开前最后状态：已暂停</string>
+    <string name="peer_last_seen_offline">断开前最后状态：离线</string>
+    <string name="peer_no_longer_visible">已不可见</string>
+    <string name="peer_removed_port_hint">设备在网络中可见后才能测试端口。</string>
 </resources>

@@ -338,4 +338,106 @@ class StateTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun peerBannerStateDistinguishesLiveDisconnectAndRemoval() {
+        val live = PeerStatus(Peer(name = "studio-mac", key = "k1", ip6 = "fd7a::4", tags = listOf("work")), true, "direct", 12)
+        assertEquals(PeerBannerState.Live, peerBannerState(live, Screen(phase = Phase.CONNECTED, peers = listOf(live))))
+        assertEquals(PeerBannerState.PeerRemoved, peerBannerState(null, Screen(phase = Phase.CONNECTED)))
+        assertEquals(
+            PeerBannerState.VpnDisconnected(Phase.OFFLINE, null, canTurnOnVpn = true),
+            peerBannerState(null, Screen(phase = Phase.OFFLINE)),
+        )
+        assertEquals(
+            PeerBannerState.VpnDisconnected(Phase.ERROR, "timeout", canTurnOnVpn = true),
+            peerBannerState(null, Screen(phase = Phase.ERROR, code = "timeout")),
+        )
+        assertEquals(
+            PeerBannerState.VpnDisconnected(Phase.CONNECTING, "timeout", canTurnOnVpn = false),
+            peerBannerState(null, Screen(phase = Phase.CONNECTING, code = "timeout")),
+        )
+        assertEquals(
+            PeerBannerState.VpnDisconnected(Phase.STOPPING, null, canTurnOnVpn = false),
+            peerBannerState(null, Screen(phase = Phase.STOPPING)),
+        )
+    }
+
+    @Test fun lastKnownPeerStatusReflectsPreviousStateAndRemoval() {
+        val online = PeerStatus(Peer(name = "studio-mac", key = "k1", ip6 = "fd7a::4", tags = emptyList()), true, "direct", 10)
+        val paused = PeerStatus(Peer(name = "studio-mac", key = "k1", ip6 = "fd7a::4", tags = emptyList()), false, null, null, paused = true)
+        val offline = PeerStatus(Peer(name = "studio-mac", key = "k1", ip6 = "fd7a::4", tags = emptyList()), false, null, null)
+        val disconnected = PeerBannerState.VpnDisconnected(Phase.OFFLINE, null, canTurnOnVpn = true)
+
+        assertEquals(R.string.peer_last_seen_online, lastKnownPeerStatusRes(online, disconnected))
+        assertEquals(R.string.peer_last_seen_paused, lastKnownPeerStatusRes(paused, disconnected))
+        assertEquals(R.string.peer_last_seen_offline, lastKnownPeerStatusRes(offline, disconnected))
+        assertEquals(R.string.peer_no_longer_visible, lastKnownPeerStatusRes(online, PeerBannerState.PeerRemoved))
+    }
+
+    @Test fun summarizeNetworksPrefersValidatedUplinkAndCapturesPrivateDns() {
+        assertEquals(NetworkSnapshot(), summarizeNetworks(emptyList()))
+
+        val unvalidatedWifi = ObservedNetwork(kind = "wifi", validated = false, privateDnsServer = "dns.example")
+        val validatedCell = ObservedNetwork(kind = "cellular", validated = true, privateDnsServer = null)
+        assertEquals(
+            NetworkSnapshot(kind = "cellular", validated = true, privateDnsServer = "dns.example"),
+            summarizeNetworks(listOf(unvalidatedWifi, validatedCell)),
+        )
+
+        val blankDns = ObservedNetwork(kind = "wifi", validated = true, privateDnsServer = "   ")
+        assertEquals(
+            NetworkSnapshot(kind = "wifi", validated = true, privateDnsServer = null),
+            summarizeNetworks(listOf(blankDns)),
+        )
+    }
+
+    @Test fun formatDiagnosticsReportReflectsLiveNetworkAndPrivateDnsChanges() {
+        val peer = PeerStatus(Peer(name = "studio-mac", key = "k1", ip6 = "fd7a::4", tags = emptyList()), true, "direct", 8)
+        val screen = Screen(phase = Phase.CONNECTED, peers = listOf(peer))
+
+        val strict = formatDiagnosticsReport(
+            version = "0.2.0",
+            commit = "abc123",
+            androidRelease = "14",
+            sdkInt = 34,
+            manufacturer = "Google",
+            model = "Pixel 9",
+            network = NetworkSnapshot(kind = "wifi", validated = false, privateDnsServer = "dns.quad9.net"),
+            screen = screen,
+            autostart = true,
+        )
+        assertTrue(strict.contains("network: wifi, validated=false"))
+        assertTrue(strict.contains("private_dns: strict"))
+        assertTrue(strict.contains("peers: 1 visible, 1 online, 1 direct, 0 relay"))
+        assertTrue(strict.contains("autostart: true"))
+
+        val resolved = formatDiagnosticsReport(
+            version = "0.2.0",
+            commit = "abc123",
+            androidRelease = "14",
+            sdkInt = 34,
+            manufacturer = "Google",
+            model = "Pixel 9",
+            network = NetworkSnapshot(kind = "wifi", validated = true, privateDnsServer = null),
+            screen = screen,
+            autostart = false,
+        )
+        assertTrue(resolved.contains("network: wifi, validated=true"))
+        assertTrue(resolved.contains("private_dns: off_or_automatic"))
+        assertTrue(resolved.contains("autostart: false"))
+    }
+
+    @Test fun launchFirstAvailableFallsBackOnActivityNotFound() {
+        val tried = mutableListOf<String>()
+        val launched = launchFirstAvailable(listOf("wireless", "general")) { action ->
+            tried += action
+            if (action == "wireless") throw android.content.ActivityNotFoundException("missing")
+        }
+        assertTrue(launched)
+        assertEquals(listOf("wireless", "general"), tried)
+
+        val noneFound = launchFirstAvailable(listOf("wireless", "general")) {
+            throw android.content.ActivityNotFoundException("missing")
+        }
+        assertFalse(noneFound)
+    }
 }

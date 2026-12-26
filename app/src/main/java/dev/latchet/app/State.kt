@@ -1,5 +1,6 @@
 package dev.latchet.app
 
+import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -249,3 +250,94 @@ internal fun tileClickAction(
     enrolled && vpnConsented -> TileAction.START
     else -> TileAction.OPEN_APP
 }
+
+internal sealed interface PeerBannerState {
+    data object Live : PeerBannerState
+
+    data class VpnDisconnected(
+        val phase: Phase,
+        val code: String?,
+        val canTurnOnVpn: Boolean,
+    ) : PeerBannerState
+
+    data object PeerRemoved : PeerBannerState
+}
+
+internal fun peerBannerState(livePeer: PeerStatus?, screen: Screen): PeerBannerState = when {
+    livePeer != null -> PeerBannerState.Live
+    screen.phase == Phase.CONNECTED -> PeerBannerState.PeerRemoved
+    else -> PeerBannerState.VpnDisconnected(
+        phase = screen.phase,
+        code = screen.code,
+        canTurnOnVpn = screen.idle,
+    )
+}
+
+internal fun lastKnownPeerStatusRes(peer: PeerStatus, banner: PeerBannerState): Int = when (banner) {
+    PeerBannerState.PeerRemoved -> R.string.peer_no_longer_visible
+    else -> when {
+        peer.online -> R.string.peer_last_seen_online
+        peer.paused -> R.string.peer_last_seen_paused
+        else -> R.string.peer_last_seen_offline
+    }
+}
+
+internal data class ObservedNetwork(
+    val kind: String,
+    val validated: Boolean,
+    val privateDnsServer: String?,
+)
+
+internal data class NetworkSnapshot(
+    val kind: String? = null,
+    val validated: Boolean = false,
+    val privateDnsServer: String? = null,
+)
+
+internal fun summarizeNetworks(networks: Collection<ObservedNetwork>): NetworkSnapshot {
+    val uplink = networks.firstOrNull { it.validated } ?: networks.firstOrNull()
+    val privateDns = networks.firstNotNullOfOrNull { it.privateDnsServer?.takeIf(String::isNotBlank) }
+    return NetworkSnapshot(
+        kind = uplink?.kind,
+        validated = uplink?.validated == true,
+        privateDnsServer = privateDns,
+    )
+}
+
+internal fun formatDiagnosticsReport(
+    version: String,
+    commit: String,
+    androidRelease: String,
+    sdkInt: Int,
+    manufacturer: String,
+    model: String,
+    network: NetworkSnapshot,
+    screen: Screen,
+    autostart: Boolean,
+): String {
+    val online = screen.peers.count { it.online }
+    val direct = screen.peers.count { it.online && it.path == "direct" }
+    val relay = screen.peers.count { it.online && it.path == "relay" }
+    return listOf(
+        "Latchet $version ($commit) Android app",
+        "Android $androidRelease (API $sdkInt), $manufacturer $model",
+        "network: ${network.kind ?: "none"}, validated=${network.validated}",
+        "node: ${screen.phase.name.lowercase()}, code=${screen.code ?: "-"}",
+        "peers: ${screen.peers.size} visible, $online online, $direct direct, $relay relay",
+        "private_dns: ${if (network.privateDnsServer != null) "strict" else "off_or_automatic"}",
+        "autostart: $autostart",
+    ).joinToString("\n")
+}
+
+internal fun <T> launchFirstAvailable(candidates: List<T>, launch: (T) -> Unit): Boolean {
+    for (candidate in candidates) {
+        try {
+            launch(candidate)
+            return true
+        } catch (_: android.content.ActivityNotFoundException) {
+            // Try the next fallback target.
+        }
+    }
+    return false
+}
+
