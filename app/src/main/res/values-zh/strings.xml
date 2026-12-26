@@ -127,6 +127,8 @@
     <string name="exit_on_auto">自动 · 正在经 %s 上网</string>
     <string name="exit_unreachable">%s 不在线，现在上不了网。关掉开关可以恢复。</string>
     <string name="exit_unreachable_picker">%s 不在线，现在上不了网。切换其他出口节点或关闭出口节点可以恢复。</string>
+    <string name="exit_withdrawn_status">%s 已不再是出口节点，现在上不了网。切换其他出口节点或关闭出口节点可以恢复。</string>
+    <string name="exit_change_failed">没能切换出口节点，请重试。</string>
     <string name="exit_missing">网络里没有可用的出口节点，现在上不了网。关掉出口节点可以恢复。</string>
     <string name="exit_waiting">连接后生效</string>
     <string name="exit_waiting_auto">自动 · 连接后生效</string>

@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -69,7 +70,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -226,12 +226,13 @@ class Main : ComponentActivity() {
         model.startSignIn()
     }
 
-    private fun setExit(selection: ExitSelection) {
+    private fun setExit(selection: ExitSelection): Boolean {
         val apply = Connection.applyExit
         if (apply != null) {
-            apply(selection)
+            return apply(selection)
         } else {
             writeExitSelection(prefs, selection)
+            return true
         }
     }
 
@@ -275,7 +276,7 @@ class Main : ComponentActivity() {
                     else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.exit, snack)
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
-                Route.ExitNode -> ExitNodePage(screen, saved.exit)
+                Route.ExitNode -> ExitNodePage(screen, saved.exit, snack)
                 Route.Diagnose -> Diagnose(screen, snack)
                 Route.Sign -> Sign()
                 Route.Scan -> Scan()
@@ -293,6 +294,17 @@ class Main : ComponentActivity() {
             clipboard.setText(AnnotatedString(value))
             // Android 13 and later confirm copies on their own.
             if (Build.VERSION.SDK_INT < 33) scope.launch { snack.showSnackbar(copied) }
+        }
+    }
+
+    @Composable
+    private fun exitSetter(snack: SnackbarHostState): (ExitSelection) -> Unit {
+        val scope = rememberCoroutineScope()
+        val failed = stringResource(R.string.exit_change_failed)
+        return { selection ->
+            if (!setExit(selection)) {
+                scope.launch { snack.showSnackbar(failed) }
+            }
         }
     }
 
@@ -453,7 +465,7 @@ class Main : ComponentActivity() {
                         modifier = if (canCopy) Modifier.clickable(onClickLabel = copyAddress) { copy(screen.ip6) } else Modifier,
                     )
                 }
-                item { ExitNode(screen, exitSelection) }
+                item { ExitNode(screen, exitSelection, snack) }
                 if (screen.phase == Phase.CONNECTED) devices(screen.peers, model.peerFilter)
                 item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
                 item {
@@ -499,37 +511,37 @@ class Main : ComponentActivity() {
 
     /** Only there when the network offers an exit node, or while exit routing is still enabled without one. */
     @Composable
-    private fun ExitNode(screen: Screen, selection: ExitSelection) {
+    private fun ExitNode(screen: Screen, selection: ExitSelection, snack: SnackbarHostState) {
         val connected = screen.phase == Phase.CONNECTED
         val picker = useExitPicker(screen, selection)
-        val (text, lost) = if (picker) {
-            when (val exit = exitState(screen, selection)) {
-                is ExitState.Through -> when (selection) {
-                    ExitSelection.Auto -> stringResource(R.string.exit_on_auto, exit.name) to false
-                    else -> stringResource(R.string.exit_on, exit.name) to false
-                }
-                is ExitState.Offered -> stringResource(R.string.exit_mode_off) to false
-                is ExitState.Unreachable -> stringResource(R.string.exit_unreachable_picker, exit.name) to true
-                ExitState.Missing -> stringResource(R.string.exit_missing) to true
-                ExitState.Waiting -> when (selection) {
-                    ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto) to false
-                    is ExitSelection.Pinned -> stringResource(R.string.exit_waiting_pinned, selection.name) to false
-                    ExitSelection.None -> stringResource(R.string.exit_waiting) to false
-                }
-                null -> stringResource(R.string.exit_mode_off) to false
-            }
-        } else {
-            when (val exit = exitState(screen, selection)) {
-                is ExitState.Through -> stringResource(R.string.exit_on, exit.name) to false
-                is ExitState.Offered -> stringResource(R.string.exit_off, exit.name) to false
-                is ExitState.Unreachable -> stringResource(R.string.exit_unreachable, exit.name) to true
-                ExitState.Missing -> stringResource(R.string.exit_missing) to true
-                ExitState.Waiting -> stringResource(R.string.exit_waiting) to false
-                null -> "" to false
-            }
+        val chooseExit = exitSetter(snack)
+        val (text, lost) = when (val exit = exitState(screen, selection)) {
+            is ExitState.Through -> stringResource(
+                if (picker && selection == ExitSelection.Auto) R.string.exit_on_auto else R.string.exit_on,
+                exit.name,
+            ) to false
+            is ExitState.Offered -> (
+                if (picker) stringResource(R.string.exit_mode_off) else stringResource(R.string.exit_off, exit.name)
+            ) to false
+            is ExitState.Unreachable -> stringResource(
+                if (picker) R.string.exit_unreachable_picker else R.string.exit_unreachable,
+                exit.name,
+            ) to true
+            is ExitState.Withdrawn -> stringResource(R.string.exit_withdrawn_status, exit.name) to true
+            ExitState.Missing -> stringResource(R.string.exit_missing) to true
+            ExitState.Waiting -> when {
+                !picker -> stringResource(R.string.exit_waiting)
+                selection == ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto)
+                selection is ExitSelection.Pinned -> stringResource(
+                    R.string.exit_waiting_pinned,
+                    pinnedDisplayName(screen, selection),
+                )
+                else -> stringResource(R.string.exit_waiting)
+            } to false
+            null -> (if (picker) stringResource(R.string.exit_mode_off) else "") to false
         }
         val on = selection.enabled
-        val onToggle: (Boolean) -> Unit = { setExit(if (it) ExitSelection.Auto else ExitSelection.None) }
+        val onToggle: (Boolean) -> Unit = { chooseExit(if (it) ExitSelection.Auto else ExitSelection.None) }
         AnimatedVisibility(on || connected && screen.exits.isNotEmpty()) {
             ListItem(
                 headlineContent = { Text(stringResource(if (picker) R.string.exit_node else R.string.exit_node_switch)) },
@@ -556,17 +568,18 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun ExitNodePage(screen: Screen, selection: ExitSelection) {
-        val firstOnline = screen.exits.firstOrNull { name ->
-            screen.peers.any { it.peer.name == name && it.online }
-        }
-        val listedExits = buildList {
-            addAll(screen.exits)
-            val pinned = selection.pinnedRouter
-            if (pinned != null && pinned !in this) add(pinned)
-        }
-        Scaffold(topBar = { Bar(stringResource(R.string.exit_node), { go(Route.Home) }) }) { padding ->
-            LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
+    private fun ExitNodePage(screen: Screen, selection: ExitSelection, snack: SnackbarHostState) {
+        val chooseExit = exitSetter(snack)
+        val firstOnline = screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true }
+        val rows = exitRows(screen, selection)
+        Scaffold(
+            topBar = { Bar(stringResource(R.string.exit_node), { go(Route.Home) }) },
+            snackbarHost = { SnackbarHost(snack) },
+        ) { padding ->
+            LazyColumn(
+                contentPadding = padding,
+                modifier = Modifier.fillMaxSize().selectableGroup(),
+            ) {
                 item(key = "none") {
                     val selected = selection == ExitSelection.None
                     ListItem(
@@ -576,7 +589,7 @@ class Main : ComponentActivity() {
                         modifier = Modifier.selectable(
                             selected = selected,
                             role = Role.RadioButton,
-                            onClick = { setExit(ExitSelection.None) },
+                            onClick = { chooseExit(ExitSelection.None) },
                         ),
                     )
                 }
@@ -594,7 +607,7 @@ class Main : ComponentActivity() {
                         modifier = Modifier.selectable(
                             selected = selected,
                             role = Role.RadioButton,
-                            onClick = { setExit(ExitSelection.Auto) },
+                            onClick = { chooseExit(ExitSelection.Auto) },
                         ),
                     )
                 }
@@ -604,7 +617,7 @@ class Main : ComponentActivity() {
                 item(key = "header") {
                     Subheader(R.string.exit_available)
                 }
-                if (listedExits.isEmpty()) {
+                if (rows.isEmpty()) {
                     item(key = "empty") {
                         ListItem(
                             headlineContent = {
@@ -616,65 +629,41 @@ class Main : ComponentActivity() {
                         )
                     }
                 }
-                items(listedExits, key = { "exit:$it" }) { name ->
-                    val peer = screen.peers.firstOrNull { it.peer.name == name }
-                    val offered = name in screen.exits
-                    val online = offered && peer?.online == true
-                    val selected = selection == ExitSelection.Pinned(name)
+                items(rows, key = { "exit:${it.key ?: it.name}" }) { row ->
+                    val online = row.offered && row.peer?.online == true
                     val subtitle = exitRowSubtitle(
-                        offered = offered,
-                        peer = peer,
+                        offered = row.offered,
+                        peer = row.peer,
                         peerSummary = { summary(it, ::getString) },
                         withdrawn = { getString(R.string.exit_withdrawn) },
                         offline = { getString(R.string.peer_offline) },
                     )
-                    val enabled = online
+                    val enabled = online && row.key != null
                     ListItem(
                         headlineContent = {
-                            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
                         supportingContent = { Text(subtitle) },
-                        leadingContent = { ExitNodeAvatar(name, online) },
                         trailingContent = {
                             RadioButton(
-                                selected = selected,
+                                selected = row.selected,
                                 onClick = null,
-                                enabled = enabled || selected,
+                                enabled = enabled || row.selected,
                             )
                         },
                         modifier = Modifier
-                            .then(if (!enabled && !selected) Modifier.alpha(0.5f) else Modifier)
+                            .then(if (!enabled && !row.selected) Modifier.alpha(0.5f) else Modifier)
                             .selectable(
-                                selected = selected,
+                                selected = row.selected,
                                 enabled = enabled,
                                 role = Role.RadioButton,
-                                onClick = { setExit(ExitSelection.Pinned(name)) },
+                                onClick = {
+                                    row.key?.let { chooseExit(ExitSelection.Pinned(it, row.name)) }
+                                },
                             ),
                     )
                 }
             }
-        }
-    }
-
-    @Composable
-    private fun ExitNodeAvatar(name: String, online: Boolean) {
-        Box(Modifier.clearAndSetSemantics {}) {
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).background(
-                    if (online) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    exitAvatarLabel(name),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (online) Box(
-                Modifier.align(Alignment.BottomEnd).size(12.dp).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface).padding(2.dp).clip(CircleShape).background(okColor)
-            )
         }
     }
 

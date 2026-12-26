@@ -710,28 +710,43 @@ class StateTest {
     }
 
     @Test fun legacyExitPreferenceMigratesToAutoOrNone() {
-        assertEquals(ExitSelection.Auto, parseExitSelection(mode = null, router = null, legacyExit = true))
-        assertEquals(ExitSelection.None, parseExitSelection(mode = null, router = null, legacyExit = false))
-        assertEquals(ExitSelection.None, parseExitSelection(mode = "none", router = "eu-central-1", legacyExit = true))
-        assertEquals(ExitSelection.Auto, parseExitSelection(mode = "auto", router = "eu-central-1", legacyExit = false))
+        val euKey = "11".repeat(32)
+        assertEquals(ExitSelection.Auto, parseExitSelection(mode = null, key = null, name = null, legacyExit = true))
+        assertEquals(ExitSelection.None, parseExitSelection(mode = null, key = null, name = null, legacyExit = false))
+        assertEquals(ExitSelection.None, parseExitSelection(mode = "none", key = euKey, name = "eu-central-1", legacyExit = true))
+        assertEquals(ExitSelection.Auto, parseExitSelection(mode = "auto", key = euKey, name = "eu-central-1", legacyExit = false))
         assertEquals(
-            ExitSelection.Pinned("eu-central-1"),
-            parseExitSelection(mode = "pinned", router = "eu-central-1", legacyExit = false),
+            ExitSelection.Pinned(euKey, "eu-central-1"),
+            parseExitSelection(mode = "pinned", key = euKey, name = "eu-central-1", legacyExit = false),
         )
-        assertEquals(ExitSelection.Auto, parseExitSelection(mode = "pinned", router = "   ", legacyExit = true))
-        assertEquals(ExitSelection.Auto, parseExitSelection(mode = "pinned", router = null, legacyExit = true))
+        assertEquals(
+            ExitSelection.Pinned(euKey, euKey),
+            parseExitSelection(mode = "pinned", key = euKey, name = null, legacyExit = false),
+        )
+        assertEquals(ExitSelection.Auto, parseExitSelection(mode = "pinned", key = "   ", name = "eu-central-1", legacyExit = true))
+        assertEquals(ExitSelection.Auto, parseExitSelection(mode = "pinned", key = null, name = "eu-central-1", legacyExit = true))
     }
 
-    @Test fun pinnedExitStateEvaluatesPinnedRouterAndStaysFailClosedWhenOffline() {
-        fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
+    @Test fun pinnedExitStateMatchesByNodeKeyAcrossRenamesAndDistinguishesWithdrawnFromOffline() {
+        val usKey = "aa".repeat(32)
+        val euKey = "bb".repeat(32)
+        val sharedKey = "cc".repeat(32)
+        fun peer(name: String, key: String, online: Boolean, shared: Boolean = false) =
+            PeerStatus(Peer(name = name, key = key, ip6 = "", tags = emptyList(), shared = shared), online, null, null)
+
         val screen = Screen(
             phase = Phase.CONNECTED,
             network = "Studio",
             exits = listOf("us-west-1", "eu-central-1"),
             exiting = true,
-            peers = listOf(peer("us-west-1", true), peer("eu-central-1", true)),
+            peers = listOf(
+                // Shared peer with the same name must be ignored when resolving local exits.
+                peer("eu-central-1", sharedKey, online = true, shared = true),
+                peer("us-west-1", usKey, online = true),
+                peer("eu-central-1", euKey, online = true),
+            ),
         )
-        val pinnedEu = ExitSelection.Pinned("eu-central-1")
+        val pinnedEu = ExitSelection.Pinned(euKey, "eu-central-1")
         assertEquals(ExitState.Through("eu-central-1"), exitState(screen, pinnedEu))
         assertFalse(isExitBlocked(screen, pinnedEu))
         assertEquals(R.string.notify, notificationText(screen, pinnedEu))
@@ -740,8 +755,31 @@ class StateTest {
             tilePresentation(screen, enrolled = true, savedName = null, savedSuffix = null, exitSelection = pinnedEu),
         )
 
+        // A renamed device stays chosen by node key and displays its new name.
+        val renamed = screen.copy(
+            exits = listOf("us-west-1", "frankfurt-gw"),
+            peers = listOf(
+                peer("us-west-1", usKey, online = true),
+                peer("frankfurt-gw", euKey, online = true),
+            ),
+        )
+        assertEquals(ExitState.Through("frankfurt-gw"), exitState(renamed, pinnedEu))
+        assertFalse(isExitBlocked(renamed, pinnedEu))
+        val renamedRows = exitRows(renamed, pinnedEu)
+        assertEquals(2, renamedRows.size)
+        assertFalse(renamedRows[0].selected)
+        assertTrue(renamedRows[1].selected)
+        assertEquals("frankfurt-gw", renamedRows[1].name)
+        assertEquals(euKey, renamedRows[1].key)
+
         // When the pinned router goes offline, it reports Unreachable even though us-west-1 is online.
-        val euOffline = screen.copy(peers = listOf(peer("us-west-1", true), peer("eu-central-1", false)))
+        val euOffline = screen.copy(
+            peers = listOf(
+                peer("eu-central-1", sharedKey, online = true, shared = true),
+                peer("us-west-1", usKey, online = true),
+                peer("eu-central-1", euKey, online = false),
+            ),
+        )
         assertEquals(ExitState.Unreachable("eu-central-1"), exitState(euOffline, pinnedEu))
         assertTrue(isExitBlocked(euOffline, pinnedEu))
         assertEquals(R.string.notify_exit_blocked, notificationText(euOffline, pinnedEu))
@@ -754,10 +792,16 @@ class StateTest {
         assertEquals(ExitState.Through("us-west-1"), exitState(euOffline, ExitSelection.Auto))
         assertFalse(isExitBlocked(euOffline, ExitSelection.Auto))
 
-        // Pinned router removed from offered exits while another remains still reports Unreachable.
-        val euRemoved = screen.copy(exits = listOf("us-west-1"))
-        assertEquals(ExitState.Unreachable("eu-central-1"), exitState(euRemoved, pinnedEu))
-        assertTrue(isExitBlocked(euRemoved, pinnedEu))
+        // Online device that is no longer an exit reports Withdrawn (not Unreachable/offline) and stays blocked.
+        val euWithdrawn = screen.copy(exits = listOf("us-west-1"))
+        assertEquals(ExitState.Withdrawn("eu-central-1"), exitState(euWithdrawn, pinnedEu))
+        assertTrue(isExitBlocked(euWithdrawn, pinnedEu))
+        assertEquals(R.string.notify_exit_blocked, notificationText(euWithdrawn, pinnedEu))
+        val withdrawnRows = exitRows(euWithdrawn, pinnedEu)
+        assertEquals(2, withdrawnRows.size)
+        assertTrue(withdrawnRows[1].selected)
+        assertFalse(withdrawnRows[1].offered)
+        assertEquals("eu-central-1", withdrawnRows[1].name)
 
         // No exits offered at all reports Missing.
         val noExits = screen.copy(exits = emptyList())
@@ -765,20 +809,15 @@ class StateTest {
         assertTrue(isExitBlocked(noExits, pinnedEu))
     }
 
-    @Test fun exitAvatarLabelUsesTwoUppercaseLetters() {
-        assertEquals("EU", exitAvatarLabel("eu-central-1"))
-        assertEquals("US", exitAvatarLabel("us-west-1"))
-        assertEquals("AP", exitAvatarLabel("ap-northeast-1"))
-        assertEquals("G", exitAvatarLabel("g"))
-    }
-
-    @Test fun applyExitSelectionDoesNotPersistOrReloadWhenNativeSetExitFails() {
+    @Test fun applyExitSelectionPassesNodeKeyAndDoesNotPersistOrReloadOnFailure() {
+        val euKey = "bb".repeat(32)
+        val pinnedEu = ExitSelection.Pinned(euKey, "eu-central-1")
         val persisted = mutableListOf<ExitSelection>()
         var reloads = 0
         val notified = mutableListOf<ExitSelection>()
 
         val failed = applyExitSelection(
-            selection = ExitSelection.Pinned("eu-central-1"),
+            selection = pinnedEu,
             currentlyExiting = true,
             applyNative = { false },
             persist = { persisted += it },
@@ -790,19 +829,19 @@ class StateTest {
         assertEquals(0, reloads)
         assertTrue(notified.isEmpty())
 
-        // Succeeding while already exiting persists and updates notification without rebuilding TUN.
+        // Succeeding while already exiting passes the node key (not the name) and updates notification without rebuilding TUN.
         val switched = applyExitSelection(
-            selection = ExitSelection.Pinned("eu-central-1"),
+            selection = pinnedEu,
             currentlyExiting = true,
-            applyNative = { it == "eu-central-1" },
+            applyNative = { it == euKey },
             persist = { persisted += it },
             reload = { reloads++ },
             updateNotification = { notified += it },
         )
         assertTrue(switched)
-        assertEquals(listOf(ExitSelection.Pinned("eu-central-1")), persisted)
+        assertEquals(listOf(pinnedEu), persisted)
         assertEquals(0, reloads)
-        assertEquals(listOf(ExitSelection.Pinned("eu-central-1")), notified)
+        assertEquals(listOf(pinnedEu), notified)
 
         // Turning exit off persists before triggering reload.
         val order = mutableListOf<String>()
@@ -819,21 +858,33 @@ class StateTest {
     }
 
     @Test fun exitPickerOpensOnlyWhenSeveralExitsExistOrPinnedWasWithdrawn() {
-        val oneExit = Screen(Phase.CONNECTED, exits = listOf("gw1"))
-        val twoExits = Screen(Phase.CONNECTED, exits = listOf("gw1", "gw2"))
+        val key1 = "11".repeat(32)
+        val key2 = "22".repeat(32)
+        fun peer(name: String, key: String) =
+            PeerStatus(Peer(name = name, key = key, ip6 = "", tags = emptyList()), true, null, null)
+
+        val oneExit = Screen(Phase.CONNECTED, exits = listOf("gw1"), peers = listOf(peer("gw1", key1)))
+        val renamedOneExit = Screen(Phase.CONNECTED, exits = listOf("gw1-new"), peers = listOf(peer("gw1-new", key1)))
+        val twoExits = Screen(
+            Phase.CONNECTED,
+            exits = listOf("gw1", "gw2"),
+            peers = listOf(peer("gw1", key1), peer("gw2", key2)),
+        )
         val noExits = Screen(Phase.CONNECTED, exits = emptyList())
 
         assertFalse(useExitPicker(noExits, ExitSelection.None))
         assertFalse(useExitPicker(noExits, ExitSelection.Auto))
-        assertFalse(useExitPicker(noExits, ExitSelection.Pinned("gw1")))
+        assertFalse(useExitPicker(noExits, ExitSelection.Pinned(key1, "gw1")))
         assertFalse(useExitPicker(oneExit, ExitSelection.None))
         assertFalse(useExitPicker(oneExit, ExitSelection.Auto))
-        assertFalse(useExitPicker(oneExit, ExitSelection.Pinned("gw1")))
+        assertFalse(useExitPicker(oneExit, ExitSelection.Pinned(key1, "gw1")))
+        // A renamed single exit still matches by node key, keeping the simple switch.
+        assertFalse(useExitPicker(renamedOneExit, ExitSelection.Pinned(key1, "gw1")))
         // If the pinned exit was withdrawn while another exit is offered, picker lets user switch.
-        assertTrue(useExitPicker(oneExit, ExitSelection.Pinned("gw2")))
+        assertTrue(useExitPicker(oneExit, ExitSelection.Pinned(key2, "gw2")))
         assertTrue(useExitPicker(twoExits, ExitSelection.None))
         assertTrue(useExitPicker(twoExits, ExitSelection.Auto))
-        assertTrue(useExitPicker(twoExits, ExitSelection.Pinned("gw1")))
+        assertTrue(useExitPicker(twoExits, ExitSelection.Pinned(key1, "gw1")))
     }
 
     @Test fun withdrawnExitDoesNotShowDirectLatencySubtitle() {

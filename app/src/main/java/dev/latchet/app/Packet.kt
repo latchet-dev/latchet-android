@@ -11,7 +11,7 @@ import java.util.concurrent.Semaphore
 internal object Packet {
     external fun attach(node: Node, fd: Int): Long
     external fun setTarget(handle: Long, tunFd: Int, dns: ByteArray?)
-    external fun setExit(handle: Long, router: String?): Boolean
+    external fun setExit(handle: Long, key: String?): Boolean
     external fun config(node: Node): String
     /** False while the queue is full; offer the same packet again. */
     external fun input(handle: Long, bytes: ByteBuffer, length: Int): Boolean

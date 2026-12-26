@@ -142,8 +142,8 @@ class Tunnel : VpnService() {
             val appliedExiting = AtomicBoolean(false)
             val notified = AtomicInteger(R.string.notify)
 
-            fun applyPinnedExit(router: String?): Boolean = synchronized(packetLock) {
-                !detached && Packet.setExit(handle, router)
+            fun applyPinnedExit(key: String?): Boolean = synchronized(packetLock) {
+                !detached && Packet.setExit(handle, key)
             }
 
             fun updateNotification(screen: Screen, selection: ExitSelection) {
@@ -176,7 +176,7 @@ class Tunnel : VpnService() {
                     val selection = exitSelection()
                     val wanted = selection.enabled
                     appliedExiting.set(wanted)
-                    check(applyPinnedExit(selection.pinnedRouter))
+                    check(applyPinnedExit(selection.pinnedKey))
                     val suffix = data.getString("suffix")
                     val next = builder(data, wanted)
                     currentCoroutineContext().ensureActive()
@@ -221,14 +221,24 @@ class Tunnel : VpnService() {
                                 val screen = Screen(phase, status.name, label, suffix, status.ip6,
                                     status.peers, status.code, exits, wanted)
                                 Connection.screen.value = screen
-                                updateNotification(screen, exitSelection())
+                                val activeExit = exitSelection()
+                                if (activeExit is ExitSelection.Pinned) {
+                                    val refreshedName = pinnedDisplayName(screen, activeExit)
+                                    if (refreshedName != activeExit.name) {
+                                        writeExitSelection(
+                                            getSharedPreferences("network", MODE_PRIVATE),
+                                            activeExit.copy(name = refreshedName),
+                                        )
+                                    }
+                                }
+                                updateNotification(screen, activeExit)
                             }
                         }
                         monitor.invokeOnCompletion { if (it != null && it !is CancellationException) wake?.close() }
                         // The exit selection can change while the interface is being set up.
                         val currentSelection = exitSelection()
                         if (currentSelection != selection) {
-                            check(applyPinnedExit(currentSelection.pinnedRouter))
+                            check(applyPinnedExit(currentSelection.pinnedKey))
                             if (wanted != currentSelection.enabled) reload()
                         }
                         pump(current.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,

@@ -171,7 +171,8 @@ internal val internetRoutes: List<Pair<String, Int>> by lazy {
 
 internal const val PREF_EXIT_LEGACY = "exit"
 internal const val PREF_EXIT_MODE = "exit_mode"
-internal const val PREF_EXIT_ROUTER = "exit_router"
+internal const val PREF_EXIT_KEY = "exit_key"
+internal const val PREF_EXIT_NAME = "exit_name"
 
 /** User's exit routing selection persisted in SharedPreferences. */
 internal sealed interface ExitSelection {
@@ -179,23 +180,31 @@ internal sealed interface ExitSelection {
     data object None : ExitSelection
     /** Automatic failover through the first online offered exit node. */
     data object Auto : ExitSelection
-    /** Pinned to a specific exit router peer name. */
-    data class Pinned(val name: String) : ExitSelection
+    /** Pinned to a specific exit router by its node key, with the last known name for display. */
+    data class Pinned(val key: String, val name: String) : ExitSelection
 
     val enabled: Boolean get() = this !is None
-    val pinnedRouter: String? get() = (this as? Pinned)?.name
+    val pinnedKey: String? get() = (this as? Pinned)?.key
 }
 
-internal fun parseExitSelection(mode: String?, router: String?, legacyExit: Boolean): ExitSelection = when (mode) {
+internal fun parseExitSelection(
+    mode: String?,
+    key: String?,
+    name: String?,
+    legacyExit: Boolean,
+): ExitSelection = when (mode) {
     "none" -> ExitSelection.None
     "auto" -> ExitSelection.Auto
-    "pinned" -> router?.takeIf { it.isNotBlank() }?.let { ExitSelection.Pinned(it) } ?: ExitSelection.Auto
+    "pinned" -> key?.takeIf { it.isNotBlank() }?.let { k ->
+        ExitSelection.Pinned(k, name?.takeIf { it.isNotBlank() } ?: k)
+    } ?: ExitSelection.Auto
     else -> if (legacyExit) ExitSelection.Auto else ExitSelection.None
 }
 
 internal fun readExitSelection(prefs: SharedPreferences): ExitSelection = parseExitSelection(
     mode = prefs.getString(PREF_EXIT_MODE, null),
-    router = prefs.getString(PREF_EXIT_ROUTER, null),
+    key = prefs.getString(PREF_EXIT_KEY, null),
+    name = prefs.getString(PREF_EXIT_NAME, null),
     legacyExit = prefs.getBoolean(PREF_EXIT_LEGACY, false),
 )
 
@@ -204,15 +213,18 @@ internal fun writeExitSelection(prefs: SharedPreferences, selection: ExitSelecti
         when (selection) {
             ExitSelection.None -> {
                 putString(PREF_EXIT_MODE, "none")
-                remove(PREF_EXIT_ROUTER)
+                remove(PREF_EXIT_KEY)
+                remove(PREF_EXIT_NAME)
             }
             ExitSelection.Auto -> {
                 putString(PREF_EXIT_MODE, "auto")
-                remove(PREF_EXIT_ROUTER)
+                remove(PREF_EXIT_KEY)
+                remove(PREF_EXIT_NAME)
             }
             is ExitSelection.Pinned -> {
                 putString(PREF_EXIT_MODE, "pinned")
-                putString(PREF_EXIT_ROUTER, selection.name)
+                putString(PREF_EXIT_KEY, selection.key)
+                putString(PREF_EXIT_NAME, selection.name)
             }
         }
     }.apply()
@@ -227,7 +239,7 @@ internal fun applyExitSelection(
     reload: () -> Unit,
     updateNotification: (ExitSelection) -> Unit,
 ): Boolean {
-    if (!applyNative(selection.pinnedRouter)) return false
+    if (!applyNative(selection.pinnedKey)) return false
     persist(selection)
     if (selection.enabled != currentlyExiting) {
         reload()
@@ -237,10 +249,57 @@ internal fun applyExitSelection(
     return true
 }
 
+/** Finds the local-network peer in [screen.peers] matching an offered exit name. */
+internal fun exitPeer(screen: Screen, name: String): PeerStatus? =
+    screen.peers.firstOrNull { !it.peer.shared && it.peer.name == name }
+
+/** Finds the local-network peer for [key] if it is currently offered in [screen.exits]. */
+internal fun offeredExitPeer(screen: Screen, key: String): PeerStatus? =
+    screen.exits.firstNotNullOfOrNull { name ->
+        exitPeer(screen, name)?.takeIf { it.peer.key == key }
+    }
+
+/** Best display name for a pinned exit: current peer name if known, otherwise last saved name. */
+internal fun pinnedDisplayName(screen: Screen, selection: ExitSelection.Pinned): String =
+    screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key }
+        ?.peer?.name?.takeIf { it.isNotBlank() }
+        ?: selection.name
+
 /** Opens the exit picker only when the network offers several exits (or a pinned exit was withdrawn while another remains). */
 internal fun useExitPicker(screen: Screen, selection: ExitSelection): Boolean =
     screen.exits.size > 1 ||
-        (selection is ExitSelection.Pinned && screen.exits.isNotEmpty() && selection.name !in screen.exits)
+        (selection is ExitSelection.Pinned && screen.exits.isNotEmpty() && offeredExitPeer(screen, selection.key) == null)
+
+/** One router row in the exit node picker. */
+internal data class ExitRow(
+    val key: String?,
+    val name: String,
+    val peer: PeerStatus?,
+    val offered: Boolean,
+    val selected: Boolean,
+)
+
+/** Builds picker rows for all offered exits plus any withdrawn pinned exit, matching selection by node key. */
+internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> = buildList {
+    for (name in screen.exits) {
+        val peer = exitPeer(screen, name)
+        val key = peer?.peer?.key?.takeIf { it.isNotBlank() }
+        val selected = selection is ExitSelection.Pinned && key != null && selection.key == key
+        add(ExitRow(key = key, name = name, peer = peer, offered = true, selected = selected))
+    }
+    if (selection is ExitSelection.Pinned && none { it.selected }) {
+        val peer = screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key }
+        add(
+            ExitRow(
+                key = selection.key,
+                name = pinnedDisplayName(screen, selection),
+                peer = peer,
+                offered = false,
+                selected = true,
+            ),
+        )
+    }
+}
 
 /** Subtitle for an exit row in the picker: withdrawn exits must not display live peer path/latency. */
 internal fun exitRowSubtitle(
@@ -255,25 +314,21 @@ internal fun exitRowSubtitle(
     else -> offline()
 }
 
-/** Two-letter uppercase initials for an exit node avatar (e.g. "eu-central-1" -> "EU"). */
-internal fun exitAvatarLabel(name: String): String {
-    val letters = name.filter { it.isLetterOrDigit() }
-    return (if (letters.isNotEmpty()) letters else name).take(2).uppercase()
-}
-
 /** What the exit node row has to say. */
 internal sealed interface ExitState {
     data class Offered(val name: String) : ExitState
     data class Through(val name: String) : ExitState
     /** Exit routing is on and the chosen router (or every router in Auto mode) is offline, so nothing reaches the internet. */
     data class Unreachable(val name: String) : ExitState
+    /** Exit routing is on and the chosen device is no longer offered as an exit node, so nothing reaches the internet. */
+    data class Withdrawn(val name: String) : ExitState
     /** Exit routing is on and the network offers no exit node any more. */
     data object Missing : ExitState
     data object Waiting : ExitState
 }
 
 internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
-    val firstOnline = screen.exits.firstOrNull { name -> screen.peers.any { it.peer.name == name && it.online } }
+    val firstOnline = screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true }
     val firstOffered = firstOnline ?: screen.exits.firstOrNull()
     return when (selection) {
         ExitSelection.None -> firstOffered?.let { ExitState.Offered(it) }
@@ -285,14 +340,15 @@ internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
             else -> ExitState.Through(firstOnline)
         }
         is ExitSelection.Pinned -> {
-            val target = selection.name
-            val online = target in screen.exits && screen.peers.any { it.peer.name == target && it.online }
+            val offered = offeredExitPeer(screen, selection.key)
+            val displayName = offered?.peer?.name?.takeIf { it.isNotBlank() } ?: pinnedDisplayName(screen, selection)
             when {
                 screen.phase != Phase.CONNECTED -> ExitState.Waiting
                 screen.exits.isEmpty() -> ExitState.Missing
                 !screen.exiting -> ExitState.Waiting
-                !online -> ExitState.Unreachable(target)
-                else -> ExitState.Through(target)
+                offered == null -> ExitState.Withdrawn(displayName)
+                !offered.online -> ExitState.Unreachable(displayName)
+                else -> ExitState.Through(displayName)
             }
         }
     }
@@ -300,7 +356,7 @@ internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
 
 internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
     when (exitState(screen, selection)) {
-        ExitState.Missing, is ExitState.Unreachable -> true
+        ExitState.Missing, is ExitState.Unreachable, is ExitState.Withdrawn -> true
         else -> false
     }
 

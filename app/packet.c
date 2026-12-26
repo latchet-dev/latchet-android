@@ -101,10 +101,10 @@ jboolean JNI(setExit)(JNIEnv *env, jobject self, jlong handle, jstring router) {
     (void)self;
     if (handle == 0) return JNI_FALSE;
     packet_context *ctx = (packet_context *)(intptr_t)handle;
-    const char *name = router ? (*env)->GetStringUTFChars(env, router, NULL) : NULL;
-    if (router && !name) return JNI_FALSE;
-    int32_t result = latchet_packet_set_exit(ctx->handle, name, NULL);
-    if (name) (*env)->ReleaseStringUTFChars(env, router, name);
+    const char *key = router ? (*env)->GetStringUTFChars(env, router, NULL) : NULL;
+    if (router && !key) return JNI_FALSE;
+    int32_t result = latchet_packet_set_exit(ctx->handle, key, NULL);
+    if (key) (*env)->ReleaseStringUTFChars(env, router, key);
     return result == LATCHET_OK ? JNI_TRUE : JNI_FALSE;
 }
 
