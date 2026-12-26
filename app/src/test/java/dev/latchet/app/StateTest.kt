@@ -338,4 +338,12 @@ class StateTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun clipboardJoinKeyInputIgnoresEmptyAndCapsLength() {
+        assertNull(joinKeyClipboardInput(null))
+        assertNull(joinKeyClipboardInput(""))
+        assertEquals("latchet1.abc", joinKeyClipboardInput("latchet1.abc"))
+        val huge = "a".repeat(MAX_JOIN_KEY_INPUT + 100)
+        assertEquals(MAX_JOIN_KEY_INPUT, joinKeyClipboardInput(huge)?.length)
+    }
 }

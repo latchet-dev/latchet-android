@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.latchet.Latchet
@@ -233,7 +234,7 @@ class Main : ComponentActivity() {
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
                 Route.Diagnose -> Diagnose(screen, snack)
-                Route.Sign -> Sign()
+                Route.Sign -> Sign(snack)
                 Route.Scan -> Scan()
             }
         }
@@ -391,14 +392,19 @@ class Main : ComponentActivity() {
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
                 item { Switchboard(screen, error) { if (!model.forgetting) confirming = true } }
                 item {
+                    val canCopy = screen.active && screen.ip6.isNotEmpty()
+                    val copyAddress = stringResource(R.string.copy_address)
                     ListItem(
                         overlineContent = { Text(stringResource(R.string.node)) },
                         headlineContent = { Text(name) },
-                        supportingContent = if (screen.active && screen.ip6.isNotEmpty()) {
+                        supportingContent = if (canCopy) {
                             { Text(screen.ip6) }
                         } else null,
                         leadingContent = { Glyph(R.drawable.ic_phone) },
-                        modifier = if (screen.active && screen.ip6.isNotEmpty()) Modifier.clickable { copy(screen.ip6) } else Modifier,
+                        trailingContent = if (canCopy) {
+                            { Glyph(R.drawable.ic_copy) }
+                        } else null,
+                        modifier = if (canCopy) Modifier.clickable(onClickLabel = copyAddress) { copy(screen.ip6) } else Modifier,
                     )
                 }
                 item { ExitNode(screen) }
@@ -639,7 +645,7 @@ class Main : ComponentActivity() {
                 }
                 if (peer.online && peer.path != null) item { Detail(R.string.path, pathText(peer.path, ::getString)) }
                 if (peer.online && peer.rttMs != null) item { Detail(R.string.latency, getString(R.string.ms, peer.rttMs)) }
-                if (peer.peer.ip6.isNotEmpty()) item { Detail(R.string.address, peer.peer.ip6) { copy(peer.peer.ip6) } }
+                if (peer.peer.ip6.isNotEmpty()) item { Detail(R.string.address, peer.peer.ip6, R.string.copy_address) { copy(peer.peer.ip6) } }
                 if (peer.peer.tags.isNotEmpty()) item { Detail(R.string.tags, peer.peer.tags.joinToString(", ")) }
                 item { Subheader(R.string.test_port) }
                 item {
@@ -686,11 +692,15 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Detail(label: Int, value: String, action: (() -> Unit)? = null) {
+    private fun Detail(label: Int, value: String, actionLabel: Int? = null, action: (() -> Unit)? = null) {
+        val onClickLabel = actionLabel?.let { stringResource(it) }
         ListItem(
             headlineContent = { Text(stringResource(label)) },
             supportingContent = { Text(value) },
-            modifier = if (action != null) Modifier.clickable(onClick = action) else Modifier,
+            trailingContent = if (action != null) {
+                { Glyph(R.drawable.ic_copy) }
+            } else null,
+            modifier = if (action != null) Modifier.clickable(onClickLabel = onClickLabel, onClick = action) else Modifier,
         )
     }
 
@@ -805,14 +815,18 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Sign() {
-        Scaffold(topBar = {
-            @OptIn(ExperimentalMaterial3Api::class)
-            TopAppBar(
-                title = { Text(stringResource(R.string.sign_title)) },
-                navigationIcon = { IconButton(onClick = { go(Route.Home) }) { Icon(Icons.Default.Close, stringResource(R.string.cancel)) } },
-            )
-        }) { padding ->
+    private fun Sign(snack: SnackbarHostState) {
+        val copy = Copier(snack)
+        Scaffold(
+            snackbarHost = { SnackbarHost(snack) },
+            topBar = {
+                @OptIn(ExperimentalMaterial3Api::class)
+                TopAppBar(
+                    title = { Text(stringResource(R.string.sign_title)) },
+                    navigationIcon = { IconButton(onClick = { go(Route.Home) }) { Icon(Icons.Default.Close, stringResource(R.string.cancel)) } },
+                )
+            },
+        ) { padding ->
             AnimatedContent(model.signIn, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "sign",
                 modifier = Modifier.padding(padding)) { step ->
                 BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -836,6 +850,14 @@ class Main : ComponentActivity() {
                                                 fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                         }
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { copy(step.code) },
+                                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(48.dp),
+                                    ) {
+                                        Icon(painterResource(R.drawable.ic_copy), null, Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(stringResource(R.string.copy_code))
                                     }
                                     Text(stringResource(R.string.approve), style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
@@ -917,9 +939,12 @@ class Main : ComponentActivity() {
     @Composable
     private fun JoinDialog(form: JoinForm) {
         var invalid by remember { mutableStateOf(false) }
+        var showKey by remember { mutableStateOf(false) }
+        val clipboard = LocalClipboardManager.current
         val preview = form.preview
         val dead = preview == Preview.Dead
         val dismiss = {
+            showKey = false
             model.problem = null
             join.close()
         }
@@ -941,12 +966,42 @@ class Main : ComponentActivity() {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     if (!form.scanned) OutlinedTextField(
                         value = form.key,
-                        onValueChange = { join.type(it.take(16384)); invalid = false; model.problem = null },
+                        onValueChange = { join.type(it.take(MAX_JOIN_KEY_INPUT)); invalid = false; model.problem = null },
                         label = { Text(stringResource(R.string.key)) },
                         singleLine = true,
                         isError = invalid,
                         supportingText = if (invalid) { { Text(stringResource(R.string.invalid)) } } else null,
-                        visualTransformation = PasswordVisualTransformation(),
+                        trailingIcon = {
+                            if (form.key.isEmpty()) {
+                                IconButton(onClick = {
+                                    joinKeyClipboardInput(clipboard.getText())?.let { pasted ->
+                                        join.type(pasted)
+                                        invalid = false
+                                        model.problem = null
+                                    }
+                                }) {
+                                    Icon(painterResource(R.drawable.ic_paste), stringResource(R.string.paste_key))
+                                }
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { showKey = !showKey }) {
+                                        Icon(
+                                            painterResource(if (showKey) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
+                                            stringResource(if (showKey) R.string.hide_key else R.string.show_key),
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        join.type("")
+                                        invalid = false
+                                        showKey = false
+                                        model.problem = null
+                                    }) {
+                                        Icon(Icons.Default.Close, stringResource(R.string.clear_key))
+                                    }
+                                }
+                            }
+                        },
+                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { submit() }),
                         modifier = Modifier.fillMaxWidth(),
