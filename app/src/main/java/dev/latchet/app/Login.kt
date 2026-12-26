@@ -4,10 +4,29 @@ import android.os.Build
 import dev.latchet.Latchet
 import kotlinx.coroutines.*
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
 internal const val HOST = "https://app.latchet.dev"
+
+internal enum class LoginFailure {
+    DENIED,
+    EXPIRED,
+    NETWORK,
+    UNKNOWN,
+}
+
+internal class LoginException(
+    val reason: LoginFailure,
+    cause: Throwable? = null,
+) : Exception(reason.name, cause)
+
+internal fun tokenErrorReason(code: String?): LoginFailure = when (code) {
+    "access_denied" -> LoginFailure.DENIED
+    "expired_token" -> LoginFailure.EXPIRED
+    else -> LoginFailure.UNKNOWN
+}
 
 private fun post(path: String, body: JSONObject, timeout: Int = 20000): Pair<Int, JSONObject> {
     val request = URL("$HOST/api/v1/$path").openConnection() as HttpsURLConnection
@@ -38,16 +57,21 @@ private fun post(path: String, body: JSONObject, timeout: Int = 20000): Pair<Int
     }
 }
 
-internal suspend fun login(show: (String) -> Unit): JSONObject = withTimeout(600000L) {
-    val (status, auth) = post("device/authorize", JSONObject().put("hostname", deviceName(Build.MODEL))
-        .put("os", "android").put("arch", Build.SUPPORTED_ABIS.first()).put("version", Latchet.version))
-    check(status == 200)
+internal suspend fun login(show: (String) -> Unit): JSONObject = withTimeoutOrNull(600000L) {
+    val (status, auth) = try {
+        post("device/authorize", JSONObject().put("hostname", deviceName(Build.MODEL))
+            .put("os", "android").put("arch", Build.SUPPORTED_ABIS.first()).put("version", Latchet.version))
+    } catch (e: IOException) {
+        throw LoginException(LoginFailure.NETWORK, e)
+    }
+    if (status == 429 || status >= 500) throw LoginException(LoginFailure.NETWORK)
+    if (status != 200) throw LoginException(LoginFailure.UNKNOWN)
     val code = auth.getString("user_code")
     require(code.matches(Regex("[0-9A-Z]{4}-[0-9A-Z]{4}")))
     show(code)
     val body = JSONObject().put("device_code", auth.getString("device_code"))
     var wait = auth.optLong("interval", 5).coerceIn(1, 60)
-    withTimeout(auth.optLong("expires_in", 600).coerceIn(1, 600) * 1000) {
+    withTimeoutOrNull(auth.optLong("expires_in", 600).coerceIn(1, 600) * 1000) {
         var grant: JSONObject? = null
         var failures = 0
         while (grant == null) {
@@ -55,24 +79,24 @@ internal suspend fun login(show: (String) -> Unit): JSONObject = withTimeout(600
             // A phone loses its connection briefly while the browser is in front; keep polling like the CLI does.
             val (http, response) = try {
                 post("device/token", body).also { failures = 0 }
-            } catch (e: java.io.IOException) {
-                if (++failures >= 5) throw e
+            } catch (e: IOException) {
+                if (++failures >= 5) throw LoginException(LoginFailure.NETWORK, e)
                 continue
             }
             when (http) {
                 200 -> grant = response
                 429, in 500..599 -> wait = (wait + 5).coerceAtMost(60)
-                400 -> when (response.getJSONObject("error").getString("code")) {
+                400 -> when (val errorCode = response.optJSONObject("error")?.optString("code")) {
                     "authorization_pending" -> Unit
                     "slow_down" -> wait = (wait + 5).coerceAtMost(60)
-                    else -> error("Denied")
+                    else -> throw LoginException(tokenErrorReason(errorCode))
                 }
-                else -> error("Sign-in failed")
+                else -> throw LoginException(LoginFailure.UNKNOWN)
             }
         }
         grant
-    }
-}
+    } ?: throw LoginException(LoginFailure.EXPIRED)
+} ?: throw LoginException(LoginFailure.EXPIRED)
 
 /** Null when the service cannot tell; the key may still work. */
 internal fun preview(hash: String): Preview? {

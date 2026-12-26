@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.latchet.Latchet
@@ -584,7 +585,7 @@ class Main : ComponentActivity() {
         }
         items(peers.sortedWith(compareBy({ !it.online }, { it.peer.name })), key = { it.peer.key }) { peer ->
             ListItem(
-                headlineContent = { Text(peer.peer.name, maxLines = 1) },
+                headlineContent = { Text(peer.peer.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = { Text(summary(peer, ::getString)) },
                 leadingContent = { Avatar(peer) },
                 modifier = Modifier.clickable { go(Route.Peer(peer.peer.key)) }.animateItem(),
@@ -682,7 +683,6 @@ class Main : ComponentActivity() {
     private fun probeOutcomeText(outcome: ProbeOutcome): String = when (outcome) {
         is ProbeOutcome.Reachable -> stringResource(R.string.dial_ok, outcome.port, outcome.elapsedMs)
         is ProbeOutcome.Message -> stringResource(outcome.messageRes)
-        is ProbeOutcome.Failed -> stringResource(R.string.dial_failed, outcome.code)
     }
 
     @Composable
@@ -827,6 +827,7 @@ class Main : ComponentActivity() {
                                 Text(stringResource(R.string.preparing), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             is SignIn.Code -> {
+                                var noBrowser by rememberSaveable(step.code) { mutableStateOf(false) }
                                 Column {
                                     Text(stringResource(R.string.code), style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp, bottom = 12.dp))
@@ -839,6 +840,14 @@ class Main : ComponentActivity() {
                                     }
                                     Text(stringResource(R.string.approve), style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
+                                    AnimatedVisibility(noBrowser) {
+                                        Text(
+                                            stringResource(R.string.login_no_browser, "${HOST.removePrefix("https://")}/device"),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(top = 12.dp),
+                                        )
+                                    }
                                 }
                                 Column(Modifier.padding(top = 16.dp)) {
                                     Button(
@@ -846,8 +855,7 @@ class Main : ComponentActivity() {
                                             try {
                                                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$HOST/device?code=${step.code}")))
                                             } catch (_: ActivityNotFoundException) {
-                                                go(Route.Home)
-                                                model.problem = R.string.login_error
+                                                noBrowser = true
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -872,6 +880,22 @@ class Main : ComponentActivity() {
                                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                                         )
                                     }
+                                    Spacer(Modifier.height(24.dp))
+                                }
+                            }
+                            is SignIn.Failed -> {
+                                Column(Modifier.padding(top = 16.dp)) {
+                                    Text(
+                                        stringResource(step.messageRes),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                Column(Modifier.padding(top = 16.dp)) {
+                                    Button(
+                                        onClick = { model.startSignIn() },
+                                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                                    ) { Text(stringResource(R.string.login_retry)) }
                                     Spacer(Modifier.height(24.dp))
                                 }
                             }
