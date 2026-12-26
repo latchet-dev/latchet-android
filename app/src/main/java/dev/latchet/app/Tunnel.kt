@@ -263,7 +263,7 @@ class Tunnel : VpnService() {
         plan.addresses.forEach { (ip, prefix) -> builder.addAddress(InetAddress.getByName(ip), prefix) }
         plan.routes.forEach { (ip, prefix) -> builder.addRoute(InetAddress.getByName(ip), prefix) }
         // An exit node carries IPv4 only. Left alone, IPv6 would go around it;
-        // captured into the tunnel (or blocked when IPv6 is absent), apps fall back to IPv4.
+        // blocked, apps fall back to IPv4.
         if (plan.allowIpv6) builder.allowFamily(OsConstants.AF_INET6)
         return builder
     }

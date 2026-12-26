@@ -176,36 +176,13 @@ internal data class VpnPlan(
     val allowIpv6: Boolean,
 )
 
-private fun parseOverlayV6(addressV6: String?, overlayV6: String?): Pair<String, Cidr>? {
-    val addr = addressV6?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val cidr = overlayV6?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val parts = cidr.split('/')
-    if (parts.size != 2) return null
-    val prefix = parts[1].toIntOrNull() ?: return null
-    if (prefix !in 8..128) return null
-    val addrBytes = try {
-        java.net.InetAddress.getByName(addr).address
-    } catch (_: Exception) {
-        return null
-    }
-    val netBytes = try {
-        java.net.InetAddress.getByName(parts[0]).address
-    } catch (_: Exception) {
-        return null
-    }
-    if (addrBytes.size != 16 || netBytes.size != 16) return null
-    if (addrBytes[0] != 0xfd.toByte() || netBytes[0] != 0xfd.toByte()) return null
-    return addr to Cidr(parts[0], prefix)
-}
-
 /**
  * Computes the VPN interface addresses, routes, and IPv6 bypass flag from packet config.
  *
- * When overlay IPv6 is present:
- * - Normal mode routes only the `/48` overlay prefix into the VPN and allows public IPv6
- *   to keep using the physical network.
- * - Exit-node mode captures `::/0` into the VPN so the packet stack immediately rejects
- *   non-overlay IPv6 packets with ICMPv6 administratively prohibited instead of leaking.
+ * - Normal mode adds the `/128` overlay IPv6 address and `/48` overlay route when present,
+ *   allowing public IPv6 to keep using the physical network.
+ * - Exit-node mode adds no IPv6 address or route and withholds `AF_INET6` bypass, so Android
+ *   blocks IPv6 and apps fall back to IPv4 through the exit node.
  */
 internal fun vpnPlan(
     addressV4: String,
@@ -224,14 +201,12 @@ internal fun vpnPlan(
             routes += Cidr(ip, prefix)
         }
     }
-    val v6 = parseOverlayV6(addressV6, overlayV6)
-    if (v6 != null) {
-        addresses += Cidr(v6.first, 128)
-        routes += v6.second
-    }
     if (exiting) {
         internetRoutes.forEach { (ip, bits) -> routes += Cidr(ip, bits) }
-        if (v6 != null) routes += Cidr("::", 0)
+    } else if (addressV6 != null && overlayV6 != null) {
+        val (ip, bits) = overlayV6.split('/')
+        addresses += Cidr(addressV6, 128)
+        routes += Cidr(ip, bits.toInt())
     }
     return VpnPlan(addresses = addresses, routes = routes, allowIpv6 = !exiting)
 }
