@@ -796,4 +796,88 @@ class StateTest {
         assertTrue(filterPeers(makePeers(7), PeerFilter(onlineOnly = true)).showSearch)
         assertTrue(filterPeers(makePeers(7), PeerFilter(query = "peer")).showSearch)
     }
+
+    @Test fun vpnPlanRoutesOverlayIpv6OnlyInNormalMode() {
+        val plan = vpnPlan(
+            addressV4 = "100.127.0.1",
+            routesV4 = listOf("100.127.0.0/16", "10.20.0.0/24", "8.8.8.8/32"),
+            addressV6 = "fd88:833a:6602:7b4e:61b8:69b4:5cb:a128",
+            overlayV6 = "fd88:833a:6602::/48",
+            exiting = false,
+        )
+        assertEquals(
+            listOf(
+                Cidr("100.127.0.1", 32),
+                Cidr("fd88:833a:6602:7b4e:61b8:69b4:5cb:a128", 128),
+            ),
+            plan.addresses,
+        )
+        assertEquals(
+            listOf(
+                Cidr("100.127.0.0", 16),
+                Cidr("10.20.0.0", 24),
+                Cidr("fd88:833a:6602::", 48),
+            ),
+            plan.routes,
+        )
+        assertFalse(plan.routes.contains(Cidr("::", 0)))
+        assertTrue(plan.allowIpv6)
+    }
+
+    @Test fun vpnPlanCapturesPublicIpv6InExitNodeModeWhenOverlayIpv6IsConfigured() {
+        val plan = vpnPlan(
+            addressV4 = "100.127.0.1",
+            routesV4 = listOf("100.127.0.0/16"),
+            addressV6 = "fd88:833a:6602:7b4e:61b8:69b4:5cb:a128",
+            overlayV6 = "fd88:833a:6602::/48",
+            exiting = true,
+        )
+        assertEquals(
+            listOf(
+                Cidr("100.127.0.1", 32),
+                Cidr("fd88:833a:6602:7b4e:61b8:69b4:5cb:a128", 128),
+            ),
+            plan.addresses,
+        )
+        assertTrue(plan.routes.contains(Cidr("100.127.0.0", 16)))
+        assertTrue(plan.routes.contains(Cidr("fd88:833a:6602::", 48)))
+        assertTrue(plan.routes.contains(Cidr("::", 0)))
+        assertTrue(plan.routes.size > internetRoutes.size + 1)
+        assertFalse(plan.allowIpv6)
+    }
+
+    @Test fun vpnPlanFallsBackToIpv4OnlyWhenOverlayIpv6IsAbsentOrInvalid() {
+        val normal = vpnPlan(
+            addressV4 = "100.127.0.1",
+            routesV4 = listOf("100.127.0.0/16"),
+            addressV6 = null,
+            overlayV6 = null,
+            exiting = false,
+        )
+        assertEquals(listOf(Cidr("100.127.0.1", 32)), normal.addresses)
+        assertEquals(listOf(Cidr("100.127.0.0", 16)), normal.routes)
+        assertTrue(normal.allowIpv6)
+
+        val exiting = vpnPlan(
+            addressV4 = "100.127.0.1",
+            routesV4 = listOf("100.127.0.0/16"),
+            addressV6 = null,
+            overlayV6 = null,
+            exiting = true,
+        )
+        assertEquals(listOf(Cidr("100.127.0.1", 32)), exiting.addresses)
+        assertFalse(exiting.routes.contains(Cidr("::", 0)))
+        assertFalse(exiting.allowIpv6)
+
+        // Non-0xfd or catch-all IPv6 config is rejected safely.
+        val rejected = vpnPlan(
+            addressV4 = "100.127.0.1",
+            routesV4 = listOf("100.127.0.0/16"),
+            addressV6 = "2001:db8::1",
+            overlayV6 = "::/0",
+            exiting = false,
+        )
+        assertEquals(listOf(Cidr("100.127.0.1", 32)), rejected.addresses)
+        assertEquals(listOf(Cidr("100.127.0.0", 16)), rejected.routes)
+    }
 }

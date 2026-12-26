@@ -244,23 +244,27 @@ class Tunnel : VpnService() {
 
     private fun builder(data: JSONObject, exiting: Boolean): Builder {
         val dns = data.getString("dns")
+        val routes = data.getJSONArray("routes")
+        val addressV6 = if (data.isNull("address_v6")) null else data.optString("address_v6").ifBlank { null }
+        val overlayV6 = if (data.isNull("overlay_v6")) null else data.optString("overlay_v6").ifBlank { null }
+        val plan = vpnPlan(
+            addressV4 = data.getString("address"),
+            routesV4 = List(routes.length()) { routes.getString(it) },
+            addressV6 = addressV6,
+            overlayV6 = overlayV6,
+            exiting = exiting,
+        )
         val builder = Builder().setSession("Latchet").setMtu(data.getInt("mtu"))
             .setBlocking(false)
-            .addAddress(data.getString("address"), 32).addDnsServer(dns)
+            .addDnsServer(dns)
             .addDisallowedApplication(packageName)
         val suffix = data.getString("suffix")
         if (suffix.isNotBlank()) builder.addSearchDomain(suffix)
-        val routes = data.getJSONArray("routes")
-        for (i in 0 until routes.length()) {
-            val (ip, bits) = routes.getString(i).split('/')
-            val address = InetAddress.getByName(ip)
-            val prefix = bits.toInt()
-            if (i == 0 || privateRoute(address.address, prefix)) builder.addRoute(address, prefix)
-        }
+        plan.addresses.forEach { (ip, prefix) -> builder.addAddress(InetAddress.getByName(ip), prefix) }
+        plan.routes.forEach { (ip, prefix) -> builder.addRoute(InetAddress.getByName(ip), prefix) }
         // An exit node carries IPv4 only. Left alone, IPv6 would go around it;
-        // blocked, apps fall back to IPv4.
-        if (exiting) internetRoutes.forEach { (ip, bits) -> builder.addRoute(ip, bits) }
-        else builder.allowFamily(OsConstants.AF_INET6)
+        // captured into the tunnel (or blocked when IPv6 is absent), apps fall back to IPv4.
+        if (plan.allowIpv6) builder.allowFamily(OsConstants.AF_INET6)
         return builder
     }
 
