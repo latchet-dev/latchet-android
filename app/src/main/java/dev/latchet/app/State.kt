@@ -2,6 +2,7 @@ package dev.latchet.app
 
 import android.content.SharedPreferences
 import dev.latchet.NativeEvent
+import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -455,6 +456,45 @@ internal fun summarizeNetworks(networks: Collection<ObservedNetwork>): NetworkSn
         kind = uplink?.kind,
         validated = uplink?.validated == true,
         privateDnsServer = privateDns,
+    )
+}
+
+internal const val PEER_SEARCH_THRESHOLD = 8
+
+internal data class PeerFilter(
+    val query: String = "",
+    val onlineOnly: Boolean = false,
+)
+
+internal data class FilteredPeers(
+    val peers: List<PeerStatus>,
+    val totalCount: Int,
+    val onlineCount: Int,
+    val hasActiveFilters: Boolean,
+    val showSearch: Boolean,
+)
+
+internal fun sortPeers(peers: List<PeerStatus>): List<PeerStatus> =
+    peers.sortedWith(compareBy({ !it.online }, { it.peer.name }))
+
+internal fun filterPeers(peers: List<PeerStatus>, filter: PeerFilter): FilteredPeers {
+    val needle = filter.query.trim()
+    val hasActiveFilters = needle.isNotEmpty() || filter.onlineOnly
+    val showSearch = peers.size >= PEER_SEARCH_THRESHOLD || hasActiveFilters || filter.query.isNotEmpty()
+    val matched = peers.filter { status ->
+        val onlineMatch = !filter.onlineOnly || (status.online && !status.paused)
+        val queryMatch = needle.isEmpty() ||
+            status.peer.name.contains(needle, ignoreCase = true) ||
+            status.peer.ip6.contains(needle, ignoreCase = true) ||
+            status.peer.tags.any { it.contains(needle, ignoreCase = true) }
+        onlineMatch && queryMatch
+    }
+    return FilteredPeers(
+        peers = sortPeers(matched),
+        totalCount = peers.size,
+        onlineCount = peers.count { it.online && !it.paused },
+        hasActiveFilters = hasActiveFilters,
+        showSearch = showSearch,
     )
 }
 

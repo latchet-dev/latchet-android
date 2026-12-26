@@ -865,4 +865,92 @@ class StateTest {
         )
         assertEquals("Offline", offeredMissingPeer)
     }
+
+    @Test fun filterPeersMatchesNameIp6AndTagsCaseInsensitivelyAndPreservesSort() {
+        fun status(
+            name: String,
+            ip6: String,
+            tags: List<String> = emptyList(),
+            online: Boolean = true,
+            paused: Boolean = false,
+        ) = PeerStatus(
+            peer = Peer(key = name, name = name, ip6 = ip6, tags = tags),
+            online = online,
+            path = if (online) "direct" else null,
+            rttMs = if (online) 12 else null,
+            paused = paused,
+        )
+
+        val peers = listOf(
+            status("zeta-db", "fd7a:115c::20", listOf("prod", "db"), online = false),
+            status("prod-api-02", "fd7a:115c::12", listOf("prod"), online = true),
+            status("prod-api-01", "fd7a:115c::11", listOf("prod", "edge"), online = true),
+            status("staging-web", "fd7a:115c::30", listOf("staging"), online = false, paused = true),
+            status("alpha-paused", "fd7a:115c::40", listOf("prod"), online = true, paused = true),
+        )
+
+        // Unfiltered (< 8 peers): online first, then alphabetical by name; search controls hidden.
+        val unfiltered = filterPeers(peers, PeerFilter())
+        assertFalse(unfiltered.hasActiveFilters)
+        assertFalse(unfiltered.showSearch)
+        assertEquals(5, unfiltered.totalCount)
+        assertEquals(2, unfiltered.onlineCount)
+        assertEquals(
+            listOf("alpha-paused", "prod-api-01", "prod-api-02", "staging-web", "zeta-db"),
+            unfiltered.peers.map { it.peer.name },
+        )
+
+        // Substring match on name (case-insensitive, trimmed); active filter keeps search visible even with < 8 peers.
+        val byName = filterPeers(peers, PeerFilter(query = "  API-0  "))
+        assertTrue(byName.hasActiveFilters)
+        assertTrue(byName.showSearch)
+        assertEquals(listOf("prod-api-01", "prod-api-02"), byName.peers.map { it.peer.name })
+
+        // Substring match on IPv6 address (case-insensitive).
+        val byIp6 = filterPeers(peers, PeerFilter(query = "FD7A:115C::20"))
+        assertTrue(byIp6.hasActiveFilters)
+        assertTrue(byIp6.showSearch)
+        assertEquals(listOf("zeta-db"), byIp6.peers.map { it.peer.name })
+
+        // Substring match on tags (case-insensitive).
+        val byTagQuery = filterPeers(peers, PeerFilter(query = "STAG"))
+        assertTrue(byTagQuery.hasActiveFilters)
+        assertTrue(byTagQuery.showSearch)
+        assertEquals(listOf("staging-web"), byTagQuery.peers.map { it.peer.name })
+
+        // Online-only hides offline and paused peers, and keeps search controls visible.
+        val onlineOnly = filterPeers(peers, PeerFilter(onlineOnly = true))
+        assertTrue(onlineOnly.hasActiveFilters)
+        assertTrue(onlineOnly.showSearch)
+        assertEquals(listOf("prod-api-01", "prod-api-02"), onlineOnly.peers.map { it.peer.name })
+
+        // Combining query and online-only can produce an empty result while keeping totalCount.
+        val emptyResult = filterPeers(peers, PeerFilter(query = "db", onlineOnly = true))
+        assertTrue(emptyResult.hasActiveFilters)
+        assertTrue(emptyResult.showSearch)
+        assertEquals(5, emptyResult.totalCount)
+        assertTrue(emptyResult.peers.isEmpty())
+
+        // Whitespace-only query does not count as an active filter, but keeps search field visible while non-empty.
+        val whitespaceQuery = filterPeers(peers, PeerFilter(query = "   "))
+        assertFalse(whitespaceQuery.hasActiveFilters)
+        assertTrue(whitespaceQuery.showSearch)
+        assertEquals(5, whitespaceQuery.peers.size)
+    }
+
+    @Test fun filterPeersShowsSearchAtThresholdOfEightDevices() {
+        fun makePeers(count: Int) = (1..count).map { i ->
+            PeerStatus(
+                peer = Peer(key = "k$i", name = "peer-$i", ip6 = "fd7a:115c::$i"),
+                online = true,
+                path = "direct",
+                rttMs = 10,
+            )
+        }
+
+        assertFalse(filterPeers(makePeers(7), PeerFilter()).showSearch)
+        assertTrue(filterPeers(makePeers(8), PeerFilter()).showSearch)
+        assertTrue(filterPeers(makePeers(7), PeerFilter(onlineOnly = true)).showSearch)
+        assertTrue(filterPeers(makePeers(7), PeerFilter(query = "peer")).showSearch)
+    }
 }

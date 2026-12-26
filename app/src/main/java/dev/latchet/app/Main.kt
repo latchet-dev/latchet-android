@@ -51,8 +51,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -430,7 +432,10 @@ class Main : ComponentActivity() {
                 )
             },
         ) { padding ->
-            LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                contentPadding = padding,
+                modifier = Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
+            ) {
                 item { Switchboard(screen, error) { if (!model.forgetting) confirming = true } }
                 item {
                     val canCopy = screen.active && screen.ip6.isNotEmpty()
@@ -449,7 +454,7 @@ class Main : ComponentActivity() {
                     )
                 }
                 item { ExitNode(screen, exitSelection) }
-                if (screen.phase == Phase.CONNECTED) devices(screen.peers)
+                if (screen.phase == Phase.CONNECTED) devices(screen.peers, model.peerFilter)
                 item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
                 item {
                     ListItem(
@@ -774,18 +779,109 @@ class Main : ComponentActivity() {
         else -> R.string.online
     })
 
-    private fun LazyListScope.devices(peers: List<PeerStatus>) {
-        item { Subheader(R.string.devices) }
-        if (peers.isEmpty()) item {
-            ListItem(headlineContent = { Text(stringResource(R.string.no_devices), color = MaterialTheme.colorScheme.onSurfaceVariant) })
+    private fun LazyListScope.devices(peers: List<PeerStatus>, filter: PeerFilter) {
+        val filtered = filterPeers(peers, filter)
+        item(key = "devices_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    stringResource(R.string.devices),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (filtered.totalCount > 0) {
+                    val summaryText = if (filtered.hasActiveFilters) {
+                        stringResource(R.string.devices_shown, filtered.peers.size, filtered.totalCount)
+                    } else {
+                        stringResource(R.string.devices_online, filtered.onlineCount, filtered.totalCount)
+                    }
+                    Text(
+                        summaryText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
-        items(peers.sortedWith(compareBy({ !it.online }, { it.peer.name })), key = { it.peer.key }) { peer ->
-            ListItem(
-                headlineContent = { Text(peer.peer.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                supportingContent = { Text(summary(peer, ::getString)) },
-                leadingContent = { Avatar(peer) },
-                modifier = Modifier.clickable { go(Route.Peer(peer.peer.key)) }.animateItem(),
-            )
+        if (peers.isEmpty()) {
+            item(key = "devices_none") {
+                ListItem(headlineContent = { Text(stringResource(R.string.no_devices), color = MaterialTheme.colorScheme.onSurfaceVariant) })
+            }
+            return
+        }
+        if (filtered.showSearch) {
+            item(key = "devices_search") {
+                val keyboard = LocalSoftwareKeyboardController.current
+                OutlinedTextField(
+                    value = filter.query,
+                    onValueChange = model::updatePeerQuery,
+                    placeholder = { Text(stringResource(R.string.search_devices)) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (filter.query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { model.updatePeerQuery("") }) {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.clear_search))
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            item(key = "devices_online_chip") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    FilterChip(
+                        selected = filter.onlineOnly,
+                        onClick = model::toggleOnlineOnly,
+                        label = { Text(stringResource(R.string.online)) },
+                        leadingIcon = if (filter.onlineOnly) {
+                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
+                        } else null,
+                    )
+                }
+            }
+        }
+        if (filtered.peers.isEmpty()) {
+            item(key = "devices_empty_filter") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.no_matching_devices),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FilledTonalButton(onClick = model::clearPeerFilter) {
+                        Text(stringResource(R.string.clear_filters))
+                    }
+                }
+            }
+        } else {
+            items(filtered.peers, key = { it.peer.key }) { peer ->
+                ListItem(
+                    headlineContent = { Text(peer.peer.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = { Text(summary(peer, ::getString)) },
+                    leadingContent = { Avatar(peer) },
+                    modifier = Modifier.clickable { go(Route.Peer(peer.peer.key)) }.animateItem(),
+                )
+            }
         }
     }
 
@@ -826,7 +922,10 @@ class Main : ComponentActivity() {
         }
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(peer?.peer?.name.orEmpty(), { go(Route.Home) }) }) { padding ->
             if (peer == null) return@Scaffold
-            LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                contentPadding = padding,
+                modifier = Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
+            ) {
                 item {
                     Detail(R.string.state, stringResource(when {
                         peer.online -> R.string.online
