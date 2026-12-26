@@ -117,5 +117,7 @@
     <string name="tile_stopping">正在断开…</string>
     <string name="tile_offline">已关闭</string>
     <string name="tile_setup">去设置</string>
+    <string name="tile_permission">允许 VPN</string>
+    <string name="tile_exit_blocked">出口不可用</string>
     <string name="tile_error">连接失败</string>
 </resources>

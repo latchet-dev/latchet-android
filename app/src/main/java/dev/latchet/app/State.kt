@@ -179,11 +179,14 @@ internal fun exitState(screen: Screen, on: Boolean): ExitState? {
     }
 }
 
-internal fun notificationText(screen: Screen, wanted: Boolean): Int =
-    when (exitState(screen, wanted)) {
-        ExitState.Missing, is ExitState.Unreachable -> R.string.notify_exit_blocked
-        else -> R.string.notify
+internal fun isExitBlocked(screen: Screen, exitWanted: Boolean): Boolean =
+    when (exitState(screen, exitWanted)) {
+        ExitState.Missing, is ExitState.Unreachable -> true
+        else -> false
     }
+
+internal fun notificationText(screen: Screen, wanted: Boolean): Int =
+    if (isExitBlocked(screen, wanted)) R.string.notify_exit_blocked else R.string.notify
 
 internal const val SCREEN_ON_POLL_MS = 3_000L
 internal const val SCREEN_OFF_POLL_MS = 60_000L
@@ -224,18 +227,28 @@ internal fun tilePresentation(
     enrolled: Boolean,
     savedName: String?,
     savedSuffix: String?,
+    vpnConsented: Boolean = true,
+    exitWanted: Boolean = false,
 ): TilePresentation = when (screen.phase) {
     Phase.CONNECTED -> {
-        val label = networkLabel(screen, savedName, savedSuffix)
-        if (label.isNotBlank()) TilePresentation(TileStatus.ACTIVE, subtitleText = label)
-        else TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connected)
+        if (isExitBlocked(screen, exitWanted)) {
+            TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked)
+        } else {
+            val label = networkLabel(screen, savedName, savedSuffix)
+            if (label.isNotBlank()) TilePresentation(TileStatus.ACTIVE, subtitleText = label)
+            else TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connected)
+        }
     }
     Phase.CONNECTING -> TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connecting)
     Phase.STOPPING -> TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_stopping)
     Phase.ERROR -> TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_error)
     Phase.OFFLINE -> TilePresentation(
         TileStatus.INACTIVE,
-        subtitleRes = if (enrolled) R.string.tile_offline else R.string.tile_setup,
+        subtitleRes = when {
+            !enrolled -> R.string.tile_setup
+            !vpnConsented -> R.string.tile_permission
+            else -> R.string.tile_offline
+        },
     )
 }
 
@@ -246,6 +259,7 @@ internal fun tileClickAction(
 ): TileAction = when {
     screen.phase == Phase.STOPPING -> TileAction.NONE
     screen.active -> TileAction.STOP
+    requiresForget(screen) -> TileAction.OPEN_APP
     enrolled && vpnConsented -> TileAction.START
     else -> TileAction.OPEN_APP
 }

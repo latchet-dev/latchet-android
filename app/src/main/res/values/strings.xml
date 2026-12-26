@@ -117,5 +117,7 @@
     <string name="tile_stopping">Disconnecting…</string>
     <string name="tile_offline">Off</string>
     <string name="tile_setup">Set up</string>
+    <string name="tile_permission">Allow VPN</string>
+    <string name="tile_exit_blocked">Exit unavailable</string>
     <string name="tile_error">Error</string>
 </resources>

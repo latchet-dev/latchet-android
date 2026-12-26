@@ -94,7 +94,7 @@ private fun deleteNetwork(context: Context): Boolean {
     return true
 }
 
-private data class SavedNetwork(val name: String, val displayName: String?, val suffix: String?)
+private data class SavedNetwork(val name: String, val displayName: String?, val suffix: String?, val exit: Boolean)
 
 class Main : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("network", MODE_PRIVATE) }
@@ -214,10 +214,16 @@ class Main : ComponentActivity() {
         model.startSignIn()
     }
 
+    private fun setExit(value: Boolean) {
+        prefs.edit().putBoolean("exit", value).apply()
+        Connection.reload()
+    }
+
     private fun readSaved() = SavedNetwork(
         prefs.getString("name", "").orEmpty(),
         prefs.getString("displayName", null),
         prefs.getString("suffix", null),
+        prefs.getBoolean("exit", false),
     )
 
     /** While disconnected, the saved network is all that changes when it is forgotten, so the pages must observe it. */
@@ -250,7 +256,7 @@ class Main : ComponentActivity() {
                 Route.Home -> {
                     val name = screen.name.ifEmpty { saved.name }
                     if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
-                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), snack)
+                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.exit, snack)
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
                 Route.Diagnose -> Diagnose(screen, snack)
@@ -379,7 +385,7 @@ class Main : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun Status(screen: Screen, name: String, network: String, snack: SnackbarHostState) {
+    private fun Status(screen: Screen, name: String, network: String, exitWanted: Boolean, snack: SnackbarHostState) {
         val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         val copy = Copier(snack)
         var menu by rememberSaveable { mutableStateOf(false) }
@@ -422,7 +428,7 @@ class Main : ComponentActivity() {
                         modifier = if (screen.active && screen.ip6.isNotEmpty()) Modifier.clickable { copy(screen.ip6) } else Modifier,
                     )
                 }
-                item { ExitNode(screen) }
+                item { ExitNode(screen, exitWanted, ::setExit) }
                 if (screen.phase == Phase.CONNECTED) devices(screen.peers)
                 item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
                 item {
@@ -468,8 +474,7 @@ class Main : ComponentActivity() {
 
     /** Only there when the network offers an exit node, or while the switch is still on without one. */
     @Composable
-    private fun ExitNode(screen: Screen) {
-        var on by remember { mutableStateOf(prefs.getBoolean("exit", false)) }
+    private fun ExitNode(screen: Screen, on: Boolean, onToggle: (Boolean) -> Unit) {
         val connected = screen.phase == Phase.CONNECTED
         val (text, lost) = when (val exit = exitState(screen, on)) {
             is ExitState.Through -> stringResource(R.string.exit_on, exit.name) to false
@@ -480,19 +485,14 @@ class Main : ComponentActivity() {
             null -> "" to false
         }
         AnimatedVisibility(on || connected && screen.exits.isNotEmpty()) {
-            val set = { value: Boolean ->
-                on = value
-                prefs.edit().putBoolean("exit", value).apply()
-                Connection.reload()
-            }
             ListItem(
                 headlineContent = { Text(stringResource(R.string.exit_node)) },
                 supportingContent = {
                     Text(text, color = if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 },
-                leadingContent = { Glyph(R.drawable.ic_exit) },
-                trailingContent = { Switch(on, onCheckedChange = set) },
-                modifier = Modifier.clickable { set(!on) },
+                leadingContent = { Glyph(R.drawable.ic_exit, if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) },
+                trailingContent = { Switch(on, onCheckedChange = onToggle) },
+                modifier = Modifier.clickable { onToggle(!on) },
             )
         }
     }

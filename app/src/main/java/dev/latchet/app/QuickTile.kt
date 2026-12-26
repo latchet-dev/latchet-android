@@ -2,6 +2,7 @@ package dev.latchet.app
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
@@ -19,6 +20,9 @@ import java.io.File
 class QuickTile : TileService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collector: Job? = null
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        syncTile()
+    }
 
     override fun onTileAdded() {
         super.onTileAdded()
@@ -27,6 +31,7 @@ class QuickTile : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        getSharedPreferences("network", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(prefsListener)
         syncTile()
         collector?.cancel()
         collector = scope.launch {
@@ -35,12 +40,14 @@ class QuickTile : TileService() {
     }
 
     override fun onStopListening() {
+        getSharedPreferences("network", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)
         collector?.cancel()
         collector = null
         super.onStopListening()
     }
 
     override fun onDestroy() {
+        getSharedPreferences("network", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)
         scope.cancel()
         super.onDestroy()
     }
@@ -88,6 +95,8 @@ class QuickTile : TileService() {
             enrolled = hasEnrolledNode(File(noBackupFilesDir, "node")),
             savedName = prefs.getString("displayName", null),
             savedSuffix = prefs.getString("suffix", null),
+            vpnConsented = VpnService.prepare(this) == null,
+            exitWanted = prefs.getBoolean("exit", false),
         )
         tile.icon = Icon.createWithResource(this, R.drawable.notify)
         tile.label = getString(R.string.tile_label)
