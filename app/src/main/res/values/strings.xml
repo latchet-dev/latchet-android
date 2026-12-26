@@ -106,6 +106,8 @@
     <string name="node_address_hint">Other devices reach this device at %s.</string>
     <string name="server">Server</string>
     <string name="exit_node">Exit node</string>
+    <string name="exit_node_switch">Use exit node</string>
+    <string name="exit_off">Turn on to go online through %s</string>
     <string name="exit_mode_off">Off</string>
     <string name="exit_none">None</string>
     <string name="exit_none_hint">Use direct internet connection</string>
@@ -114,9 +116,11 @@
     <string name="exit_auto_hint_active">Automatically pick the first online exit node (%s)</string>
     <string name="exit_available">Available exit nodes</string>
     <string name="exit_none_available">No exit nodes offered by this network.</string>
+    <string name="exit_withdrawn">No longer an exit node</string>
     <string name="exit_on">Online through %s</string>
     <string name="exit_on_auto">Auto · Online through %s</string>
-    <string name="exit_unreachable">%s is offline, so nothing reaches the internet. Choose another exit node or turn this off.</string>
+    <string name="exit_unreachable">%s is offline, so nothing reaches the internet. Turn this off to go online again.</string>
+    <string name="exit_unreachable_picker">%s is offline, so nothing reaches the internet. Choose another exit node or turn this off.</string>
     <string name="exit_missing">This network has no exit node available, so nothing reaches the internet. Turn this off to go online again.</string>
     <string name="exit_waiting">Takes effect once connected</string>
     <string name="exit_waiting_auto">Auto · Takes effect once connected</string>

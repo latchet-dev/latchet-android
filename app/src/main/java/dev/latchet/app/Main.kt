@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -224,8 +225,12 @@ class Main : ComponentActivity() {
     }
 
     private fun setExit(selection: ExitSelection) {
-        writeExitSelection(prefs, selection)
-        Connection.applyExit()
+        val apply = Connection.applyExit
+        if (apply != null) {
+            apply(selection)
+        } else {
+            writeExitSelection(prefs, selection)
+        }
     }
 
     private fun readSaved() = SavedNetwork(
@@ -491,36 +496,56 @@ class Main : ComponentActivity() {
     @Composable
     private fun ExitNode(screen: Screen, selection: ExitSelection) {
         val connected = screen.phase == Phase.CONNECTED
-        val (text, lost) = when (val exit = exitState(screen, selection)) {
-            is ExitState.Through -> when (selection) {
-                ExitSelection.Auto -> stringResource(R.string.exit_on_auto, exit.name) to false
-                else -> stringResource(R.string.exit_on, exit.name) to false
+        val picker = useExitPicker(screen, selection)
+        val (text, lost) = if (picker) {
+            when (val exit = exitState(screen, selection)) {
+                is ExitState.Through -> when (selection) {
+                    ExitSelection.Auto -> stringResource(R.string.exit_on_auto, exit.name) to false
+                    else -> stringResource(R.string.exit_on, exit.name) to false
+                }
+                is ExitState.Offered -> stringResource(R.string.exit_mode_off) to false
+                is ExitState.Unreachable -> stringResource(R.string.exit_unreachable_picker, exit.name) to true
+                ExitState.Missing -> stringResource(R.string.exit_missing) to true
+                ExitState.Waiting -> when (selection) {
+                    ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto) to false
+                    is ExitSelection.Pinned -> stringResource(R.string.exit_waiting_pinned, selection.name) to false
+                    ExitSelection.None -> stringResource(R.string.exit_waiting) to false
+                }
+                null -> stringResource(R.string.exit_mode_off) to false
             }
-            is ExitState.Offered -> stringResource(R.string.exit_mode_off) to false
-            is ExitState.Unreachable -> stringResource(R.string.exit_unreachable, exit.name) to true
-            ExitState.Missing -> stringResource(R.string.exit_missing) to true
-            ExitState.Waiting -> when (selection) {
-                ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto) to false
-                is ExitSelection.Pinned -> stringResource(R.string.exit_waiting_pinned, selection.name) to false
-                ExitSelection.None -> stringResource(R.string.exit_waiting) to false
+        } else {
+            when (val exit = exitState(screen, selection)) {
+                is ExitState.Through -> stringResource(R.string.exit_on, exit.name) to false
+                is ExitState.Offered -> stringResource(R.string.exit_off, exit.name) to false
+                is ExitState.Unreachable -> stringResource(R.string.exit_unreachable, exit.name) to true
+                ExitState.Missing -> stringResource(R.string.exit_missing) to true
+                ExitState.Waiting -> stringResource(R.string.exit_waiting) to false
+                null -> "" to false
             }
-            null -> stringResource(R.string.exit_mode_off) to false
         }
-        AnimatedVisibility(selection.enabled || connected && screen.exits.isNotEmpty()) {
+        val on = selection.enabled
+        val onToggle: (Boolean) -> Unit = { setExit(if (it) ExitSelection.Auto else ExitSelection.None) }
+        AnimatedVisibility(on || connected && screen.exits.isNotEmpty()) {
             ListItem(
-                headlineContent = { Text(stringResource(R.string.exit_node)) },
+                headlineContent = { Text(stringResource(if (picker) R.string.exit_node else R.string.exit_node_switch)) },
                 supportingContent = {
                     Text(text, color = if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 },
                 leadingContent = { Glyph(R.drawable.ic_exit, if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) },
                 trailingContent = {
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (picker) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Switch(on, onCheckedChange = onToggle)
+                    }
                 },
-                modifier = Modifier.clickable { go(Route.ExitNode) },
+                modifier = Modifier.clickable {
+                    if (picker) go(Route.ExitNode) else onToggle(!on)
+                },
             )
         }
     }
@@ -535,7 +560,6 @@ class Main : ComponentActivity() {
             val pinned = selection.pinnedRouter
             if (pinned != null && pinned !in this) add(pinned)
         }
-        val selectedContainer = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
         Scaffold(topBar = { Bar(stringResource(R.string.exit_node), { go(Route.Home) }) }) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
                 item(key = "none") {
@@ -544,9 +568,6 @@ class Main : ComponentActivity() {
                         headlineContent = { Text(stringResource(R.string.exit_none)) },
                         supportingContent = { Text(stringResource(R.string.exit_none_hint)) },
                         trailingContent = { RadioButton(selected = selected, onClick = null) },
-                        colors = ListItemDefaults.colors(
-                            containerColor = if (selected) selectedContainer else Color.Unspecified,
-                        ),
                         modifier = Modifier.selectable(
                             selected = selected,
                             role = Role.RadioButton,
@@ -565,9 +586,6 @@ class Main : ComponentActivity() {
                         headlineContent = { Text(stringResource(R.string.exit_auto)) },
                         supportingContent = { Text(autoHint) },
                         trailingContent = { RadioButton(selected = selected, onClick = null) },
-                        colors = ListItemDefaults.colors(
-                            containerColor = if (selected) selectedContainer else Color.Unspecified,
-                        ),
                         modifier = Modifier.selectable(
                             selected = selected,
                             role = Role.RadioButton,
@@ -598,10 +616,13 @@ class Main : ComponentActivity() {
                     val offered = name in screen.exits
                     val online = offered && peer?.online == true
                     val selected = selection == ExitSelection.Pinned(name)
-                    val subtitle = when {
-                        peer != null -> summary(peer, ::getString)
-                        else -> stringResource(R.string.peer_offline)
-                    }
+                    val subtitle = exitRowSubtitle(
+                        offered = offered,
+                        peer = peer,
+                        peerSummary = { summary(it, ::getString) },
+                        withdrawn = { getString(R.string.exit_withdrawn) },
+                        offline = { getString(R.string.peer_offline) },
+                    )
                     val enabled = online
                     ListItem(
                         headlineContent = {
@@ -616,9 +637,6 @@ class Main : ComponentActivity() {
                                 enabled = enabled || selected,
                             )
                         },
-                        colors = ListItemDefaults.colors(
-                            containerColor = if (selected) selectedContainer else Color.Unspecified,
-                        ),
                         modifier = Modifier
                             .then(if (!enabled && !selected) Modifier.alpha(0.5f) else Modifier)
                             .selectable(
@@ -635,7 +653,7 @@ class Main : ComponentActivity() {
 
     @Composable
     private fun ExitNodeAvatar(name: String, online: Boolean) {
-        Box {
+        Box(Modifier.clearAndSetSemantics {}) {
             Box(
                 Modifier.size(40.dp).clip(CircleShape).background(
                     if (online) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest

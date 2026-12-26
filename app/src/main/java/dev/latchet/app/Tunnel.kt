@@ -35,8 +35,8 @@ internal object Connection {
     var networkName: String? = null
     /** The running node, for connection tests from the screen. */
     @Volatile var node: Node? = null
-    /** Applies an exit selection change to the running VPN. */
-    @Volatile var applyExit: () -> Unit = {}
+    /** Applies an exit selection change to the running VPN, returning false if native setExit failed. */
+    @Volatile var applyExit: ((ExitSelection) -> Boolean)? = null
     val refreshRequests = MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -142,10 +142,8 @@ class Tunnel : VpnService() {
             val appliedExiting = AtomicBoolean(false)
             val notified = AtomicInteger(R.string.notify)
 
-            fun applyPinnedExit(router: String?) {
-                synchronized(packetLock) {
-                    if (!detached) Packet.setExit(handle, router)
-                }
+            fun applyPinnedExit(router: String?): Boolean = synchronized(packetLock) {
+                !detached && Packet.setExit(handle, router)
             }
 
             fun updateNotification(screen: Screen, selection: ExitSelection) {
@@ -158,14 +156,15 @@ class Tunnel : VpnService() {
             }
 
             try {
-                Connection.applyExit = {
-                    val next = exitSelection()
-                    applyPinnedExit(next.pinnedRouter)
-                    if (next.enabled != appliedExiting.get()) {
-                        reload()
-                    } else {
-                        updateNotification(Connection.screen.value, next)
-                    }
+                Connection.applyExit = { next ->
+                    applyExitSelection(
+                        selection = next,
+                        currentlyExiting = appliedExiting.get(),
+                        applyNative = ::applyPinnedExit,
+                        persist = { writeExitSelection(getSharedPreferences("network", MODE_PRIVATE), it) },
+                        reload = ::reload,
+                        updateNotification = { updateNotification(Connection.screen.value, it) },
+                    )
                 }
                 var label = network
                 var appliedMode = initialMode
@@ -177,7 +176,7 @@ class Tunnel : VpnService() {
                     val selection = exitSelection()
                     val wanted = selection.enabled
                     appliedExiting.set(wanted)
-                    applyPinnedExit(selection.pinnedRouter)
+                    check(applyPinnedExit(selection.pinnedRouter))
                     val suffix = data.getString("suffix")
                     val next = builder(data, wanted)
                     currentCoroutineContext().ensureActive()
@@ -228,8 +227,10 @@ class Tunnel : VpnService() {
                         monitor.invokeOnCompletion { if (it != null && it !is CancellationException) wake?.close() }
                         // The exit selection can change while the interface is being set up.
                         val currentSelection = exitSelection()
-                        applyPinnedExit(currentSelection.pinnedRouter)
-                        if (wanted != currentSelection.enabled) reload()
+                        if (currentSelection != selection) {
+                            check(applyPinnedExit(currentSelection.pinnedRouter))
+                            if (wanted != currentSelection.enabled) reload()
+                        }
                         pump(current.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
                             handle, data.getInt("mtu"))
                             .also {
@@ -239,7 +240,7 @@ class Tunnel : VpnService() {
                     }
                 } while (again)
             } finally {
-                Connection.applyExit = {}
+                Connection.applyExit = null
                 synchronized(packetLock) {
                     detached = true
                 }

@@ -98,14 +98,14 @@ class StateTest {
         fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
         val screen = Screen(Phase.CONNECTED, exits = listOf("gw1", "gw2"), exiting = true)
         val up = screen.copy(peers = listOf(peer("gw1", false), peer("gw2", true)))
-        assertEquals(ExitState.Through("gw2"), exitState(up, true))
-        assertEquals(ExitState.Offered("gw2"), exitState(up.copy(exiting = false), false))
-        assertEquals(ExitState.Waiting, exitState(up.copy(exiting = false), true))
-        assertEquals(ExitState.Unreachable("gw1"), exitState(screen, true))
-        assertEquals(ExitState.Missing, exitState(Screen(Phase.CONNECTED), true))
-        assertEquals(ExitState.Missing, exitState(Screen(Phase.CONNECTED, exiting = true), true))
-        assertEquals(ExitState.Waiting, exitState(Screen(), true))
-        assertNull(exitState(Screen(Phase.CONNECTED), false))
+        assertEquals(ExitState.Through("gw2"), exitState(up, ExitSelection.Auto))
+        assertEquals(ExitState.Offered("gw2"), exitState(up.copy(exiting = false), ExitSelection.None))
+        assertEquals(ExitState.Waiting, exitState(up.copy(exiting = false), ExitSelection.Auto))
+        assertEquals(ExitState.Unreachable("gw1"), exitState(screen, ExitSelection.Auto))
+        assertEquals(ExitState.Missing, exitState(Screen(Phase.CONNECTED), ExitSelection.Auto))
+        assertEquals(ExitState.Missing, exitState(Screen(Phase.CONNECTED, exiting = true), ExitSelection.Auto))
+        assertEquals(ExitState.Waiting, exitState(Screen(), ExitSelection.Auto))
+        assertNull(exitState(Screen(Phase.CONNECTED), ExitSelection.None))
     }
 
     @Test fun notificationWarnsOnlyWhenExitBlocksInternetTraffic() {
@@ -114,16 +114,16 @@ class StateTest {
         val unreachable = through.copy(peers = listOf(peer("gw1", false)))
         val missing = Screen(Phase.CONNECTED, exits = emptyList(), exiting = true)
 
-        assertEquals(R.string.notify, notificationText(Screen(Phase.CONNECTED), wanted = false))
-        assertEquals(R.string.notify, notificationText(through, wanted = true))
-        assertEquals(R.string.notify, notificationText(Screen(Phase.CONNECTING, exits = emptyList(), exiting = true), wanted = true))
-        assertEquals(R.string.notify_exit_blocked, notificationText(missing, wanted = true))
-        assertEquals(R.string.notify_exit_blocked, notificationText(unreachable, wanted = true))
+        assertEquals(R.string.notify, notificationText(Screen(Phase.CONNECTED), ExitSelection.None))
+        assertEquals(R.string.notify, notificationText(through, ExitSelection.Auto))
+        assertEquals(R.string.notify, notificationText(Screen(Phase.CONNECTING, exits = emptyList(), exiting = true), ExitSelection.Auto))
+        assertEquals(R.string.notify_exit_blocked, notificationText(missing, ExitSelection.Auto))
+        assertEquals(R.string.notify_exit_blocked, notificationText(unreachable, ExitSelection.Auto))
         // Exit recovery returns to the normal notification.
-        assertEquals(R.string.notify, notificationText(through, wanted = true))
+        assertEquals(R.string.notify, notificationText(through, ExitSelection.Auto))
         // Turning the exit switch off returns to the normal notification even while no exit exists.
-        assertEquals(R.string.notify, notificationText(missing.copy(exiting = false), wanted = false))
-        assertEquals(R.string.notify, notificationText(unreachable.copy(exiting = false), wanted = false))
+        assertEquals(R.string.notify, notificationText(missing.copy(exiting = false), ExitSelection.None))
+        assertEquals(R.string.notify, notificationText(unreachable.copy(exiting = false), ExitSelection.None))
     }
 
     @Test fun powerModeIsForegroundOnlyWhenUiIsVisibleAndScreenIsOn() {
@@ -592,24 +592,24 @@ class StateTest {
 
         assertEquals(
             TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
-            tilePresentation(through, enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitWanted = true),
+            tilePresentation(through, enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitSelection = ExitSelection.Auto),
         )
         assertEquals(
             TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked),
-            tilePresentation(unreachable, enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitWanted = true),
+            tilePresentation(unreachable, enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitSelection = ExitSelection.Auto),
         )
         assertEquals(
             TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked),
-            tilePresentation(missing, enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitWanted = true),
+            tilePresentation(missing, enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitSelection = ExitSelection.Auto),
         )
         // Turning off the exit node restores normal connected tile presentation without disconnecting VPN.
         assertEquals(
             TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
-            tilePresentation(unreachable.copy(exiting = false), enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitWanted = false),
+            tilePresentation(unreachable.copy(exiting = false), enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitSelection = ExitSelection.None),
         )
         assertEquals(
             TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
-            tilePresentation(missing.copy(exiting = false), enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitWanted = false),
+            tilePresentation(missing.copy(exiting = false), enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitSelection = ExitSelection.None),
         )
         // Missing VPN consent on an enrolled offline device shows the permission prompt subtitle.
         assertEquals(
@@ -770,5 +770,99 @@ class StateTest {
         assertEquals("US", exitAvatarLabel("us-west-1"))
         assertEquals("AP", exitAvatarLabel("ap-northeast-1"))
         assertEquals("G", exitAvatarLabel("g"))
+    }
+
+    @Test fun applyExitSelectionDoesNotPersistOrReloadWhenNativeSetExitFails() {
+        val persisted = mutableListOf<ExitSelection>()
+        var reloads = 0
+        val notified = mutableListOf<ExitSelection>()
+
+        val failed = applyExitSelection(
+            selection = ExitSelection.Pinned("eu-central-1"),
+            currentlyExiting = true,
+            applyNative = { false },
+            persist = { persisted += it },
+            reload = { reloads++ },
+            updateNotification = { notified += it },
+        )
+        assertFalse(failed)
+        assertTrue(persisted.isEmpty())
+        assertEquals(0, reloads)
+        assertTrue(notified.isEmpty())
+
+        // Succeeding while already exiting persists and updates notification without rebuilding TUN.
+        val switched = applyExitSelection(
+            selection = ExitSelection.Pinned("eu-central-1"),
+            currentlyExiting = true,
+            applyNative = { it == "eu-central-1" },
+            persist = { persisted += it },
+            reload = { reloads++ },
+            updateNotification = { notified += it },
+        )
+        assertTrue(switched)
+        assertEquals(listOf(ExitSelection.Pinned("eu-central-1")), persisted)
+        assertEquals(0, reloads)
+        assertEquals(listOf(ExitSelection.Pinned("eu-central-1")), notified)
+
+        // Turning exit off persists before triggering reload.
+        val order = mutableListOf<String>()
+        val turnedOff = applyExitSelection(
+            selection = ExitSelection.None,
+            currentlyExiting = true,
+            applyNative = { order += "native:$it"; true },
+            persist = { order += "persist:$it" },
+            reload = { order += "reload" },
+            updateNotification = { order += "notify:$it" },
+        )
+        assertTrue(turnedOff)
+        assertEquals(listOf("native:null", "persist:None", "reload"), order)
+    }
+
+    @Test fun exitPickerOpensOnlyWhenSeveralExitsExistOrPinnedWasWithdrawn() {
+        val oneExit = Screen(Phase.CONNECTED, exits = listOf("gw1"))
+        val twoExits = Screen(Phase.CONNECTED, exits = listOf("gw1", "gw2"))
+        val noExits = Screen(Phase.CONNECTED, exits = emptyList())
+
+        assertFalse(useExitPicker(noExits, ExitSelection.None))
+        assertFalse(useExitPicker(noExits, ExitSelection.Auto))
+        assertFalse(useExitPicker(noExits, ExitSelection.Pinned("gw1")))
+        assertFalse(useExitPicker(oneExit, ExitSelection.None))
+        assertFalse(useExitPicker(oneExit, ExitSelection.Auto))
+        assertFalse(useExitPicker(oneExit, ExitSelection.Pinned("gw1")))
+        // If the pinned exit was withdrawn while another exit is offered, picker lets user switch.
+        assertTrue(useExitPicker(oneExit, ExitSelection.Pinned("gw2")))
+        assertTrue(useExitPicker(twoExits, ExitSelection.None))
+        assertTrue(useExitPicker(twoExits, ExitSelection.Auto))
+        assertTrue(useExitPicker(twoExits, ExitSelection.Pinned("gw1")))
+    }
+
+    @Test fun withdrawnExitDoesNotShowDirectLatencySubtitle() {
+        val onlinePeer = PeerStatus(Peer(name = "eu-central-1", key = "k", ip6 = "", tags = emptyList()), true, "direct", 12)
+        val withdrawn = exitRowSubtitle(
+            offered = false,
+            peer = onlinePeer,
+            peerSummary = { "Direct · ${it.rttMs} ms" },
+            withdrawn = { "No longer an exit node" },
+            offline = { "Offline" },
+        )
+        assertEquals("No longer an exit node", withdrawn)
+
+        val offeredOnline = exitRowSubtitle(
+            offered = true,
+            peer = onlinePeer,
+            peerSummary = { "Direct · ${it.rttMs} ms" },
+            withdrawn = { "No longer an exit node" },
+            offline = { "Offline" },
+        )
+        assertEquals("Direct · 12 ms", offeredOnline)
+
+        val offeredMissingPeer = exitRowSubtitle(
+            offered = true,
+            peer = null,
+            peerSummary = { "Direct · ${it.rttMs} ms" },
+            withdrawn = { "No longer an exit node" },
+            offline = { "Offline" },
+        )
+        assertEquals("Offline", offeredMissingPeer)
     }
 }

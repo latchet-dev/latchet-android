@@ -97,14 +97,15 @@ void JNI(setTarget)(JNIEnv *env, jobject self, jlong handle, jint tun_fd, jbyteA
     pthread_mutex_unlock(&ctx->lock);
 }
 
-void JNI(setExit)(JNIEnv *env, jobject self, jlong handle, jstring router) {
+jboolean JNI(setExit)(JNIEnv *env, jobject self, jlong handle, jstring router) {
     (void)self;
-    if (handle == 0) return;
+    if (handle == 0) return JNI_FALSE;
     packet_context *ctx = (packet_context *)(intptr_t)handle;
     const char *name = router ? (*env)->GetStringUTFChars(env, router, NULL) : NULL;
-    if (router && !name) return;
-    latchet_packet_set_exit(ctx->handle, name, NULL);
+    if (router && !name) return JNI_FALSE;
+    int32_t result = latchet_packet_set_exit(ctx->handle, name, NULL);
     if (name) (*env)->ReleaseStringUTFChars(env, router, name);
+    return result == LATCHET_OK ? JNI_TRUE : JNI_FALSE;
 }
 
 jstring JNI(config)(JNIEnv *env, jobject self, jobject node) {

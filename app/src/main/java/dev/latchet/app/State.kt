@@ -200,7 +200,6 @@ internal fun readExitSelection(prefs: SharedPreferences): ExitSelection = parseE
 
 internal fun writeExitSelection(prefs: SharedPreferences, selection: ExitSelection) {
     prefs.edit().apply {
-        putBoolean(PREF_EXIT_LEGACY, selection.enabled)
         when (selection) {
             ExitSelection.None -> {
                 putString(PREF_EXIT_MODE, "none")
@@ -216,6 +215,43 @@ internal fun writeExitSelection(prefs: SharedPreferences, selection: ExitSelecti
             }
         }
     }.apply()
+}
+
+/** Applies a new exit selection to a running tunnel; persists and reloads only if native setExit succeeds. */
+internal fun applyExitSelection(
+    selection: ExitSelection,
+    currentlyExiting: Boolean,
+    applyNative: (String?) -> Boolean,
+    persist: (ExitSelection) -> Unit,
+    reload: () -> Unit,
+    updateNotification: (ExitSelection) -> Unit,
+): Boolean {
+    if (!applyNative(selection.pinnedRouter)) return false
+    persist(selection)
+    if (selection.enabled != currentlyExiting) {
+        reload()
+    } else {
+        updateNotification(selection)
+    }
+    return true
+}
+
+/** Opens the exit picker only when the network offers several exits (or a pinned exit was withdrawn while another remains). */
+internal fun useExitPicker(screen: Screen, selection: ExitSelection): Boolean =
+    screen.exits.size > 1 ||
+        (selection is ExitSelection.Pinned && screen.exits.isNotEmpty() && selection.name !in screen.exits)
+
+/** Subtitle for an exit row in the picker: withdrawn exits must not display live peer path/latency. */
+internal fun exitRowSubtitle(
+    offered: Boolean,
+    peer: dev.latchet.PeerStatus?,
+    peerSummary: (dev.latchet.PeerStatus) -> String,
+    withdrawn: () -> String,
+    offline: () -> String,
+): String = when {
+    !offered -> withdrawn()
+    peer != null -> peerSummary(peer)
+    else -> offline()
 }
 
 /** Two-letter uppercase initials for an exit node avatar (e.g. "eu-central-1" -> "EU"). */
@@ -261,23 +297,14 @@ internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
     }
 }
 
-internal fun exitState(screen: Screen, on: Boolean): ExitState? =
-    exitState(screen, if (on) ExitSelection.Auto else ExitSelection.None)
-
 internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
     when (exitState(screen, selection)) {
         ExitState.Missing, is ExitState.Unreachable -> true
         else -> false
     }
 
-internal fun isExitBlocked(screen: Screen, exitWanted: Boolean): Boolean =
-    isExitBlocked(screen, if (exitWanted) ExitSelection.Auto else ExitSelection.None)
-
 internal fun notificationText(screen: Screen, selection: ExitSelection): Int =
     if (isExitBlocked(screen, selection)) R.string.notify_exit_blocked else R.string.notify
-
-internal fun notificationText(screen: Screen, wanted: Boolean): Int =
-    notificationText(screen, if (wanted) ExitSelection.Auto else ExitSelection.None)
 
 internal const val FOREGROUND_POLL_MS = 3_000L
 internal const val BACKGROUND_DELAY_MS = 30_000L
@@ -396,22 +423,6 @@ internal fun tilePresentation(
         },
     )
 }
-
-internal fun tilePresentation(
-    screen: Screen,
-    enrolled: Boolean,
-    savedName: String?,
-    savedSuffix: String?,
-    vpnConsented: Boolean = true,
-    exitWanted: Boolean,
-): TilePresentation = tilePresentation(
-    screen = screen,
-    enrolled = enrolled,
-    savedName = savedName,
-    savedSuffix = savedSuffix,
-    vpnConsented = vpnConsented,
-    exitSelection = if (exitWanted) ExitSelection.Auto else ExitSelection.None,
-)
 
 internal fun tileClickAction(
     screen: Screen,
