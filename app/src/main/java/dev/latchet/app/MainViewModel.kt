@@ -24,6 +24,7 @@ internal sealed interface Route {
 
     data object Home : Route { override val depth = 0 }
     data class Peer(val key: String) : Route { override val depth = 1 }
+    data object ExitNode : Route { override val depth = 1 }
     data object Diagnose : Route { override val depth = 1 }
     data object Sign : Route { override val depth = 1 }
     data object Scan : Route { override val depth = 1 }

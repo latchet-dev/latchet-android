@@ -89,7 +89,7 @@ jobs:
           adb shell run-as dev.latchet.app mkdir -p no_backup
           adb shell -T run-as dev.latchet.app sh -c "'cat > no_backup/lab-key'" < "$RUNNER_TEMP/network/join.token"
           adb shell am instrument -w -e class dev.latchet.app.VpnTest dev.latchet.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/vpn.log"
-          grep -F 'OK (1 test)' "$RUNNER_TEMP/vpn.log"
+          grep -F 'OK (2 tests)' "$RUNNER_TEMP/vpn.log"
       - name: Stop the network
         if: always()
         run: latchet/scripts/apple-network.sh stop "$RUNNER_TEMP/network"
