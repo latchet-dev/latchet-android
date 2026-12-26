@@ -1,5 +1,6 @@
 package dev.latchet.app
 
+import android.content.SharedPreferences
 import dev.latchet.PowerMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -160,38 +161,116 @@ internal val internetRoutes: List<Pair<String, Int>> by lazy {
     }
 }
 
-/** What the exit node switch has to say. */
+internal const val PREF_EXIT_LEGACY = "exit"
+internal const val PREF_EXIT_MODE = "exit_mode"
+internal const val PREF_EXIT_ROUTER = "exit_router"
+
+/** User's exit routing selection persisted in SharedPreferences. */
+internal sealed interface ExitSelection {
+    /** Direct internet connection (no exit node). */
+    data object None : ExitSelection
+    /** Automatic failover through the first online offered exit node. */
+    data object Auto : ExitSelection
+    /** Pinned to a specific exit router peer name. */
+    data class Pinned(val name: String) : ExitSelection
+
+    val enabled: Boolean get() = this !is None
+    val pinnedRouter: String? get() = (this as? Pinned)?.name
+}
+
+internal fun parseExitSelection(mode: String?, router: String?, legacyExit: Boolean): ExitSelection = when (mode) {
+    "none" -> ExitSelection.None
+    "auto" -> ExitSelection.Auto
+    "pinned" -> router?.takeIf { it.isNotBlank() }?.let { ExitSelection.Pinned(it) } ?: ExitSelection.Auto
+    else -> if (legacyExit) ExitSelection.Auto else ExitSelection.None
+}
+
+internal fun readExitSelection(prefs: SharedPreferences): ExitSelection = parseExitSelection(
+    mode = prefs.getString(PREF_EXIT_MODE, null),
+    router = prefs.getString(PREF_EXIT_ROUTER, null),
+    legacyExit = prefs.getBoolean(PREF_EXIT_LEGACY, false),
+)
+
+internal fun writeExitSelection(prefs: SharedPreferences, selection: ExitSelection) {
+    prefs.edit().apply {
+        putBoolean(PREF_EXIT_LEGACY, selection.enabled)
+        when (selection) {
+            ExitSelection.None -> {
+                putString(PREF_EXIT_MODE, "none")
+                remove(PREF_EXIT_ROUTER)
+            }
+            ExitSelection.Auto -> {
+                putString(PREF_EXIT_MODE, "auto")
+                remove(PREF_EXIT_ROUTER)
+            }
+            is ExitSelection.Pinned -> {
+                putString(PREF_EXIT_MODE, "pinned")
+                putString(PREF_EXIT_ROUTER, selection.name)
+            }
+        }
+    }.apply()
+}
+
+/** Two-letter uppercase initials for an exit node avatar (e.g. "eu-central-1" -> "EU"). */
+internal fun exitAvatarLabel(name: String): String {
+    val letters = name.filter { it.isLetterOrDigit() }
+    return (if (letters.isNotEmpty()) letters else name).take(2).uppercase()
+}
+
+/** What the exit node row has to say. */
 internal sealed interface ExitState {
     data class Offered(val name: String) : ExitState
     data class Through(val name: String) : ExitState
-    /** The switch is on and every exit node is offline, so nothing reaches the internet. */
+    /** Exit routing is on and the chosen router (or every router in Auto mode) is offline, so nothing reaches the internet. */
     data class Unreachable(val name: String) : ExitState
-    /** The switch is on and the network offers no exit node any more. */
+    /** Exit routing is on and the network offers no exit node any more. */
     data object Missing : ExitState
     data object Waiting : ExitState
 }
 
-internal fun exitState(screen: Screen, on: Boolean): ExitState? {
-    val online = screen.exits.firstOrNull { name -> screen.peers.any { it.peer.name == name && it.online } }
-    val name = online ?: screen.exits.firstOrNull()
-    return when {
-        !on -> name?.let { ExitState.Offered(it) }
-        screen.phase != Phase.CONNECTED -> ExitState.Waiting
-        name == null -> ExitState.Missing
-        !screen.exiting -> ExitState.Waiting
-        online == null -> ExitState.Unreachable(name)
-        else -> ExitState.Through(online)
+internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
+    val firstOnline = screen.exits.firstOrNull { name -> screen.peers.any { it.peer.name == name && it.online } }
+    val firstOffered = firstOnline ?: screen.exits.firstOrNull()
+    return when (selection) {
+        ExitSelection.None -> firstOffered?.let { ExitState.Offered(it) }
+        ExitSelection.Auto -> when {
+            screen.phase != Phase.CONNECTED -> ExitState.Waiting
+            firstOffered == null -> ExitState.Missing
+            !screen.exiting -> ExitState.Waiting
+            firstOnline == null -> ExitState.Unreachable(firstOffered)
+            else -> ExitState.Through(firstOnline)
+        }
+        is ExitSelection.Pinned -> {
+            val target = selection.name
+            val online = target in screen.exits && screen.peers.any { it.peer.name == target && it.online }
+            when {
+                screen.phase != Phase.CONNECTED -> ExitState.Waiting
+                screen.exits.isEmpty() -> ExitState.Missing
+                !screen.exiting -> ExitState.Waiting
+                !online -> ExitState.Unreachable(target)
+                else -> ExitState.Through(target)
+            }
+        }
     }
 }
 
-internal fun isExitBlocked(screen: Screen, exitWanted: Boolean): Boolean =
-    when (exitState(screen, exitWanted)) {
+internal fun exitState(screen: Screen, on: Boolean): ExitState? =
+    exitState(screen, if (on) ExitSelection.Auto else ExitSelection.None)
+
+internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
+    when (exitState(screen, selection)) {
         ExitState.Missing, is ExitState.Unreachable -> true
         else -> false
     }
 
+internal fun isExitBlocked(screen: Screen, exitWanted: Boolean): Boolean =
+    isExitBlocked(screen, if (exitWanted) ExitSelection.Auto else ExitSelection.None)
+
+internal fun notificationText(screen: Screen, selection: ExitSelection): Int =
+    if (isExitBlocked(screen, selection)) R.string.notify_exit_blocked else R.string.notify
+
 internal fun notificationText(screen: Screen, wanted: Boolean): Int =
-    if (isExitBlocked(screen, wanted)) R.string.notify_exit_blocked else R.string.notify
+    notificationText(screen, if (wanted) ExitSelection.Auto else ExitSelection.None)
 
 internal const val SCREEN_ON_POLL_MS = 3_000L
 internal const val SCREEN_OFF_POLL_MS = 60_000L
@@ -233,10 +312,10 @@ internal fun tilePresentation(
     savedName: String?,
     savedSuffix: String?,
     vpnConsented: Boolean = true,
-    exitWanted: Boolean = false,
+    exitSelection: ExitSelection = ExitSelection.None,
 ): TilePresentation = when (screen.phase) {
     Phase.CONNECTED -> {
-        if (isExitBlocked(screen, exitWanted)) {
+        if (isExitBlocked(screen, exitSelection)) {
             TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked)
         } else {
             val label = networkLabel(screen, savedName, savedSuffix)
@@ -256,6 +335,22 @@ internal fun tilePresentation(
         },
     )
 }
+
+internal fun tilePresentation(
+    screen: Screen,
+    enrolled: Boolean,
+    savedName: String?,
+    savedSuffix: String?,
+    vpnConsented: Boolean = true,
+    exitWanted: Boolean,
+): TilePresentation = tilePresentation(
+    screen = screen,
+    enrolled = enrolled,
+    savedName = savedName,
+    savedSuffix = savedSuffix,
+    vpnConsented = vpnConsented,
+    exitSelection = if (exitWanted) ExitSelection.Auto else ExitSelection.None,
+)
 
 internal fun tileClickAction(
     screen: Screen,

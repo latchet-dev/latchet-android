@@ -96,7 +96,7 @@ class QuickTile : TileService() {
             savedName = prefs.getString("displayName", null),
             savedSuffix = prefs.getString("suffix", null),
             vpnConsented = VpnService.prepare(this) == null,
-            exitWanted = prefs.getBoolean("exit", false),
+            exitSelection = readExitSelection(prefs),
         )
         tile.icon = Icon.createWithResource(this, R.drawable.notify)
         tile.label = getString(R.string.tile_label)

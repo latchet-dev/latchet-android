@@ -160,6 +160,11 @@ class MainViewModelTest {
         assertEquals(Route.Diagnose, model.route)
         assertEquals(R.string.denied, model.problem)
 
+        model.go(Route.ExitNode)
+        assertEquals(Route.ExitNode, model.route)
+        assertEquals(1, Route.ExitNode.depth)
+        assertEquals(R.string.denied, model.problem)
+
         model.go(Route.Scan)
         assertEquals(Route.Scan, model.route)
         assertEquals(R.string.denied, model.problem)

@@ -428,4 +428,67 @@ class StateTest {
             summarizeNetworks(listOf(blankDns)),
         )
     }
+
+    @Test fun legacyExitPreferenceMigratesToAutoOrNone() {
+        assertEquals(ExitSelection.Auto, parseExitSelection(mode = null, router = null, legacyExit = true))
+        assertEquals(ExitSelection.None, parseExitSelection(mode = null, router = null, legacyExit = false))
+        assertEquals(ExitSelection.None, parseExitSelection(mode = "none", router = "eu-central-1", legacyExit = true))
+        assertEquals(ExitSelection.Auto, parseExitSelection(mode = "auto", router = "eu-central-1", legacyExit = false))
+        assertEquals(
+            ExitSelection.Pinned("eu-central-1"),
+            parseExitSelection(mode = "pinned", router = "eu-central-1", legacyExit = false),
+        )
+        assertEquals(ExitSelection.Auto, parseExitSelection(mode = "pinned", router = "   ", legacyExit = true))
+        assertEquals(ExitSelection.Auto, parseExitSelection(mode = "pinned", router = null, legacyExit = true))
+    }
+
+    @Test fun pinnedExitStateEvaluatesPinnedRouterAndStaysFailClosedWhenOffline() {
+        fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
+        val screen = Screen(
+            phase = Phase.CONNECTED,
+            network = "Studio",
+            exits = listOf("us-west-1", "eu-central-1"),
+            exiting = true,
+            peers = listOf(peer("us-west-1", true), peer("eu-central-1", true)),
+        )
+        val pinnedEu = ExitSelection.Pinned("eu-central-1")
+        assertEquals(ExitState.Through("eu-central-1"), exitState(screen, pinnedEu))
+        assertFalse(isExitBlocked(screen, pinnedEu))
+        assertEquals(R.string.notify, notificationText(screen, pinnedEu))
+        assertEquals(
+            TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
+            tilePresentation(screen, enrolled = true, savedName = null, savedSuffix = null, exitSelection = pinnedEu),
+        )
+
+        // When the pinned router goes offline, it reports Unreachable even though us-west-1 is online.
+        val euOffline = screen.copy(peers = listOf(peer("us-west-1", true), peer("eu-central-1", false)))
+        assertEquals(ExitState.Unreachable("eu-central-1"), exitState(euOffline, pinnedEu))
+        assertTrue(isExitBlocked(euOffline, pinnedEu))
+        assertEquals(R.string.notify_exit_blocked, notificationText(euOffline, pinnedEu))
+        assertEquals(
+            TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked),
+            tilePresentation(euOffline, enrolled = true, savedName = null, savedSuffix = null, exitSelection = pinnedEu),
+        )
+
+        // Switching to Auto immediately recovers through us-west-1.
+        assertEquals(ExitState.Through("us-west-1"), exitState(euOffline, ExitSelection.Auto))
+        assertFalse(isExitBlocked(euOffline, ExitSelection.Auto))
+
+        // Pinned router removed from offered exits while another remains still reports Unreachable.
+        val euRemoved = screen.copy(exits = listOf("us-west-1"))
+        assertEquals(ExitState.Unreachable("eu-central-1"), exitState(euRemoved, pinnedEu))
+        assertTrue(isExitBlocked(euRemoved, pinnedEu))
+
+        // No exits offered at all reports Missing.
+        val noExits = screen.copy(exits = emptyList())
+        assertEquals(ExitState.Missing, exitState(noExits, pinnedEu))
+        assertTrue(isExitBlocked(noExits, pinnedEu))
+    }
+
+    @Test fun exitAvatarLabelUsesTwoUppercaseLetters() {
+        assertEquals("EU", exitAvatarLabel("eu-central-1"))
+        assertEquals("US", exitAvatarLabel("us-west-1"))
+        assertEquals("AP", exitAvatarLabel("ap-northeast-1"))
+        assertEquals("G", exitAvatarLabel("g"))
+    }
 }
