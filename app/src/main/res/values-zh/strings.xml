@@ -106,11 +106,15 @@
     <string name="exit_unreachable">%s 不在线，现在上不了网。关掉开关可以恢复。</string>
     <string name="exit_missing">网络里没有可用的出口节点，现在上不了网。关掉开关可以恢复。</string>
     <string name="exit_waiting">连接后生效</string>
+    <string name="exit_blocked">出口节点不可用</string>
+    <string name="turn_off_exit">关闭出口节点</string>
     <string name="tile_label">Latchet</string>
     <string name="tile_connected">已连接</string>
     <string name="tile_connecting">正在连接…</string>
     <string name="tile_stopping">正在断开…</string>
     <string name="tile_offline">已关闭</string>
     <string name="tile_setup">去设置</string>
+    <string name="tile_permission">允许 VPN</string>
+    <string name="tile_exit_blocked">出口不可用</string>
     <string name="tile_error">连接失败</string>
 </resources>

@@ -298,6 +298,83 @@ class StateTest {
         assertEquals(TileAction.OPEN_APP, tileClickAction(Screen(phase = Phase.ERROR), enrolled = false, vpnConsented = false))
     }
 
+    @Test fun tilePresentationReflectsBlockedExitAndMissingConsent() {
+        fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
+        val through = Screen(
+            phase = Phase.CONNECTED,
+            network = "Studio",
+            exits = listOf("gw1"),
+            exiting = true,
+            peers = listOf(peer("gw1", true)),
+        )
+        val unreachable = through.copy(peers = listOf(peer("gw1", false)))
+        val missing = Screen(phase = Phase.CONNECTED, network = "Studio", exits = emptyList(), exiting = true)
+
+        assertEquals(
+            TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
+            tilePresentation(through, enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitWanted = true),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_exit_blocked),
+            tilePresentation(unreachable, enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitWanted = true),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_exit_blocked),
+            tilePresentation(missing, enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitWanted = true),
+        )
+        // Turning off the exit node restores normal connected tile presentation without disconnecting VPN.
+        assertEquals(
+            TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
+            tilePresentation(unreachable.copy(exiting = false), enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitWanted = false),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
+            tilePresentation(missing.copy(exiting = false), enrolled = true, savedName = null, savedSuffix = null, vpnConsented = true, exitWanted = false),
+        )
+        // Missing VPN consent on an enrolled offline device shows the permission prompt subtitle.
+        assertEquals(
+            TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_permission),
+            tilePresentation(Screen(phase = Phase.OFFLINE), enrolled = true, savedName = "Studio", savedSuffix = null, vpnConsented = false),
+        )
+        assertEquals(
+            TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_setup),
+            tilePresentation(Screen(phase = Phase.OFFLINE), enrolled = false, savedName = null, savedSuffix = null, vpnConsented = false),
+        )
+    }
+
+    @Test fun tileClickActionOpensAppOnTerminalErrorsAndBlockedExit() {
+        fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
+        val through = Screen(
+            phase = Phase.CONNECTED,
+            exits = listOf("gw1"),
+            exiting = true,
+            peers = listOf(peer("gw1", true)),
+        )
+        val unreachable = through.copy(peers = listOf(peer("gw1", false)))
+        val missing = Screen(phase = Phase.CONNECTED, exits = emptyList(), exiting = true)
+
+        assertEquals(TileAction.OPEN_APP, tileClickAction(Screen(phase = Phase.ERROR, code = "node_removed"), enrolled = true, vpnConsented = true))
+        assertEquals(TileAction.OPEN_APP, tileClickAction(Screen(phase = Phase.ERROR, code = "node_expired"), enrolled = true, vpnConsented = true))
+        assertEquals(TileAction.START, tileClickAction(Screen(phase = Phase.ERROR, code = "timeout"), enrolled = true, vpnConsented = true))
+
+        assertEquals(TileAction.STOP, tileClickAction(through, enrolled = true, vpnConsented = true, exitWanted = true))
+        assertEquals(TileAction.OPEN_APP, tileClickAction(unreachable, enrolled = true, vpnConsented = true, exitWanted = true))
+        assertEquals(TileAction.OPEN_APP, tileClickAction(missing, enrolled = true, vpnConsented = true, exitWanted = true))
+
+        // After disabling the exit node, tapping the tile returns to stopping the VPN.
+        assertEquals(TileAction.STOP, tileClickAction(unreachable.copy(exiting = false), enrolled = true, vpnConsented = true, exitWanted = false))
+        assertEquals(TileAction.STOP, tileClickAction(missing.copy(exiting = false), enrolled = true, vpnConsented = true, exitWanted = false))
+    }
+
+    @Test fun launchActionRoutesHomeAndConsentIntentsOnce() {
+        assertEquals(LaunchAction.OPEN_HOME, launchAction(ACTION_OPEN_HOME, launchedFromHistory = false))
+        assertEquals(LaunchAction.REQUEST_VPN_CONSENT, launchAction(ACTION_REQUEST_VPN_CONSENT, launchedFromHistory = false))
+        assertEquals(LaunchAction.NONE, launchAction(ACTION_OPEN_HOME, launchedFromHistory = true))
+        assertEquals(LaunchAction.NONE, launchAction(ACTION_REQUEST_VPN_CONSENT, launchedFromHistory = true))
+        assertEquals(LaunchAction.NONE, launchAction(null, launchedFromHistory = false))
+        assertEquals(LaunchAction.NONE, launchAction("android.intent.action.MAIN", launchedFromHistory = false))
+    }
+
     @Test fun freshProcessWithSavedNetworkShowsOfflineTileAndStartsOnTap() {
         val dir = Files.createTempDirectory("latchet-fresh-tile-test").toFile()
         try {

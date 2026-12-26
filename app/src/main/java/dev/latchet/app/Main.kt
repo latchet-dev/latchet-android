@@ -85,7 +85,7 @@ private fun deleteNetwork(context: Context): Boolean {
     return true
 }
 
-private data class SavedNetwork(val name: String, val displayName: String?, val suffix: String?)
+private data class SavedNetwork(val name: String, val displayName: String?, val suffix: String?, val exit: Boolean)
 
 class Main : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("network", MODE_PRIVATE) }
@@ -98,7 +98,7 @@ class Main : ComponentActivity() {
             model.problem = R.string.denied
         }
         // If the process died while Android asked, the key went with it and there is nothing to connect.
-        else if (join.pending != null || prefs.contains("name")) connect()
+        else if (join.pending != null || prefs.contains("name") || hasEnrolledNode(File(noBackupFilesDir, "node"))) connect()
     }
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -108,7 +108,35 @@ class Main : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         enableEdgeToEdge()
+        if (state == null) handleIntent(intent)
         setContent { LatchetTheme { App() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        when (launchAction(intent.action, fromHistory)) {
+            LaunchAction.OPEN_HOME -> {
+                intent.action = null
+                go(Route.Home)
+            }
+            LaunchAction.REQUEST_VPN_CONSENT -> {
+                intent.action = null
+                join.close()
+                go(Route.Home)
+                val screen = Connection.screen.value
+                if (hasEnrolledNode(File(noBackupFilesDir, "node")) && screen.idle && !requiresForget(screen)) {
+                    prepare(null)
+                }
+            }
+            LaunchAction.NONE -> Unit
+        }
     }
 
     override fun onStart() {
@@ -193,10 +221,16 @@ class Main : ComponentActivity() {
         model.startSignIn()
     }
 
+    private fun setExit(value: Boolean) {
+        prefs.edit().putBoolean("exit", value).apply()
+        Connection.reload()
+    }
+
     private fun readSaved() = SavedNetwork(
         prefs.getString("name", "").orEmpty(),
         prefs.getString("displayName", null),
         prefs.getString("suffix", null),
+        prefs.getBoolean("exit", false),
     )
 
     /** While disconnected, the saved network is all that changes when it is forgotten, so the pages must observe it. */
@@ -229,7 +263,7 @@ class Main : ComponentActivity() {
                 Route.Home -> {
                     val name = screen.name.ifEmpty { saved.name }
                     if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
-                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), snack)
+                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.exit, snack)
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
                 Route.Diagnose -> Diagnose(screen, snack)
@@ -358,7 +392,7 @@ class Main : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun Status(screen: Screen, name: String, network: String, snack: SnackbarHostState) {
+    private fun Status(screen: Screen, name: String, network: String, exitWanted: Boolean, snack: SnackbarHostState) {
         val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         val copy = Copier(snack)
         var menu by rememberSaveable { mutableStateOf(false) }
@@ -389,7 +423,15 @@ class Main : ComponentActivity() {
             },
         ) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
-                item { Switchboard(screen, error) { if (!model.forgetting) confirming = true } }
+                item {
+                    Switchboard(
+                        screen = screen,
+                        error = error,
+                        exitWanted = exitWanted,
+                        onDisableExit = { setExit(false) },
+                        onForget = { if (!model.forgetting) confirming = true },
+                    )
+                }
                 item {
                     ListItem(
                         overlineContent = { Text(stringResource(R.string.node)) },
@@ -401,7 +443,7 @@ class Main : ComponentActivity() {
                         modifier = if (screen.active && screen.ip6.isNotEmpty()) Modifier.clickable { copy(screen.ip6) } else Modifier,
                     )
                 }
-                item { ExitNode(screen) }
+                item { ExitNode(screen, exitWanted, ::setExit) }
                 if (screen.phase == Phase.CONNECTED) devices(screen.peers)
                 item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
                 item {
@@ -447,8 +489,7 @@ class Main : ComponentActivity() {
 
     /** Only there when the network offers an exit node, or while the switch is still on without one. */
     @Composable
-    private fun ExitNode(screen: Screen) {
-        var on by remember { mutableStateOf(prefs.getBoolean("exit", false)) }
+    private fun ExitNode(screen: Screen, on: Boolean, onToggle: (Boolean) -> Unit) {
         val connected = screen.phase == Phase.CONNECTED
         val (text, lost) = when (val exit = exitState(screen, on)) {
             is ExitState.Through -> stringResource(R.string.exit_on, exit.name) to false
@@ -459,38 +500,45 @@ class Main : ComponentActivity() {
             null -> "" to false
         }
         AnimatedVisibility(on || connected && screen.exits.isNotEmpty()) {
-            val set = { value: Boolean ->
-                on = value
-                prefs.edit().putBoolean("exit", value).apply()
-                Connection.reload()
-            }
             ListItem(
                 headlineContent = { Text(stringResource(R.string.exit_node)) },
                 supportingContent = {
                     Text(text, color = if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 },
-                leadingContent = { Glyph(R.drawable.ic_exit) },
-                trailingContent = { Switch(on, onCheckedChange = set) },
-                modifier = Modifier.clickable { set(!on) },
+                leadingContent = { Glyph(R.drawable.ic_exit, if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) },
+                trailingContent = { Switch(on, onCheckedChange = onToggle) },
+                modifier = Modifier.clickable { onToggle(!on) },
             )
         }
     }
 
     @Composable
-    private fun Switchboard(screen: Screen, error: Int?, onForget: () -> Unit) {
+    private fun Switchboard(
+        screen: Screen,
+        error: Int?,
+        exitWanted: Boolean,
+        onDisableExit: () -> Unit,
+        onForget: () -> Unit,
+    ) {
         val on = screen.active
         val busy = screen.phase == Phase.CONNECTING || screen.phase == Phase.STOPPING
         val enabled = screen.phase != Phase.STOPPING && !model.forgetting
         val cause = if (screen.phase == Phase.CONNECTING) reconnectCause(screen.code) else null
+        val exit = exitState(screen, exitWanted)
+        val exitBlocked = exit is ExitState.Unreachable || exit == ExitState.Missing
         val inlineForget = requiresForget(screen)
         val subtitle = when (screen.phase) {
-            Phase.CONNECTED -> R.string.connected
+            Phase.CONNECTED -> if (exitBlocked) R.string.exit_blocked else R.string.connected
             Phase.CONNECTING -> if (cause != null) R.string.reconnecting else R.string.connecting
             Phase.STOPPING -> R.string.stopping
             else -> R.string.offline
         }
         val container by animateColorAsState(
-            if (screen.phase == Phase.CONNECTED) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+            when {
+                exitBlocked -> MaterialTheme.colorScheme.errorContainer
+                screen.phase == Phase.CONNECTED -> MaterialTheme.colorScheme.primaryContainer
+                else -> MaterialTheme.colorScheme.surfaceContainerHigh
+            },
             tween(260), label = "vpn",
         )
         val toggle: () -> Unit = {
@@ -511,11 +559,41 @@ class Main : ComponentActivity() {
                         Text(
                             stringResource(it),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (it == R.string.reconnecting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = when (it) {
+                                R.string.exit_blocked -> MaterialTheme.colorScheme.error
+                                R.string.reconnecting -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
                     }
                 }
                 Switch(on, onCheckedChange = { toggle() }, enabled = enabled)
+            }
+            AnimatedVisibility(exitBlocked) {
+                val message = when (exit) {
+                    is ExitState.Unreachable -> stringResource(R.string.exit_unreachable, exit.name)
+                    ExitState.Missing -> stringResource(R.string.exit_missing)
+                    else -> ""
+                }
+                Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)) {
+                    Text(
+                        message,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 4.dp).offset(x = (-8).dp),
+                    ) {
+                        TextButton(
+                            onClick = onDisableExit,
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(stringResource(R.string.turn_off_exit))
+                        }
+                    }
+                }
             }
             AnimatedVisibility(cause != null) {
                 Text(

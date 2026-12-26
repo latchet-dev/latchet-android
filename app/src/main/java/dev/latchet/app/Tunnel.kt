@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -37,6 +38,11 @@ internal object Connection {
 }
 
 class Tunnel : VpnService() {
+    companion object {
+        internal const val ACTION_STOP = "stop"
+        internal const val ACTION_DISABLE_EXIT = "disable_exit"
+    }
+
     private var job: Job? = null
     private var wake: ParcelFileDescriptor? = null
     private val screenInteractive = MutableStateFlow(true)
@@ -46,9 +52,20 @@ class Tunnel : VpnService() {
     private var screenReceiver: BroadcastReceiver? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "stop") {
-            disconnect()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                disconnect()
+                return START_NOT_STICKY
+            }
+            ACTION_DISABLE_EXIT -> {
+                if (job?.isActive == true) {
+                    getSharedPreferences("network", MODE_PRIVATE).edit().putBoolean("exit", false).apply()
+                    reload()
+                } else if (job == null) {
+                    stopSelf(startId)
+                }
+                return START_NOT_STICKY
+            }
         }
         if (job != null) return START_NOT_STICKY
         val channel = NotificationChannel("vpn", "Latchet", NotificationManager.IMPORTANCE_LOW)
@@ -205,18 +222,38 @@ class Tunnel : VpnService() {
         } }
     }
 
-    private fun notification(textRes: Int): Notification =
-        Notification.Builder(this, "vpn")
+    private fun notification(textRes: Int): Notification {
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, Main::class.java)
+                .setAction(ACTION_OPEN_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = Notification.Builder(this, "vpn")
             .setSmallIcon(R.drawable.notify)
             .setContentTitle("Latchet")
             .setContentText(getString(textRes))
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    this, 0, Intent(this, Main::class.java), PendingIntent.FLAG_IMMUTABLE,
-                ),
-            )
+            .setContentIntent(contentIntent)
             .setOngoing(true)
-            .build()
+        if (textRes == R.string.notify_exit_blocked) {
+            val disableIntent = PendingIntent.getService(
+                this,
+                1,
+                Intent(this, Tunnel::class.java).setAction(ACTION_DISABLE_EXIT),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(
+                Notification.Action.Builder(
+                    null as Icon?,
+                    getString(R.string.turn_off_exit),
+                    disableIntent,
+                ).build(),
+            )
+        }
+        return builder.build()
+    }
 
     private fun exitWanted() = getSharedPreferences("network", MODE_PRIVATE).getBoolean("exit", false)
 
