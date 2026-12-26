@@ -225,10 +225,8 @@ class Tunnel : VpnService() {
                                 if (activeExit is ExitSelection.Pinned) {
                                     val refreshedName = pinnedDisplayName(screen, activeExit)
                                     if (refreshedName != activeExit.name) {
-                                        writeExitSelection(
-                                            getSharedPreferences("network", MODE_PRIVATE),
-                                            activeExit.copy(name = refreshedName),
-                                        )
+                                        getSharedPreferences("network", MODE_PRIVATE).edit()
+                                            .putString(PREF_EXIT_NAME, refreshedName).apply()
                                     }
                                 }
                                 updateNotification(screen, activeExit)
