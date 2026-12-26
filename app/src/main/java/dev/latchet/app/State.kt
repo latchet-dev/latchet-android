@@ -222,18 +222,6 @@ internal data class TilePresentation(
 
 internal enum class TileAction { START, STOP, OPEN_APP, NONE }
 
-internal const val ACTION_OPEN_HOME = "dev.latchet.app.action.OPEN_HOME"
-internal const val ACTION_REQUEST_VPN_CONSENT = "dev.latchet.app.action.REQUEST_VPN_CONSENT"
-
-internal enum class LaunchAction { NONE, OPEN_HOME, REQUEST_VPN_CONSENT }
-
-internal fun launchAction(action: String?, launchedFromHistory: Boolean): LaunchAction = when {
-    launchedFromHistory -> LaunchAction.NONE
-    action == ACTION_REQUEST_VPN_CONSENT -> LaunchAction.REQUEST_VPN_CONSENT
-    action == ACTION_OPEN_HOME -> LaunchAction.OPEN_HOME
-    else -> LaunchAction.NONE
-}
-
 internal fun tilePresentation(
     screen: Screen,
     enrolled: Boolean,
@@ -244,7 +232,7 @@ internal fun tilePresentation(
 ): TilePresentation = when (screen.phase) {
     Phase.CONNECTED -> {
         if (isExitBlocked(screen, exitWanted)) {
-            TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_exit_blocked)
+            TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked)
         } else {
             val label = networkLabel(screen, savedName, savedSuffix)
             if (label.isNotBlank()) TilePresentation(TileStatus.ACTIVE, subtitleText = label)
@@ -268,10 +256,8 @@ internal fun tileClickAction(
     screen: Screen,
     enrolled: Boolean,
     vpnConsented: Boolean,
-    exitWanted: Boolean = false,
 ): TileAction = when {
     screen.phase == Phase.STOPPING -> TileAction.NONE
-    isExitBlocked(screen, exitWanted) -> TileAction.OPEN_APP
     screen.active -> TileAction.STOP
     requiresForget(screen) -> TileAction.OPEN_APP
     enrolled && vpnConsented -> TileAction.START

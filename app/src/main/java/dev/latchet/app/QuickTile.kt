@@ -61,24 +61,18 @@ class QuickTile : TileService() {
     }
 
     private fun handleClick() {
-        val screen = Connection.screen.value
         val enrolled = hasEnrolledNode(File(noBackupFilesDir, "node"))
         val consented = VpnService.prepare(this) == null
-        val exitWanted = getSharedPreferences("network", MODE_PRIVATE).getBoolean("exit", false)
-        when (tileClickAction(screen, enrolled, consented, exitWanted)) {
-            TileAction.STOP -> startService(Intent(this, Tunnel::class.java).setAction(Tunnel.ACTION_STOP))
+        when (tileClickAction(Connection.screen.value, enrolled, consented)) {
+            TileAction.STOP -> startService(Intent(this, Tunnel::class.java).setAction("stop"))
             TileAction.START -> startForegroundService(Intent(this, Tunnel::class.java))
-            TileAction.OPEN_APP -> openApp(
-                requestVpnConsent = enrolled && !consented && !requiresForget(screen) && !isExitBlocked(screen, exitWanted),
-            )
+            TileAction.OPEN_APP -> openApp()
             TileAction.NONE -> Unit
         }
     }
 
-    private fun openApp(requestVpnConsent: Boolean) {
-        val intent = Intent(this, Main::class.java)
-            .setAction(if (requestVpnConsent) ACTION_REQUEST_VPN_CONSENT else ACTION_OPEN_HOME)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    private fun openApp() {
+        val intent = Intent(this, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pending = PendingIntent.getActivity(
                 this,
