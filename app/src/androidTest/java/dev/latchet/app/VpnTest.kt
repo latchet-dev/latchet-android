@@ -38,11 +38,18 @@ class VpnTest {
         startVpn(context)
         try {
             val screen = runBlocking {
-                withTimeout(60000) { Connection.screen.first { it.phase == Phase.CONNECTED || it.phase == Phase.ERROR } }
+                withTimeout(60000) {
+                    Connection.screen.first {
+                        (it.phase == Phase.CONNECTED && exitPeer(it, "rustecho")?.peer?.ip6?.isNotBlank() == true) ||
+                            it.phase == Phase.ERROR
+                    }
+                }
             }
             assertEquals(Phase.CONNECTED, screen.phase)
             val name = "rustecho." + screen.suffix.trim('.')
             require(name.matches(Regex("[A-Za-z0-9.-]+")))
+            val ip6 = checkNotNull(exitPeer(screen, "rustecho")).peer.ip6
+            require(ip6.matches(Regex("[0-9a-fA-F:]+")))
             // The VPN excludes Latchet's own UID. Shell is an independent client.
             val shell = instrumentation.uiAutomation
             // establish() returns before Android publishes the new DNS server.
@@ -63,7 +70,7 @@ class VpnTest {
                 }
             }
             require(dns.matches(Regex("[0-9.]+")))
-            // The VPN carries IPv4 only. Private AAAA queries get an empty answer.
+            // Private DNS answers A records only; private AAAA queries get an empty answer.
             for ((type, count) in listOf(1 to 1, 28 to 0)) {
                 val query = ByteArrayOutputStream().apply {
                     write(byteArrayOf(1, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0))
@@ -92,6 +99,10 @@ class VpnTest {
             ParcelFileDescriptor.AutoCloseOutputStream(input).use { it.write("hello\n".toByteArray()) }
             val echo = ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readLine() }
             assertEquals("hello", echo)
+            val (output6, input6) = shell.executeShellCommandRw("timeout 15 nc -w 10 $ip6 9100")
+            ParcelFileDescriptor.AutoCloseOutputStream(input6).use { it.write("hello6\n".toByteArray()) }
+            val echo6 = ParcelFileDescriptor.AutoCloseInputStream(output6).bufferedReader().use { it.readLine() }
+            assertEquals("hello6", echo6)
             // Public names are resolved via UDP REFUSED forwarding through the native output filter.
             val resolved = ParcelFileDescriptor.AutoCloseInputStream(
                 shell.executeShellCommand("timeout 15 ping -c 1 -W 1 dns.google")
