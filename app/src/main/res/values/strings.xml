@@ -120,4 +120,7 @@
     <string name="tile_permission">Allow VPN</string>
     <string name="tile_exit_blocked">Exit unavailable</string>
     <string name="tile_error">Error</string>
+    <string name="paste_key">Paste key</string>
+    <string name="clear_key">Clear</string>
+    <string name="copy_address">Copy address</string>
 </resources>

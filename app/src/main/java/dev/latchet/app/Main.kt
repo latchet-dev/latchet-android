@@ -418,14 +418,19 @@ class Main : ComponentActivity() {
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
                 item { Switchboard(screen, error) { if (!model.forgetting) confirming = true } }
                 item {
+                    val canCopy = screen.active && screen.ip6.isNotEmpty()
+                    val copyAddress = stringResource(R.string.copy_address)
                     ListItem(
                         overlineContent = { Text(stringResource(R.string.node)) },
                         headlineContent = { Text(name) },
-                        supportingContent = if (screen.active && screen.ip6.isNotEmpty()) {
+                        supportingContent = if (canCopy) {
                             { Text(screen.ip6) }
                         } else null,
                         leadingContent = { Glyph(R.drawable.ic_phone) },
-                        modifier = if (screen.active && screen.ip6.isNotEmpty()) Modifier.clickable { copy(screen.ip6) } else Modifier,
+                        trailingContent = if (canCopy) {
+                            { Glyph(R.drawable.ic_copy) }
+                        } else null,
+                        modifier = if (canCopy) Modifier.clickable(onClickLabel = copyAddress) { copy(screen.ip6) } else Modifier,
                     )
                 }
                 item { ExitNode(screen, exitWanted, ::setExit) }
@@ -660,7 +665,7 @@ class Main : ComponentActivity() {
                 }
                 if (peer.online && peer.path != null) item { Detail(R.string.path, pathText(peer.path, ::getString)) }
                 if (peer.online && peer.rttMs != null) item { Detail(R.string.latency, getString(R.string.ms, peer.rttMs)) }
-                if (peer.peer.ip6.isNotEmpty()) item { Detail(R.string.address, peer.peer.ip6) { copy(peer.peer.ip6) } }
+                if (peer.peer.ip6.isNotEmpty()) item { Detail(R.string.address, peer.peer.ip6, R.string.copy_address) { copy(peer.peer.ip6) } }
                 if (peer.peer.tags.isNotEmpty()) item { Detail(R.string.tags, peer.peer.tags.joinToString(", ")) }
                 item { Subheader(R.string.test_port) }
                 item {
@@ -706,11 +711,15 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Detail(label: Int, value: String, action: (() -> Unit)? = null) {
+    private fun Detail(label: Int, value: String, actionLabel: Int? = null, action: (() -> Unit)? = null) {
+        val onClickLabel = actionLabel?.let { stringResource(it) }
         ListItem(
             headlineContent = { Text(stringResource(label)) },
             supportingContent = { Text(value) },
-            modifier = if (action != null) Modifier.clickable(onClick = action) else Modifier,
+            trailingContent = if (action != null) {
+                { Glyph(R.drawable.ic_copy) }
+            } else null,
+            modifier = if (action != null) Modifier.clickable(onClickLabel = onClickLabel, onClick = action) else Modifier,
         )
     }
 
@@ -1087,6 +1096,7 @@ class Main : ComponentActivity() {
     @Composable
     private fun JoinDialog(form: JoinForm) {
         var invalid by remember { mutableStateOf(false) }
+        val clipboard = LocalClipboardManager.current
         val preview = form.preview
         val dead = preview == Preview.Dead
         val dismiss = {
@@ -1111,11 +1121,32 @@ class Main : ComponentActivity() {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     if (!form.scanned) OutlinedTextField(
                         value = form.key,
-                        onValueChange = { join.type(it.take(16384)); invalid = false; model.problem = null },
+                        onValueChange = { join.type(it.take(MAX_JOIN_KEY_INPUT)); invalid = false; model.problem = null },
                         label = { Text(stringResource(R.string.key)) },
                         singleLine = true,
                         isError = invalid,
                         supportingText = if (invalid) { { Text(stringResource(R.string.invalid)) } } else null,
+                        trailingIcon = {
+                            if (form.key.isEmpty()) {
+                                IconButton(onClick = {
+                                    joinKeyClipboardInput(clipboard.getText())?.let { pasted ->
+                                        join.type(pasted)
+                                        invalid = false
+                                        model.problem = null
+                                    }
+                                }) {
+                                    Icon(painterResource(R.drawable.ic_paste), stringResource(R.string.paste_key))
+                                }
+                            } else {
+                                IconButton(onClick = {
+                                    join.type("")
+                                    invalid = false
+                                    model.problem = null
+                                }) {
+                                    Icon(Icons.Default.Close, stringResource(R.string.clear_key))
+                                }
+                            }
+                        },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { submit() }),

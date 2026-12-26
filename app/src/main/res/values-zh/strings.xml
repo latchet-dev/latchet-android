@@ -120,4 +120,7 @@
     <string name="tile_permission">允许 VPN</string>
     <string name="tile_exit_blocked">出口不可用</string>
     <string name="tile_error">连接失败</string>
+    <string name="paste_key">粘贴密钥</string>
+    <string name="clear_key">清除</string>
+    <string name="copy_address">复制地址</string>
 </resources>

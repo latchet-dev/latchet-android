@@ -12,7 +12,12 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
 
+internal const val MAX_JOIN_KEY_INPUT = 16384
+
 internal fun validJoinKey(key: String) = key.startsWith("latchet1.") || key.startsWith("latchet1_")
+
+internal fun joinKeyClipboardInput(text: CharSequence?): String? =
+    text?.toString()?.take(MAX_JOIN_KEY_INPUT)?.takeIf { it.isNotEmpty() }
 
 internal fun scanProblem(outcome: ScanResult): Int? = when (outcome) {
     ScanResult.Unavailable -> R.string.camera_unavailable
