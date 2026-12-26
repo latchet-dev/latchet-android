@@ -123,4 +123,16 @@
     <string name="paste_key">Paste key</string>
     <string name="clear_key">Clear</string>
     <string name="copy_address">Copy address</string>
+    <string name="excluded_apps">Excluded apps</string>
+    <string name="excluded_apps_none">None</string>
+    <plurals name="excluded_apps_count">
+        <item quantity="one">%d app</item>
+        <item quantity="other">%d apps</item>
+    </plurals>
+    <string name="excluded_apps_hint">Selected apps bypass the Latchet VPN and exit node.</string>
+    <string name="search_apps">Search apps</string>
+    <string name="excluded_apps_section">Excluded (%d)</string>
+    <string name="all_apps_section">All apps</string>
+    <string name="excluded_apps_empty">No launchable apps found.</string>
+    <string name="excluded_apps_no_matches">No matching apps</string>
 </resources>

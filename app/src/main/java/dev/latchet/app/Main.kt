@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,10 +62,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -77,7 +85,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.latchet.Latchet
 import dev.latchet.PeerStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private fun stopTunnel(context: Context) {
@@ -94,7 +104,13 @@ private fun deleteNetwork(context: Context): Boolean {
     return true
 }
 
-private data class SavedNetwork(val name: String, val displayName: String?, val suffix: String?, val exit: Boolean)
+private data class SavedNetwork(
+    val name: String,
+    val displayName: String?,
+    val suffix: String?,
+    val exit: Boolean,
+    val excludedApps: Set<String>,
+)
 
 class Main : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("network", MODE_PRIVATE) }
@@ -219,11 +235,20 @@ class Main : ComponentActivity() {
         Connection.reload()
     }
 
+    private fun toggleExcludedApp(targetPackage: String) {
+        val current = readExcludedApps(prefs, packageName)
+        val updated = toggleExcludedPackage(current, targetPackage, packageName)
+        if (updated == current) return
+        writeExcludedApps(prefs, updated, packageName)
+        model.scheduleTunnelReload { Connection.reload() }
+    }
+
     private fun readSaved() = SavedNetwork(
         prefs.getString("name", "").orEmpty(),
         prefs.getString("displayName", null),
         prefs.getString("suffix", null),
         prefs.getBoolean("exit", false),
+        readExcludedApps(prefs, packageName),
     )
 
     /** While disconnected, the saved network is all that changes when it is forgotten, so the pages must observe it. */
@@ -256,10 +281,11 @@ class Main : ComponentActivity() {
                 Route.Home -> {
                     val name = screen.name.ifEmpty { saved.name }
                     if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
-                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.exit, snack)
+                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.exit, saved.excludedApps.size, snack)
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
                 Route.Diagnose -> Diagnose(screen, snack)
+                Route.SplitTunnel -> SplitTunnelPage(saved.excludedApps)
                 Route.Sign -> Sign()
                 Route.Scan -> Scan()
             }
@@ -385,7 +411,7 @@ class Main : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun Status(screen: Screen, name: String, network: String, exitWanted: Boolean, snack: SnackbarHostState) {
+    private fun Status(screen: Screen, name: String, network: String, exitWanted: Boolean, excludedCount: Int, snack: SnackbarHostState) {
         val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         val copy = Copier(snack)
         var menu by rememberSaveable { mutableStateOf(false) }
@@ -436,6 +462,19 @@ class Main : ComponentActivity() {
                 item { ExitNode(screen, exitWanted, ::setExit) }
                 if (screen.phase == Phase.CONNECTED) devices(screen.peers)
                 item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
+                item {
+                    val countText = if (excludedCount == 0) {
+                        stringResource(R.string.excluded_apps_none)
+                    } else {
+                        pluralStringResource(R.plurals.excluded_apps_count, excludedCount, excludedCount)
+                    }
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.excluded_apps)) },
+                        supportingContent = { Text(countText) },
+                        leadingContent = { Glyph(R.drawable.ic_apps) },
+                        modifier = Modifier.clickable { go(Route.SplitTunnel) },
+                    )
+                }
                 item {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.diagnose)) },
@@ -957,6 +996,184 @@ class Main : ComponentActivity() {
                 }
             }
         }
+    }
+
+    @Composable
+    private fun SplitTunnelPage(excludedApps: Set<String>) {
+        var query by rememberSaveable { mutableStateOf("") }
+        var apps by remember { mutableStateOf<List<LaunchableApp>?>(null) }
+        val keyboard = LocalSoftwareKeyboardController.current
+        LaunchedEffect(Unit) {
+            apps = withContext(Dispatchers.IO) { loadLaunchableApps(packageManager, packageName) }
+        }
+        val partitioned = remember(apps, excludedApps, query) {
+            apps?.let { partitionApps(it, excludedApps, query, packageName) }
+        }
+        Scaffold(topBar = { Bar(stringResource(R.string.excluded_apps), { go(Route.Home) }) }) { padding ->
+            LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
+                item(key = "hint") {
+                    Text(
+                        stringResource(R.string.excluded_apps_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+                    )
+                }
+                item(key = "search") {
+                    TextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text(stringResource(R.string.search_apps)) },
+                        leadingIcon = { Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Default.Close, stringResource(R.string.clear_key))
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        shape = RoundedCornerShape(28.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp),
+                    )
+                }
+                if (partitioned == null) {
+                    item(key = "loading") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                        }
+                    }
+                } else if (partitioned.excluded.isEmpty() && partitioned.other.isEmpty()) {
+                    item(key = "empty") {
+                        Text(
+                            stringResource(if (query.isBlank()) R.string.excluded_apps_empty else R.string.excluded_apps_no_matches),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
+                        )
+                    }
+                } else {
+                    if (partitioned.excluded.isNotEmpty()) {
+                        item(key = "header_excluded") {
+                            Text(
+                                stringResource(R.string.excluded_apps_section, partitioned.excluded.size),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                            )
+                        }
+                        items(partitioned.excluded, key = { it.packageName }) { app ->
+                            AppExclusionRow(
+                                app = app,
+                                excluded = true,
+                                onToggle = { toggleExcludedApp(app.packageName) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                        if (partitioned.other.isNotEmpty()) {
+                            item(key = "divider_sections") {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                )
+                            }
+                        }
+                    }
+                    if (partitioned.other.isNotEmpty()) {
+                        item(key = "header_all") {
+                            Text(
+                                stringResource(R.string.all_apps_section),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                            )
+                        }
+                        items(partitioned.other, key = { it.packageName }) { app ->
+                            AppExclusionRow(
+                                app = app,
+                                excluded = false,
+                                onToggle = { toggleExcludedApp(app.packageName) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun AppExclusionRow(
+        app: LaunchableApp,
+        excluded: Boolean,
+        onToggle: () -> Unit,
+        modifier: Modifier = Modifier,
+    ) {
+        val iconSizePx = with(LocalDensity.current) { 40.dp.roundToPx() }
+        var icon by remember(app.packageName, iconSizePx) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(app.packageName, iconSizePx) {
+            icon = withContext(Dispatchers.IO) {
+                try {
+                    drawableToImageBitmap(packageManager.getApplicationIcon(app.packageName), iconSizePx)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+        ListItem(
+            headlineContent = { Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            supportingContent = {
+                Text(
+                    app.packageName,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            leadingContent = {
+                val bitmap = icon
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = null,
+                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)),
+                    )
+                } else {
+                    Box(
+                        Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            app.label.take(1).uppercase(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            trailingContent = { Switch(checked = excluded, onCheckedChange = { onToggle() }) },
+            modifier = modifier.clickable(onClick = onToggle),
+        )
+    }
+
+    private fun drawableToImageBitmap(drawable: Drawable, sizePx: Int): ImageBitmap {
+        val target = sizePx.coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(target, target, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val copy = drawable.constantState?.newDrawable()?.mutate() ?: drawable
+        copy.setBounds(0, 0, target, target)
+        copy.draw(canvas)
+        return bitmap.asImageBitmap()
     }
 
     @Composable

@@ -323,4 +323,38 @@ class MainViewModelTest {
         assertEquals(ProbeOutcome.Message(R.string.dial_off), generic)
         assertFalse(generic.good)
     }
+
+    @Test fun splitTunnelRouteNavigatesAndDebouncesTunnelReloadsAcrossNavigation() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Default,
+            ioDispatcher = Dispatchers.Unconfined,
+            reloadDebounceMs = 60L,
+        )
+        var reloads = 0
+        try {
+            model.go(Route.SplitTunnel)
+            assertEquals(Route.SplitTunnel, model.route)
+            assertEquals(1, model.route.depth)
+
+            model.scheduleTunnelReload { reloads++ }
+            kotlinx.coroutines.delay(20)
+            model.scheduleTunnelReload { reloads++ }
+            kotlinx.coroutines.delay(20)
+            model.scheduleTunnelReload { reloads++ }
+            // Returning home before the debounce window elapses must not cancel the reload.
+            model.go(Route.Home)
+            assertEquals(Route.Home, model.route)
+            assertEquals(0, reloads)
+
+            withTimeout(2000) {
+                while (reloads == 0) kotlinx.coroutines.delay(10)
+            }
+            kotlinx.coroutines.delay(100)
+            assertEquals(1, reloads)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

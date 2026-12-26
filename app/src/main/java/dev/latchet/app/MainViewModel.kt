@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -25,6 +26,7 @@ internal sealed interface Route {
     data object Home : Route { override val depth = 0 }
     data class Peer(val key: String) : Route { override val depth = 1 }
     data object Diagnose : Route { override val depth = 1 }
+    data object SplitTunnel : Route { override val depth = 1 }
     data object Sign : Route { override val depth = 1 }
     data object Scan : Route { override val depth = 1 }
 }
@@ -104,6 +106,7 @@ internal class MainViewModel internal constructor(
         SignIn.Ready(grant.getString("join_key"), grant.getString("node_name"), grant.getString("network"))
     },
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
+    private val reloadDebounceMs: Long = EXCLUDED_APPS_RELOAD_DEBOUNCE_MS,
 ) : ViewModel() {
     constructor() : this(testScope = null)
 
@@ -121,6 +124,7 @@ internal class MainViewModel internal constructor(
     private var loginSeq = 0L
     private var probeJob: Job? = null
     private var probeSeq = 0L
+    private var reloadJob: Job? = null
 
     private val scope: CoroutineScope
         get() = testScope ?: viewModelScope
@@ -185,6 +189,15 @@ internal class MainViewModel internal constructor(
             } finally {
                 forgetting = false
             }
+        }
+    }
+
+    fun scheduleTunnelReload(reload: () -> Unit) {
+        reloadJob?.cancel()
+        reloadJob = scope.launch(mainDispatcher) {
+            delay(reloadDebounceMs)
+            reload()
+            reloadJob = null
         }
     }
 

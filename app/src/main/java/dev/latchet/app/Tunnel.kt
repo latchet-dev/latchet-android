@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -32,7 +33,7 @@ internal object Connection {
     var networkName: String? = null
     /** The running node, for connection tests from the screen. */
     @Volatile var node: Node? = null
-    /** Makes the running VPN read the exit node switch again. */
+    /** Makes the running VPN read the exit node and excluded-apps settings again. */
     @Volatile var reload: () -> Unit = {}
 }
 
@@ -137,8 +138,9 @@ class Tunnel : VpnService() {
                     val exits = data.optJSONObject("exit")?.getJSONArray("via")
                         ?.let { via -> List(via.length()) { via.getString(it) } }.orEmpty()
                     val wanted = exitWanted()
+                    val excluded = excludedApps()
                     val suffix = data.getString("suffix")
-                    val next = builder(data, wanted)
+                    val (next, appliedExcluded) = builder(data, wanted, excluded)
                     currentCoroutineContext().ensureActive()
                     // The new interface takes over before the old one closes, so nothing leaves in between.
                     val dns = InetAddress.getByName(data.getString("dns")).address
@@ -190,8 +192,8 @@ class Tunnel : VpnService() {
                             }
                         }
                         monitor.invokeOnCompletion { if (it != null && it !is CancellationException) wake?.close() }
-                        // The switch can change while the interface is being set up.
-                        if (wanted != exitWanted()) reload()
+                        // Settings can change while the interface is being set up.
+                        if (wanted != exitWanted() || appliedExcluded != excludedApps()) reload()
                         pump(current.fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
                             handle, data.getInt("mtu"))
                             .also {
@@ -224,6 +226,8 @@ class Tunnel : VpnService() {
 
     private fun exitWanted() = getSharedPreferences("network", MODE_PRIVATE).getBoolean("exit", false)
 
+    private fun excludedApps() = readExcludedApps(getSharedPreferences("network", MODE_PRIVATE), packageName)
+
     private fun reload() {
         try {
             wake?.let { Os.write(it.fileDescriptor, byteArrayOf(1), 0, 1) }
@@ -232,12 +236,25 @@ class Tunnel : VpnService() {
         }
     }
 
-    private fun builder(data: JSONObject, exiting: Boolean): Builder {
+    private fun builder(data: JSONObject, exiting: Boolean, excluded: Set<String>): Pair<Builder, Set<String>> {
         val dns = data.getString("dns")
         val builder = Builder().setSession("Latchet").setMtu(data.getInt("mtu"))
             .setBlocking(false)
             .addAddress(data.getString("address"), 32).addDnsServer(dns)
-            .addDisallowedApplication(packageName)
+        val exclusionResult = applyExcludedApps(packageName, excluded) { pkg ->
+            try {
+                builder.addDisallowedApplication(pkg)
+                true
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+        }
+        if (exclusionResult.stale.isNotEmpty()) {
+            val prefs = getSharedPreferences("network", MODE_PRIVATE)
+            val latest = readExcludedApps(prefs, packageName)
+            val cleaned = latest - exclusionResult.stale
+            if (cleaned != latest) writeExcludedApps(prefs, cleaned, packageName)
+        }
         val suffix = data.getString("suffix")
         if (suffix.isNotBlank()) builder.addSearchDomain(suffix)
         val routes = data.getJSONArray("routes")
@@ -251,7 +268,7 @@ class Tunnel : VpnService() {
         // blocked, apps fall back to IPv4.
         if (exiting) internetRoutes.forEach { (ip, bits) -> builder.addRoute(ip, bits) }
         else builder.allowFamily(OsConstants.AF_INET6)
-        return builder
+        return builder to exclusionResult.applied
     }
 
     private fun disconnect() {

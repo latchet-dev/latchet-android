@@ -123,4 +123,15 @@
     <string name="paste_key">粘贴密钥</string>
     <string name="clear_key">清除</string>
     <string name="copy_address">复制地址</string>
+    <string name="excluded_apps">排除的应用</string>
+    <string name="excluded_apps_none">无</string>
+    <plurals name="excluded_apps_count">
+        <item quantity="other">%d 个应用</item>
+    </plurals>
+    <string name="excluded_apps_hint">选中的应用将绕过 Latchet VPN 和出口节点。</string>
+    <string name="search_apps">搜索应用</string>
+    <string name="excluded_apps_section">已排除 (%d)</string>
+    <string name="all_apps_section">全部应用</string>
+    <string name="excluded_apps_empty">未找到可启动的应用。</string>
+    <string name="excluded_apps_no_matches">没有匹配的应用</string>
 </resources>
