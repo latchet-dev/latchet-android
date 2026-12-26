@@ -2,6 +2,7 @@ package dev.latchet.app
 
 import dev.latchet.NativeEvent
 import dev.latchet.PowerMode
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -178,16 +179,7 @@ internal sealed interface ExitState {
 }
 
 internal fun exitState(screen: Screen, on: Boolean): ExitState? {
-    val online = if (screen.exits.isEmpty()) {
-        null
-    } else {
-        val onlinePeers = buildSet(screen.peers.size) {
-            for (peer in screen.peers) {
-                if (peer.online) add(peer.peer.name)
-            }
-        }
-        screen.exits.firstOrNull { it in onlinePeers }
-    }
+    val online = screen.exits.firstOrNull { name -> screen.peers.any { it.peer.name == name && it.online } }
     val name = online ?: screen.exits.firstOrNull()
     return when {
         !on -> name?.let { ExitState.Offered(it) }
@@ -230,34 +222,33 @@ internal suspend fun monitorStatus(
     nativeEvents: Flow<NativeEvent>,
     refreshRequests: Flow<Unit>,
     pollInterval: (Boolean, Boolean) -> Long? = ::pollIntervalMs,
+    wait: suspend (Long) -> Unit = ::delay,
     refresh: suspend () -> Unit,
 ) = coroutineScope {
     val triggers = Channel<Unit>(Channel.CONFLATED)
     triggers.trySend(Unit)
 
-    val eventCollector = launch {
+    val eventCollector = launch(start = CoroutineStart.UNDISPATCHED) {
         nativeEvents.collect { event ->
             if (shouldRefreshOnEvent(event)) triggers.trySend(Unit)
         }
     }
-    val requestCollector = launch {
+    val requestCollector = launch(start = CoroutineStart.UNDISPATCHED) {
         refreshRequests.collect {
             triggers.trySend(Unit)
         }
     }
-    val poller = launch {
-        var initialized = false
+    val poller = launch(start = CoroutineStart.UNDISPATCHED) {
+        var previous = pollInterval(uiVisible.value, screenInteractive.value)
         uiVisible.combine(screenInteractive, pollInterval)
             .distinctUntilChanged()
             .collectLatest { interval ->
-                if (interval == null) {
-                    initialized = true
-                    return@collectLatest
-                }
-                if (initialized) triggers.trySend(Unit)
-                initialized = true
+                val enteredForeground = interval != null && previous == null
+                previous = interval
+                if (interval == null) return@collectLatest
+                if (enteredForeground) triggers.trySend(Unit)
                 while (true) {
-                    delay(interval)
+                    wait(interval)
                     triggers.trySend(Unit)
                 }
             }

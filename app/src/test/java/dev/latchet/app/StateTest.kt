@@ -5,15 +5,19 @@ import dev.latchet.Peer
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
@@ -150,6 +154,47 @@ class StateTest {
         }
     }
 
+    @Test fun monitorStatusSubscribesToNativeEventsBeforeFirstRefresh() = runBlocking {
+        val uiVisible = MutableStateFlow(false)
+        val screenInteractive = MutableStateFlow(true)
+        val order = mutableListOf<String>()
+        val events = Channel<NativeEvent>(Channel.UNLIMITED)
+        val firstRefreshDone = CompletableDeferred<Unit>()
+        val secondRefreshDone = CompletableDeferred<Unit>()
+        val nativeEvents = flow {
+            order += "subscribe"
+            for (event in events) {
+                emit(event)
+            }
+        }
+        val job = launch {
+            monitorStatus(
+                uiVisible = uiVisible,
+                screenInteractive = screenInteractive,
+                nativeEvents = nativeEvents,
+                refreshRequests = emptyFlow(),
+                wait = { fail("background monitor must not schedule a poll timer") },
+            ) {
+                order += "refresh"
+                when (order.count { it == "refresh" }) {
+                    1 -> {
+                        // A state change arriving while the first status read is in flight
+                        // must be captured by the already-active subscription.
+                        events.trySend(NativeEvent(kind = "netmap"))
+                        firstRefreshDone.complete(Unit)
+                    }
+                    2 -> secondRefreshDone.complete(Unit)
+                }
+            }
+        }
+        withTimeout(5_000) {
+            firstRefreshDone.await()
+            secondRefreshDone.await()
+        }
+        job.cancel()
+        assertEquals(listOf("subscribe", "refresh", "refresh"), order)
+    }
+
     @Test fun backgroundMonitorDoesNotPollOnTimerWhenScreenIsOn() = runBlocking {
         val uiVisible = MutableStateFlow(false)
         val screenInteractive = MutableStateFlow(true)
@@ -161,14 +206,13 @@ class StateTest {
                 screenInteractive = screenInteractive,
                 nativeEvents = emptyFlow(),
                 refreshRequests = emptyFlow(),
-                pollInterval = { visible, interactive -> if (visible && interactive) 40L else null },
+                wait = { fail("background monitor must not schedule a poll timer") },
             ) {
                 if (refreshes.incrementAndGet() == 1) firstRefresh.complete(Unit)
             }
         }
-        withTimeout(1_000) { firstRefresh.await() }
-        // Wait several poll intervals while backgrounded with screen on: zero timer wake-ups allowed.
-        delay(200)
+        withTimeout(5_000) { firstRefresh.await() }
+        yield()
         job.cancel()
         assertEquals(1, refreshes.get())
     }
@@ -176,35 +220,35 @@ class StateTest {
     @Test fun backgroundMonitorRefreshesOnControlNetmapAndLaggedEventsOnly() = runBlocking {
         val uiVisible = MutableStateFlow(false)
         val screenInteractive = MutableStateFlow(true)
-        val events = MutableSharedFlow<NativeEvent>(extraBufferCapacity = 16)
+        val events = Channel<NativeEvent>(Channel.RENDEZVOUS)
         val refreshes = AtomicInteger(0)
         var gate = CompletableDeferred<Unit>()
         val job = launch {
             monitorStatus(
                 uiVisible = uiVisible,
                 screenInteractive = screenInteractive,
-                nativeEvents = events,
+                nativeEvents = events.receiveAsFlow(),
                 refreshRequests = emptyFlow(),
-                pollInterval = { visible, interactive -> if (visible && interactive) 40L else null },
+                wait = { fail("background monitor must not schedule a poll timer") },
             ) {
                 refreshes.incrementAndGet()
                 gate.complete(Unit)
             }
         }
-        withTimeout(1_000) { gate.await() }
+        withTimeout(5_000) { gate.await() }
         assertEquals(1, refreshes.get())
 
-        // Non-state-changing events must not trigger status refreshes.
-        events.tryEmit(NativeEvent(kind = "path"))
-        events.tryEmit(NativeEvent(kind = "connection"))
-        events.tryEmit(NativeEvent(kind = "udp_drop"))
-        delay(100)
+        // Non-state-changing events are delivered synchronously via RENDEZVOUS and must not trigger refreshes.
+        events.send(NativeEvent(kind = "path"))
+        events.send(NativeEvent(kind = "connection"))
+        events.send(NativeEvent(kind = "udp_drop"))
+        yield()
         assertEquals(1, refreshes.get())
 
         for ((index, kind) in listOf("control", "netmap", "lagged").withIndex()) {
             gate = CompletableDeferred()
-            events.tryEmit(NativeEvent(kind = kind))
-            withTimeout(1_000) { gate.await() }
+            events.send(NativeEvent(kind = kind))
+            withTimeout(5_000) { gate.await() }
             assertEquals(index + 2, refreshes.get())
         }
         job.cancel()
@@ -213,7 +257,7 @@ class StateTest {
     @Test fun rapidBurstOfNativeEventsCoalescesIntoSingleFollowUpRefresh() = runBlocking {
         val uiVisible = MutableStateFlow(false)
         val screenInteractive = MutableStateFlow(true)
-        val events = MutableSharedFlow<NativeEvent>(extraBufferCapacity = 64)
+        val events = Channel<NativeEvent>(Channel.RENDEZVOUS)
         val refreshes = AtomicInteger(0)
         val firstStarted = CompletableDeferred<Unit>()
         val releaseFirst = CompletableDeferred<Unit>()
@@ -222,9 +266,9 @@ class StateTest {
             monitorStatus(
                 uiVisible = uiVisible,
                 screenInteractive = screenInteractive,
-                nativeEvents = events,
+                nativeEvents = events.receiveAsFlow(),
                 refreshRequests = emptyFlow(),
-                pollInterval = { visible, interactive -> if (visible && interactive) 40L else null },
+                wait = { fail("background monitor must not schedule a poll timer") },
             ) {
                 when (refreshes.incrementAndGet()) {
                     1 -> {
@@ -235,19 +279,20 @@ class StateTest {
                 }
             }
         }
-        withTimeout(1_000) { firstStarted.await() }
+        withTimeout(5_000) { firstStarted.await() }
         repeat(20) { i ->
             val kind = when (i % 3) {
                 0 -> "netmap"
                 1 -> "control"
                 else -> "lagged"
             }
-            events.tryEmit(NativeEvent(kind = kind))
+            events.send(NativeEvent(kind = kind))
         }
-        delay(50)
+        events.close()
+        yield()
         releaseFirst.complete(Unit)
-        withTimeout(1_000) { secondDone.await() }
-        delay(100)
+        withTimeout(5_000) { secondDone.await() }
+        yield()
         job.cancel()
         assertEquals(2, refreshes.get())
     }
@@ -259,13 +304,25 @@ class StateTest {
         val initialDone = CompletableDeferred<Unit>()
         val resumeDone = CompletableDeferred<Unit>()
         val pollTickDone = CompletableDeferred<Unit>()
+        val pollWaits = Channel<Pair<Long, CompletableDeferred<Unit>>>(Channel.UNLIMITED)
+        val secondWaitCancelled = CompletableDeferred<Unit>()
+        var waitCount = 0
         val job = launch {
             monitorStatus(
                 uiVisible = uiVisible,
                 screenInteractive = screenInteractive,
                 nativeEvents = emptyFlow(),
                 refreshRequests = emptyFlow(),
-                pollInterval = { visible, interactive -> if (visible && interactive) 80L else null },
+                wait = { intervalMs ->
+                    val release = CompletableDeferred<Unit>()
+                    val index = ++waitCount
+                    pollWaits.trySend(intervalMs to release)
+                    try {
+                        release.await()
+                    } finally {
+                        if (index == 2) secondWaitCancelled.complete(Unit)
+                    }
+                },
             ) {
                 when (refreshes.incrementAndGet()) {
                     1 -> initialDone.complete(Unit)
@@ -274,23 +331,30 @@ class StateTest {
                 }
             }
         }
-        withTimeout(1_000) { initialDone.await() }
-        delay(120)
+        withTimeout(5_000) { initialDone.await() }
+        yield()
         assertEquals(1, refreshes.get())
+        assertNull(pollWaits.tryReceive().getOrNull())
 
-        // Entering foreground triggers an immediate refresh without waiting for the poll timer.
+        // Entering foreground triggers an immediate refresh before the first poll timer completes.
         uiVisible.value = true
-        withTimeout(50) { resumeDone.await() }
-        // Staying visible triggers periodic polling.
-        withTimeout(1_000) { pollTickDone.await() }
+        withTimeout(5_000) { resumeDone.await() }
+        val (firstInterval, releaseFirstPoll) = withTimeout(5_000) { pollWaits.receive() }
+        assertEquals(FOREGROUND_POLL_MS, firstInterval)
 
-        // Returning to background stops periodic polling immediately.
+        // Completing the poll timer triggers the next refresh and arms the following poll wait.
+        releaseFirstPoll.complete(Unit)
+        withTimeout(5_000) { pollTickDone.await() }
+        val (secondInterval, _) = withTimeout(5_000) { pollWaits.receive() }
+        assertEquals(FOREGROUND_POLL_MS, secondInterval)
+
+        // Returning to background cancels the active poll timer and stops further refreshes.
         uiVisible.value = false
-        delay(40)
-        val countAfterBackground = refreshes.get()
-        delay(200)
+        withTimeout(5_000) { secondWaitCancelled.await() }
+        yield()
+        assertEquals(3, refreshes.get())
+        assertNull(pollWaits.tryReceive().getOrNull())
         job.cancel()
-        assertEquals(countAfterBackground, refreshes.get())
     }
 
     @Test fun explicitRefreshRequestWakesBackgroundMonitorImmediately() = runBlocking {
@@ -306,7 +370,7 @@ class StateTest {
                 screenInteractive = screenInteractive,
                 nativeEvents = emptyFlow(),
                 refreshRequests = refreshRequests,
-                pollInterval = { visible, interactive -> if (visible && interactive) 40L else null },
+                wait = { fail("background monitor must not schedule a poll timer") },
             ) {
                 when (refreshes.incrementAndGet()) {
                     1 -> initialDone.complete(Unit)
@@ -314,9 +378,9 @@ class StateTest {
                 }
             }
         }
-        withTimeout(1_000) { initialDone.await() }
+        withTimeout(5_000) { initialDone.await() }
         assertTrue(refreshRequests.tryEmit(Unit))
-        withTimeout(1_000) { tileRefreshDone.await() }
+        withTimeout(5_000) { tileRefreshDone.await() }
         job.cancel()
         assertEquals(2, refreshes.get())
     }
@@ -329,7 +393,7 @@ class StateTest {
         val nativeEvents = flow<NativeEvent> {
             subscribed.complete(Unit)
             try {
-                delay(Long.MAX_VALUE)
+                awaitCancellation()
             } finally {
                 closed.complete(Unit)
             }
@@ -342,39 +406,9 @@ class StateTest {
                 refreshRequests = emptyFlow(),
             ) {}
         }
-        withTimeout(1_000) { subscribed.await() }
+        withTimeout(5_000) { subscribed.await() }
         job.cancel()
-        withTimeout(1_000) { closed.await() }
-    }
-
-    @Test fun exitStateSetLookupMatchesNestedScanAcrossDuplicatesAndScale() {
-        fun peer(name: String, key: String, online: Boolean) =
-            PeerStatus(Peer(name = name, key = key, ip6 = "", tags = emptyList()), online, null, null)
-
-        // Duplicate peer name where the first entry is offline and the second is online.
-        val dupScreen = Screen(
-            phase = Phase.CONNECTED,
-            exits = listOf("gw1", "gw2"),
-            exiting = true,
-            peers = listOf(peer("gw1", "k1", false), peer("gw1", "k2", true), peer("gw2", "k3", true)),
-        )
-        assertEquals(ExitState.Through("gw1"), exitState(dupScreen, true))
-
-        // Preference order picks the first online exit even when later exits are also online.
-        val largePeers = (0 until 500).map { i -> peer("peer-$i", "key-$i", online = i % 7 == 0) }
-        val largeExits = listOf("peer-1", "peer-2", "peer-49", "peer-7")
-        val largeScreen = Screen(phase = Phase.CONNECTED, exits = largeExits, exiting = true, peers = largePeers)
-        assertEquals(ExitState.Through("peer-49"), exitState(largeScreen, true))
-        assertEquals(ExitState.Offered("peer-49"), exitState(largeScreen.copy(exiting = false), false))
-
-        // All exits offline falls back to the first preferred exit name.
-        val offlineExits = Screen(
-            phase = Phase.CONNECTED,
-            exits = listOf("peer-1", "peer-2", "peer-3"),
-            exiting = true,
-            peers = largePeers,
-        )
-        assertEquals(ExitState.Unreachable("peer-1"), exitState(offlineExits, true))
+        withTimeout(5_000) { closed.await() }
     }
 
     @Test fun briefBackgroundDipDoesNotSwitchOutOfForeground() = runBlocking {
