@@ -39,7 +39,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -418,7 +417,10 @@ class Main : ComponentActivity() {
                 )
             },
         ) { padding ->
-            LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                contentPadding = padding,
+                modifier = Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
+            ) {
                 item { Switchboard(screen, error) { if (!model.forgetting) confirming = true } }
                 item {
                     val canCopy = screen.active && screen.ip6.isNotEmpty()
@@ -641,57 +643,40 @@ class Main : ComponentActivity() {
             }
             return
         }
-        item(key = "devices_search") {
-            val keyboard = LocalSoftwareKeyboardController.current
-            OutlinedTextField(
-                value = filter.query,
-                onValueChange = model::updatePeerQuery,
-                placeholder = { Text(stringResource(R.string.search_devices)) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = if (filter.query.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { model.updatePeerQuery("") }) {
-                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.clear_search))
+        if (filtered.showSearch) {
+            item(key = "devices_search") {
+                val keyboard = LocalSoftwareKeyboardController.current
+                OutlinedTextField(
+                    value = filter.query,
+                    onValueChange = model::updatePeerQuery,
+                    placeholder = { Text(stringResource(R.string.search_devices)) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (filter.query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { model.updatePeerQuery("") }) {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.clear_search))
+                            }
                         }
-                    }
-                } else null,
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-        }
-        item(key = "devices_chips") {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                item(key = "chip_online") {
+                    } else null,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            item(key = "devices_online_chip") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
                     FilterChip(
                         selected = filter.onlineOnly,
                         onClick = model::toggleOnlineOnly,
                         label = { Text(stringResource(R.string.online)) },
                         leadingIcon = if (filter.onlineOnly) {
-                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
-                        } else null,
-                    )
-                }
-                items(filtered.availableTags, key = { "chip_tag_$it" }) { tag ->
-                    val selected = tag in filtered.activeTags
-                    FilterChip(
-                        selected = selected,
-                        onClick = { model.togglePeerTag(tag) },
-                        label = { Text(tag) },
-                        leadingIcon = if (selected) {
                             { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
                         } else null,
                     )

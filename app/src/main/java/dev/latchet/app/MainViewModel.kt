@@ -199,11 +199,6 @@ internal class MainViewModel internal constructor(
         peerFilter = peerFilter.copy(onlineOnly = !peerFilter.onlineOnly)
     }
 
-    fun togglePeerTag(tag: String) {
-        val next = if (tag in peerFilter.selectedTags) peerFilter.selectedTags - tag else peerFilter.selectedTags + tag
-        peerFilter = peerFilter.copy(selectedTags = next)
-    }
-
     fun clearPeerFilter() {
         peerFilter = PeerFilter()
     }

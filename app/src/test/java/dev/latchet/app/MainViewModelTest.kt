@@ -330,10 +330,8 @@ class MainViewModelTest {
 
         model.updatePeerQuery("prod")
         model.toggleOnlineOnly()
-        model.togglePeerTag("prod")
-        model.togglePeerTag("db")
         assertEquals(
-            PeerFilter(query = "prod", onlineOnly = true, selectedTags = setOf("prod", "db")),
+            PeerFilter(query = "prod", onlineOnly = true),
             model.peerFilter,
         )
 
@@ -341,13 +339,13 @@ class MainViewModelTest {
         model.go(Route.Peer("peer-1"))
         model.go(Route.Home)
         assertEquals(
-            PeerFilter(query = "prod", onlineOnly = true, selectedTags = setOf("prod", "db")),
+            PeerFilter(query = "prod", onlineOnly = true),
             model.peerFilter,
         )
 
-        // Toggling an active tag removes it; clearPeerFilter resets everything.
-        model.togglePeerTag("db")
-        assertEquals(setOf("prod"), model.peerFilter.selectedTags)
+        // Toggling onlineOnly off and clearing resets everything.
+        model.toggleOnlineOnly()
+        assertFalse(model.peerFilter.onlineOnly)
         model.clearPeerFilter()
         assertEquals(PeerFilter(), model.peerFilter)
     }
@@ -359,8 +357,7 @@ class MainViewModelTest {
         try {
             model.updatePeerQuery("api")
             model.toggleOnlineOnly()
-            model.togglePeerTag("prod")
-            val active = PeerFilter(query = "api", onlineOnly = true, selectedTags = setOf("prod"))
+            val active = PeerFilter(query = "api", onlineOnly = true)
             assertEquals(active, model.peerFilter)
 
             // Failed forget keeps current filter state.
