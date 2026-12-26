@@ -41,6 +41,12 @@
     <string name="address">Address</string>
     <string name="copied">Copied</string>
     <string name="devices">Devices</string>
+    <string name="devices_shown">%1$d of %2$d shown</string>
+    <string name="devices_online">%1$d of %2$d online</string>
+    <string name="search_devices">Search devices</string>
+    <string name="clear_search">Clear search</string>
+    <string name="no_matching_devices">No devices match your search or filters.</string>
+    <string name="clear_filters">Clear filters</string>
     <string name="no_devices">No other devices are visible. The network’s access rules decide which devices this device can reach.</string>
     <string name="direct">Direct</string>
     <string name="relayed">Via relay</string>

@@ -1,5 +1,6 @@
 package dev.latchet.app
 
+import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -288,6 +289,57 @@ internal fun summarizeNetworks(networks: Collection<ObservedNetwork>): NetworkSn
         kind = uplink?.kind,
         validated = uplink?.validated == true,
         privateDnsServer = privateDns,
+    )
+}
+
+internal data class PeerFilter(
+    val query: String = "",
+    val onlineOnly: Boolean = false,
+    val selectedTags: Set<String> = emptySet(),
+)
+
+internal data class FilteredPeers(
+    val peers: List<PeerStatus>,
+    val availableTags: List<String>,
+    val activeTags: Set<String>,
+    val totalCount: Int,
+    val onlineCount: Int,
+    val hasActiveFilters: Boolean,
+)
+
+internal fun peerTags(peers: List<PeerStatus>): List<String> =
+    peers.asSequence()
+        .flatMap { it.peer.tags.asSequence() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .sortedWith(compareBy({ it.lowercase() }, { it }))
+        .toList()
+
+internal fun sortPeers(peers: List<PeerStatus>): List<PeerStatus> =
+    peers.sortedWith(compareBy({ !it.online }, { it.peer.name }))
+
+internal fun filterPeers(peers: List<PeerStatus>, filter: PeerFilter): FilteredPeers {
+    val availableTags = peerTags(peers)
+    val availableTagSet = availableTags.toSet()
+    val activeTags = filter.selectedTags.intersect(availableTagSet)
+    val needle = filter.query.trim()
+    val hasActiveFilters = needle.isNotEmpty() || filter.onlineOnly || activeTags.isNotEmpty()
+    val matched = peers.filter { status ->
+        val onlineMatch = !filter.onlineOnly || (status.online && !status.paused)
+        val tagMatch = activeTags.isEmpty() || activeTags.all { it in status.peer.tags }
+        val queryMatch = needle.isEmpty() ||
+            status.peer.name.contains(needle, ignoreCase = true) ||
+            status.peer.ip6.contains(needle, ignoreCase = true) ||
+            status.peer.tags.any { it.contains(needle, ignoreCase = true) }
+        onlineMatch && tagMatch && queryMatch
+    }
+    return FilteredPeers(
+        peers = sortPeers(matched),
+        availableTags = availableTags,
+        activeTags = activeTags,
+        totalCount = peers.size,
+        onlineCount = peers.count { it.online && !it.paused },
+        hasActiveFilters = hasActiveFilters,
     )
 }
 

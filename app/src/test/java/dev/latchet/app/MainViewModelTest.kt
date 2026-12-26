@@ -323,4 +323,57 @@ class MainViewModelTest {
         assertEquals(ProbeOutcome.Message(R.string.dial_off), generic)
         assertFalse(generic.good)
     }
+
+    @Test fun peerFilterUpdatesAndSurvivesNavigationToPeerAndBack() {
+        val model = MainViewModel()
+        assertEquals(PeerFilter(), model.peerFilter)
+
+        model.updatePeerQuery("prod")
+        model.toggleOnlineOnly()
+        model.togglePeerTag("prod")
+        model.togglePeerTag("db")
+        assertEquals(
+            PeerFilter(query = "prod", onlineOnly = true, selectedTags = setOf("prod", "db")),
+            model.peerFilter,
+        )
+
+        // Round-trip navigation to Route.Peer preserves search and filter selections.
+        model.go(Route.Peer("peer-1"))
+        model.go(Route.Home)
+        assertEquals(
+            PeerFilter(query = "prod", onlineOnly = true, selectedTags = setOf("prod", "db")),
+            model.peerFilter,
+        )
+
+        // Toggling an active tag removes it; clearPeerFilter resets everything.
+        model.togglePeerTag("db")
+        assertEquals(setOf("prod"), model.peerFilter.selectedTags)
+        model.clearPeerFilter()
+        assertEquals(PeerFilter(), model.peerFilter)
+    }
+
+    @Test fun forgetNetworkResetsPeerFilterOnSuccessOnly() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(testScope = scope, mainDispatcher = Dispatchers.Unconfined)
+        val screens = MutableStateFlow(Screen(phase = Phase.OFFLINE))
+        try {
+            model.updatePeerQuery("api")
+            model.toggleOnlineOnly()
+            model.togglePeerTag("prod")
+            val active = PeerFilter(query = "api", onlineOnly = true, selectedTags = setOf("prod"))
+            assertEquals(active, model.peerFilter)
+
+            // Failed forget keeps current filter state.
+            model.forgetNetwork(screens, stop = {}, delete = { false })
+            assertEquals(R.string.forget_failed, model.problem)
+            assertEquals(active, model.peerFilter)
+
+            // Successful forget resets filter state.
+            model.forgetNetwork(screens, stop = {}, delete = { true })
+            assertNull(model.problem)
+            assertEquals(PeerFilter(), model.peerFilter)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

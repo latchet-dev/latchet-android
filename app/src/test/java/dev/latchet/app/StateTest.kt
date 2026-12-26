@@ -428,4 +428,105 @@ class StateTest {
             summarizeNetworks(listOf(blankDns)),
         )
     }
+
+    @Test fun peerTagsExtractsSortedDistinctNonBlankTags() {
+        fun status(name: String, tags: List<String>) = PeerStatus(
+            peer = Peer(key = name, name = name, ip6 = "", tags = tags),
+            online = true,
+            path = "direct",
+            rttMs = 10,
+        )
+        assertEquals(emptyList<String>(), peerTags(emptyList()))
+        assertEquals(emptyList<String>(), peerTags(listOf(status("a", emptyList()), status("b", listOf("", "  ")))))
+        assertEquals(
+            listOf("db", "prod", "Staging"),
+            peerTags(listOf(
+                status("a", listOf("Staging", "prod", "")),
+                status("b", listOf("db", "prod", "  ")),
+            )),
+        )
+    }
+
+    @Test fun filterPeersMatchesNameIp6AndTagsCaseInsensitivelyAndPreservesSort() {
+        fun status(
+            name: String,
+            ip6: String,
+            tags: List<String> = emptyList(),
+            online: Boolean = true,
+            paused: Boolean = false,
+        ) = PeerStatus(
+            peer = Peer(key = name, name = name, ip6 = ip6, tags = tags),
+            online = online,
+            path = if (online) "direct" else null,
+            rttMs = if (online) 12 else null,
+            paused = paused,
+        )
+
+        val peers = listOf(
+            status("zeta-db", "fd7a:115c::20", listOf("prod", "db"), online = false),
+            status("prod-api-02", "fd7a:115c::12", listOf("prod"), online = true),
+            status("prod-api-01", "fd7a:115c::11", listOf("prod", "edge"), online = true),
+            status("staging-web", "fd7a:115c::30", listOf("staging"), online = false, paused = true),
+            status("alpha-paused", "fd7a:115c::40", listOf("prod"), online = true, paused = true),
+        )
+
+        // Unfiltered: online first, then alphabetical by name.
+        val unfiltered = filterPeers(peers, PeerFilter())
+        assertFalse(unfiltered.hasActiveFilters)
+        assertEquals(5, unfiltered.totalCount)
+        assertEquals(2, unfiltered.onlineCount)
+        assertEquals(listOf("db", "edge", "prod", "staging"), unfiltered.availableTags)
+        assertEquals(
+            listOf("alpha-paused", "prod-api-01", "prod-api-02", "staging-web", "zeta-db"),
+            unfiltered.peers.map { it.peer.name },
+        )
+
+        // Substring match on name (case-insensitive, trimmed).
+        val byName = filterPeers(peers, PeerFilter(query = "  API-0  "))
+        assertTrue(byName.hasActiveFilters)
+        assertEquals(listOf("prod-api-01", "prod-api-02"), byName.peers.map { it.peer.name })
+
+        // Substring match on IPv6 address (case-insensitive).
+        val byIp6 = filterPeers(peers, PeerFilter(query = "FD7A:115C::20"))
+        assertTrue(byIp6.hasActiveFilters)
+        assertEquals(listOf("zeta-db"), byIp6.peers.map { it.peer.name })
+
+        // Substring match on tags (case-insensitive).
+        val byTagQuery = filterPeers(peers, PeerFilter(query = "STAG"))
+        assertTrue(byTagQuery.hasActiveFilters)
+        assertEquals(listOf("staging-web"), byTagQuery.peers.map { it.peer.name })
+
+        // Online-only hides offline and paused peers.
+        val onlineOnly = filterPeers(peers, PeerFilter(onlineOnly = true))
+        assertTrue(onlineOnly.hasActiveFilters)
+        assertEquals(listOf("prod-api-01", "prod-api-02"), onlineOnly.peers.map { it.peer.name })
+
+        // Multi-tag filtering requires all selected tags.
+        val multiTag = filterPeers(peers, PeerFilter(selectedTags = setOf("prod", "db")))
+        assertTrue(multiTag.hasActiveFilters)
+        assertEquals(setOf("prod", "db"), multiTag.activeTags)
+        assertEquals(listOf("zeta-db"), multiTag.peers.map { it.peer.name })
+
+        // Combining filters can produce an empty result while keeping totalCount.
+        val emptyResult = filterPeers(peers, PeerFilter(onlineOnly = true, selectedTags = setOf("prod", "db")))
+        assertTrue(emptyResult.hasActiveFilters)
+        assertEquals(5, emptyResult.totalCount)
+        assertTrue(emptyResult.peers.isEmpty())
+
+        // Stale selected tags not present in peers are ignored.
+        val staleOnly = filterPeers(peers, PeerFilter(selectedTags = setOf("removed-tag")))
+        assertFalse(staleOnly.hasActiveFilters)
+        assertEquals(emptySet<String>(), staleOnly.activeTags)
+        assertEquals(5, staleOnly.peers.size)
+
+        val mixedStaleAndValid = filterPeers(peers, PeerFilter(selectedTags = setOf("removed-tag", "edge")))
+        assertTrue(mixedStaleAndValid.hasActiveFilters)
+        assertEquals(setOf("edge"), mixedStaleAndValid.activeTags)
+        assertEquals(listOf("prod-api-01"), mixedStaleAndValid.peers.map { it.peer.name })
+
+        // Whitespace-only query does not count as an active filter.
+        val whitespaceQuery = filterPeers(peers, PeerFilter(query = "   "))
+        assertFalse(whitespaceQuery.hasActiveFilters)
+        assertEquals(5, whitespaceQuery.peers.size)
+    }
 }
