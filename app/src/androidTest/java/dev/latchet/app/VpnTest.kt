@@ -105,6 +105,23 @@ class VpnTest {
         }
     }
 
+    @Test fun reconnectsEachTimeRightAfterDisconnecting() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        repeat(20) { attempt ->
+            startVpn(context)
+            try {
+                val phase = runBlocking {
+                    withTimeoutOrNull(20000) {
+                        Connection.screen.first { it.phase == Phase.CONNECTED || it.phase == Phase.ERROR }.phase
+                    }
+                }
+                assertEquals("attempt $attempt", Phase.CONNECTED, phase)
+            } finally {
+                stopVpn(context)
+            }
+        }
+    }
+
     @Test fun exitChoiceByKeySurvivesReconnectAndRejectsMalformedKeys() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = context.getSharedPreferences("network", Context.MODE_PRIVATE)
