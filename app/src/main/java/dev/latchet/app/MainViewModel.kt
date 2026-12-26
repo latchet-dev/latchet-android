@@ -114,6 +114,8 @@ internal class MainViewModel internal constructor(
         private set
     var peerProbe by mutableStateOf(PeerProbeState())
         private set
+    var peerFilter by mutableStateOf(PeerFilter())
+        private set
     var forgetting by mutableStateOf(false)
         private set
 
@@ -181,11 +183,24 @@ internal class MainViewModel internal constructor(
         forgetting = true
         scope.launch(mainDispatcher) {
             try {
-                if (!disconnectAndForget(screens, stop, { delete() })) problem = R.string.forget_failed
+                if (disconnectAndForget(screens, stop, { delete() })) clearPeerFilter()
+                else problem = R.string.forget_failed
             } finally {
                 forgetting = false
             }
         }
+    }
+
+    fun updatePeerQuery(query: String) {
+        peerFilter = peerFilter.copy(query = query)
+    }
+
+    fun toggleOnlineOnly() {
+        peerFilter = peerFilter.copy(onlineOnly = !peerFilter.onlineOnly)
+    }
+
+    fun clearPeerFilter() {
+        peerFilter = PeerFilter()
     }
 
     fun updatePort(key: String, value: String) {

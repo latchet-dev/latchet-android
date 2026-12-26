@@ -11,7 +11,8 @@
     <application android:label="Latchet" android:icon="@mipmap/icon"
         android:allowBackup="false" android:usesCleartextTraffic="false"
         android:theme="@style/App" android:enableOnBackInvokedCallback="true">
-        <activity android:name=".Main" android:exported="true" android:launchMode="singleTop">
+        <activity android:name=".Main" android:exported="true" android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

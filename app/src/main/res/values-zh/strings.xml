@@ -41,6 +41,12 @@
     <string name="address">地址</string>
     <string name="copied">已复制</string>
     <string name="devices">设备</string>
+    <string name="devices_shown">显示 %1$d / %2$d</string>
+    <string name="devices_online">%1$d / %2$d 在线</string>
+    <string name="search_devices">搜索设备</string>
+    <string name="clear_search">清除搜索</string>
+    <string name="no_matching_devices">没有符合搜索或筛选条件的设备。</string>
+    <string name="clear_filters">清除筛选</string>
     <string name="no_devices">看不到其他设备。这台设备能访问哪些设备，由网络的访问规则决定。</string>
     <string name="direct">直连</string>
     <string name="relayed">经中继</string>
