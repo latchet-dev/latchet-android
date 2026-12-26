@@ -49,6 +49,7 @@ internal object Connection {
 
 class Tunnel : VpnService() {
     private var job: Job? = null
+    private var lastStartId = 0
     private var wake: ParcelFileDescriptor? = null
     private val screenInteractive = MutableStateFlow(true)
     private val powerModes = Connection.uiVisible
@@ -57,6 +58,7 @@ class Tunnel : VpnService() {
     private var screenReceiver: BroadcastReceiver? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         if (intent?.action == "stop") {
             disconnect()
             return START_NOT_STICKY
@@ -110,7 +112,8 @@ class Tunnel : VpnService() {
                     wake = null
                     job = null
                     ui.value = ui.value.copy(phase = end, code = code, peers = emptyList())
-                    stopSelf()
+                    // Without the ID this would also stop a connect request that just arrived.
+                    stopSelf(lastStartId)
                 }
             }
         }
@@ -309,7 +312,7 @@ class Tunnel : VpnService() {
             if (!Connection.screen.value.idle) {
                 Connection.screen.value = Connection.screen.value.copy(phase = Phase.OFFLINE, peers = emptyList())
             }
-            stopSelf()
+            stopSelf(lastStartId)
             return
         }
         Connection.screen.value = Connection.screen.value.copy(phase = Phase.STOPPING)
