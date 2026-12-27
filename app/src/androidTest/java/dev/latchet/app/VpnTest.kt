@@ -205,8 +205,11 @@ class VpnTest {
         return ParcelFileDescriptor.AutoCloseInputStream(fd).bufferedReader().use { it.readText() }
     }
 
+    private fun isAlwaysOnConfigured(context: Context): Boolean =
+        runShell("settings get secure always_on_vpn_app").trim() == context.packageName
+
     private fun setAlwaysOnInSettings(context: Context, device: UiDevice, enabled: Boolean) {
-        if (VpnService().isAlwaysOn == enabled) return
+        if (isAlwaysOnConfigured(context) == enabled) return
         context.startActivity(
             Intent(Settings.ACTION_VPN_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
@@ -224,7 +227,7 @@ class VpnTest {
         toggle!!.click()
         runBlocking {
             withTimeout(15000) {
-                while (VpnService().isAlwaysOn != enabled) {
+                while (isAlwaysOnConfigured(context) != enabled) {
                     delay(200)
                 }
             }
@@ -290,20 +293,18 @@ class VpnTest {
             }
             assertEquals(Phase.CONNECTED, connected.phase)
             assertTrue(connected.alwaysOn)
+            assertTrue(VpnService().isAlwaysOn)
 
             // Stopping the VPN while Always-on is enabled keeps Always-on state accurate.
             stopVpn(context)
-            assertTrue(VpnService().isAlwaysOn)
+            assertTrue(isAlwaysOnConfigured(context))
             assertTrue(Connection.screen.value.alwaysOn)
         } finally {
             runShell("cmd connectivity airplane-mode disable")
             runShell("svc wifi enable")
             runShell("svc data enable")
-            try {
-                setAlwaysOnInSettings(context, device, enabled = false)
-            } finally {
-                stopVpn(context)
-            }
+            runCatching { setAlwaysOnInSettings(context, device, enabled = false) }
+            runCatching { stopVpn(context) }
         }
     }
 }

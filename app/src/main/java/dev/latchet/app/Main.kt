@@ -189,13 +189,16 @@ class Main : ComponentActivity() {
     }
 
     private fun syncAlwaysOnState() {
+        val current = Connection.screen.value
+        // VpnService.isAlwaysOn() and isLockdownEnabled() return false whenever no TUN interface
+        // is established, so only overwrite cached state while connected.
+        if (current.phase != Phase.CONNECTED) return
         val (alwaysOn, lockdown) = try {
             val service = VpnService()
             service.isAlwaysOn to service.isLockdownEnabled
         } catch (_: RuntimeException) {
             return
         }
-        val current = Connection.screen.value
         if (current.alwaysOn != alwaysOn || current.lockdown != lockdown) {
             Connection.screen.value = current.copy(alwaysOn = alwaysOn, lockdown = lockdown)
         }

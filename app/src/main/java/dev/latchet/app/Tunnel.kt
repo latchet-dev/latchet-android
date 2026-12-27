@@ -63,6 +63,8 @@ class Tunnel : VpnService() {
 
     private var job: Job? = null
     private var lastStartId = 0
+    @Volatile private var alwaysOnSession = false
+    @Volatile private var lockdownSession = false
     @Volatile private var wake: ParcelFileDescriptor? = null
     private val screenInteractive = MutableStateFlow(true)
     private val powerModes = Connection.uiVisible
@@ -72,12 +74,20 @@ class Tunnel : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
-        val alwaysOn = isAlwaysOn
-        val lockdown = isLockdownEnabled
         if (intent?.action == "stop") {
             disconnect()
             return START_NOT_STICKY
         }
+        // VpnService.isAlwaysOn() returns false until Builder.establish() creates a TUN interface;
+        // Android's Always-on launcher starts the service with SERVICE_INTERFACE (or null on START_STICKY restart).
+        val liveAlwaysOn = isAlwaysOn
+        val alwaysOn = liveAlwaysOn ||
+            intent == null ||
+            intent.action == SERVICE_INTERFACE ||
+            (job != null && alwaysOnSession)
+        val lockdown = if (liveAlwaysOn) isLockdownEnabled else lockdownSession
+        alwaysOnSession = alwaysOn
+        lockdownSession = lockdown
         if (job != null) {
             Connection.screen.value = Connection.screen.value.copy(
                 alwaysOn = alwaysOn,
@@ -146,7 +156,9 @@ class Tunnel : VpnService() {
                     } catch (e: Exception) {
                         if (!isActive) break
                         val errorCode = (e as? LatchetException)?.code ?: serveFailure
-                        val shouldRetry = isAlwaysOn &&
+                        val alwaysOnNow = isAlwaysOn || alwaysOnSession
+                        val lockdownNow = if (isAlwaysOn) isLockdownEnabled else lockdownSession
+                        val shouldRetry = alwaysOnNow &&
                             hasEnrolledNode(nodeDir) &&
                             failure(errorCode) == R.string.failure
                         if (!shouldRetry) {
@@ -160,8 +172,8 @@ class Tunnel : VpnService() {
                             peers = emptyList(),
                             exits = emptyList(),
                             exiting = false,
-                            alwaysOn = isAlwaysOn,
-                            lockdown = isLockdownEnabled,
+                            alwaysOn = alwaysOnNow,
+                            lockdown = lockdownNow,
                         )
                         waitBeforeAlwaysOnRetry(retryDelayMs)
                         retryDelayMs = (retryDelayMs * 2).coerceAtMost(ALWAYS_ON_RETRY_MAX_MS)
@@ -187,8 +199,8 @@ class Tunnel : VpnService() {
                         peers = emptyList(),
                         exits = emptyList(),
                         exiting = false,
-                        alwaysOn = isAlwaysOn,
-                        lockdown = isLockdownEnabled,
+                        alwaysOn = alwaysOnSession,
+                        lockdown = lockdownSession,
                     )
                     // Without the ID this would also stop a connect request that just arrived.
                     stopSelf(lastStartId)
@@ -302,6 +314,10 @@ class Tunnel : VpnService() {
                                     label = it
                                     networkPrefs().edit().putString(PREF_DISPLAY_NAME, it).apply()
                                 }
+                                val liveAlwaysOn = isAlwaysOn
+                                val liveLockdown = isLockdownEnabled
+                                alwaysOnSession = liveAlwaysOn
+                                lockdownSession = liveLockdown
                                 val screen = Screen(
                                     phase = phase,
                                     name = status.name,
@@ -312,8 +328,8 @@ class Tunnel : VpnService() {
                                     code = status.code,
                                     exits = exits,
                                     exiting = wanted,
-                                    alwaysOn = isAlwaysOn,
-                                    lockdown = isLockdownEnabled,
+                                    alwaysOn = liveAlwaysOn,
+                                    lockdown = liveLockdown,
                                 )
                                 Connection.screen.value = screen
                                 val activeExit = exitSelection()
@@ -467,8 +483,6 @@ class Tunnel : VpnService() {
                     peers = emptyList(),
                     exits = emptyList(),
                     exiting = false,
-                    alwaysOn = isAlwaysOn,
-                    lockdown = isLockdownEnabled,
                 )
             }
             stopSelf(lastStartId)
