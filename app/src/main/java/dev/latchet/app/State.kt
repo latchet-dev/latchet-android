@@ -489,10 +489,15 @@ internal sealed interface ExitState {
     data object Missing : ExitState
     /** Exit routing is on through a network this device can no longer use, while the VPN carries others. */
     data object Lost : ExitState
+    /** Exit routing is on and its network was forgotten, so nothing reaches the internet until the user chooses. */
+    data object Forgotten : ExitState
     data object Waiting : ExitState
 }
 
 internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
+    if (selection.enabled && screen.id == FORGOTTEN_NETWORK) {
+        return if (screen.phase == Phase.CONNECTED) ExitState.Forgotten else ExitState.Waiting
+    }
     if (selection.enabled && screen.exiting && screen.lost) return ExitState.Lost
     val firstOnline = screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true }
     val firstOffered = firstOnline ?: screen.exits.firstOrNull()
@@ -522,7 +527,7 @@ internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
 
 internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
     when (exitState(screen, selection)) {
-        ExitState.Missing, ExitState.Lost, is ExitState.Unreachable, is ExitState.Withdrawn -> true
+        ExitState.Missing, ExitState.Lost, ExitState.Forgotten, is ExitState.Unreachable, is ExitState.Withdrawn -> true
         else -> false
     }
 
@@ -569,6 +574,12 @@ internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagn
             hintRes = R.string.exit_lost,
             canTurnOff = true,
         )
+        ExitState.Forgotten -> ExitDiagnostic(
+            level = CheckLevel.FAIL,
+            valueRes = R.string.exit_check_unavailable,
+            hintRes = R.string.exit_forgotten,
+            canTurnOff = true,
+        )
         ExitState.Waiting -> ExitDiagnostic(
             level = if (screen.active) CheckLevel.WARN else CheckLevel.IDLE,
             valueRes = R.string.exit_check_waiting,
@@ -600,6 +611,7 @@ internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
         is ExitState.Withdrawn -> "withdrawn"
         ExitState.Missing -> "missing"
         ExitState.Lost -> "lost"
+        ExitState.Forgotten -> "forgotten"
     }
     val mode = when (selection) {
         ExitSelection.None -> "none"

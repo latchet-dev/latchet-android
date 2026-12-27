@@ -8,14 +8,19 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
+import org.junit.FixMethodOrder
 import org.junit.Test
+import org.junit.runners.MethodSorters
 import java.io.File
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.ByteArrayOutputStream
 
+// The first test needs both keys and puts them back for the others.
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class VpnTest {
     private fun startVpn(context: Context) {
         assertNull(VpnService.prepare(context))
@@ -215,6 +220,106 @@ class VpnTest {
     private fun eventuallyEcho(name: String) = runBlocking {
         // establish() returns before Android publishes the new DNS server.
         withTimeout(30000) { while (echo(name, "hello") != "hello") delay(500) }
+    }
+
+    /** Sends the node saved in [dir] to a port where no server is, or back. */
+    private fun move(dir: File, from: String, to: String) {
+        val state = File(dir, "state.json")
+        val text = state.readText()
+        assertTrue(text, from in text)
+        state.writeText(text.replace(from, to))
+    }
+
+    private fun config(handle: Long) = JSONObject(Packet.describe(handle))
+
+    /** What the interface of the VPN does with a network whose server does not answer. Needs both lab keys. */
+    @Test fun aNetworkThatIsAwayKeepsWhatItHasUntilItIsForgotten() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.networkPrefs()
+        val keys = listOf("lab-key", "lab-key-2").map { File(context.noBackupFilesDir, it) }
+        assumeTrue("there is no second network", keys.all(File::exists))
+        val texts = keys.map(File::readText)
+        val key = texts[1].trim()
+        keys[1].delete()
+        val dirs = listOf(FIRST_NETWORK, "3").map { networkDir(context.noBackupFilesDir, it) }
+        // A join that was cut short left this behind.
+        val leftover = networkDir(context.noBackupFilesDir, "2").apply { mkdirs() }
+        startVpn(context)
+        try {
+            fun waitFor(what: String, done: (Vpn) -> Boolean) = runBlocking {
+                checkNotNull(withTimeoutOrNull(60000) { Connection.vpn.first(done) }) { "$what: ${Connection.vpn.value}" }
+            }
+            fun connected(vpn: Vpn) = vpn.networks.filter { it.phase == Phase.CONNECTED }.map { it.id }
+            waitFor("first") { connected(it) == listOf(FIRST_NETWORK) }
+            Connection.join = PendingJoin(key)
+            context.startForegroundService(Intent(context, Tunnel::class.java))
+            val both = waitFor("both") { connected(it) == listOf(FIRST_NETWORK, "3") }.networks
+            assertTrue(leftover.exists())
+            runBlocking { withTimeout(5000) { while (!File(dirs[0], "claims.json").exists()) delay(50) } }
+            stopVpn(context)
+
+            // Every address the server gave, not only the one in the key.
+            val control = checkNotNull(Regex(":\\d{2,5}\"").find(File(dirs[0], "state.json").readText())).value
+            val nowhere = ":9\""
+            move(dirs[0], control, nowhere)
+
+            // The place is there before any node, and in the order of joining.
+            val pipe = ParcelFileDescriptor.createPipe()
+            val scratch = File(context.cacheDir, "interface").apply { mkdirs() }
+            val handle = Packet.open(scratch.path, pipe[1].fd)
+            try {
+                dirs.forEach { assertTrue(Packet.reserve(handle, it.path)) }
+                assertFalse(Packet.reserve(handle, leftover.path))
+                assertEquals(2, config(handle).getJSONArray("networks").length())
+                val first = config(handle).getJSONArray("networks").getJSONObject(0).getString("id")
+                Packet.release(handle, dirs[1].path)
+                assertEquals(first, config(handle).getJSONArray("networks").getJSONObject(0).getString("id"))
+                assertEquals(1, config(handle).getJSONArray("networks").length())
+            } finally {
+                Packet.detach(handle)
+                pipe.forEach { it.close() }
+                scratch.deleteRecursively()
+            }
+
+            // The first network cannot be reached, and the other one is the exit.
+            writeExitChoice(prefs, ExitChoice("3", ExitSelection.Auto))
+            startVpn(context)
+            // Both ask for some of the same things in a prepared pair of networks, and the first one keeps them.
+            waitFor("the other one") { connected(it) == listOf("3") && it.networks[1].refused == both[1].refused }
+            assertEquals(listOf(FIRST_NETWORK, "3"), Connection.vpn.value.networks.map { it.id })
+            assertNotEquals("hello", echo("rustecho." + both[0].suffix, "hello"))
+
+            // The last network that is connected goes. The VPN stays and holds back what the exit node carried.
+            runBlocking { checkNotNull(Connection.leave)("3") }
+            dirs[1].deleteRecursively()
+            removeNetwork(prefs, "3")
+            assertEquals(FORGOTTEN_NETWORK, readExitChoice(prefs).network)
+            runBlocking { delay(8000) }
+            val left = Connection.vpn.value
+            assertEquals(Phase.CONNECTING, left.phase)
+            assertEquals(listOf(FIRST_NETWORK), left.networks.map { it.id })
+            assertNotNull(Connection.applyExit)
+
+            // Leaving waits for the native call, so nothing comes back afterwards.
+            stopVpn(context)
+            move(dirs[0], nowhere, control)
+            startVpn(context)
+            val stopping = Connection.vpn.value
+            context.startService(Intent(context, Tunnel::class.java).setAction("stop"))
+            runBlocking {
+                withTimeout(10000) { Connection.vpn.first { it.idle } }
+                withTimeout(40000) { Starting.ended(FIRST_NETWORK) }
+            }
+            assertNotEquals(Phase.ERROR, stopping.phase)
+            assertTrue(dirs[0].deleteRecursively())
+            runBlocking { delay(3000) }
+            assertFalse(dirs[0].exists())
+        } finally {
+            stopVpn(context)
+            (dirs + leftover).forEach { it.deleteRecursively() }
+            savedNetworks(prefs).forEach { removeNetwork(prefs, it.id) }
+            keys.zip(texts) { file, text -> file.writeText(text) }
+        }
     }
 
     @Test fun aSecondNetworkJoinsAndLeavesWhileTheFirstStaysConnected() {

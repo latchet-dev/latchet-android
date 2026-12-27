@@ -286,7 +286,7 @@ internal class MainViewModel internal constructor(
         vpn: StateFlow<Vpn>,
         stop: () -> Unit,
         leave: (suspend () -> Unit)? = null,
-        delete: () -> Boolean,
+        delete: suspend () -> Boolean,
     ) {
         if (forgetting) return
         problem = null

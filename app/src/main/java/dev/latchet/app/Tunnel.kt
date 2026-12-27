@@ -5,10 +5,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.SystemClock
 import android.system.Os
 import java.io.FileDescriptor
 import android.system.OsConstants
@@ -22,10 +25,16 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import org.json.JSONObject
 import java.io.File
 import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 internal object Connection {
@@ -51,16 +60,58 @@ internal object Connection {
     }
 }
 
-/** How long the networks get to come up together before the VPN starts with those that did. */
-private const val SETTLE_MS = 5_000L
 private const val RETRY_MS = 15_000L
-private const val RETRY_BACKGROUND_MS = 300_000L
-/** No router has this key, so nothing leaves through the default route. */
-private val NO_ROUTER = "0".repeat(64)
+private const val RETRY_LONGEST_MS = 300_000L
+/**
+ * How far apart two interfaces are at least. A new one interrupts the traffic of every network, and a
+ * network can send new maps as often as it likes.
+ */
+private const val REBUILD_MS = 3_000L
+/** How long the last interface stays in use before one the system refused is tried again. */
+private const val REFUSED_MS = 30_000L
 
 /** Codes of failures that only the app knows. */
 internal const val ALREADY_JOINED = "already_joined"
 internal const val UNKNOWN_FAILURE = "unknown"
+
+/** Whether only somebody else can remove what stands in the way, so there is no use in trying often. */
+internal fun rests(code: String?) = code == "name_taken" || code == "node_key_in_use"
+
+/** How long a network waits after its [failures]th failure in a row. */
+internal fun retryPause(failures: Int, code: String?): Long =
+    if (rests(code)) RETRY_LONGEST_MS
+    else (RETRY_MS shl (failures - 1).coerceIn(0, 10)).coerceAtMost(RETRY_LONGEST_MS)
+
+/** How long an interface that is [ageMs] old stays before the next one, zero when there can be one now. */
+internal fun rebuildWait(ageMs: Long, refused: Boolean): Long =
+    ((if (refused) REFUSED_MS else REBUILD_MS) - ageMs).coerceAtLeast(0)
+
+/**
+ * The native calls that start a node. They cannot be interrupted, and until one has ended it can still
+ * write to the directory of its network.
+ */
+internal object Starting {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val calls = ConcurrentHashMap<String, Job>()
+
+    /** Returns as soon as it is cancelled; the node that comes up later is closed. */
+    suspend fun <T : AutoCloseable> start(id: String, up: suspend () -> T): T {
+        ended(id)
+        val call = scope.async { up() }
+        calls[id] = call
+        try {
+            return call.await().also { calls.remove(id, call) }
+        } catch (e: CancellationException) {
+            calls[id] = scope.launch { runCatching { call.await().close() } }
+            throw e
+        }
+    }
+
+    /** Waits until nothing that was started for the network uses its directory. */
+    suspend fun ended(id: String) {
+        calls[id]?.join()
+    }
+}
 
 /** A network ended for [code]; it cannot go on by itself. */
 private class Ended(val code: String?) : Exception()
@@ -74,6 +125,9 @@ class Tunnel : VpnService() {
         .combine(screenInteractive, ::powerMode)
         .delayBackground()
     private var screenReceiver: BroadcastReceiver? = null
+    /** The device got another connection. The app is outside its own VPN, so this is about the network below it. */
+    private val reachable = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var group: Group? = null
 
@@ -97,6 +151,7 @@ class Tunnel : VpnService() {
         val pipe = ParcelFileDescriptor.createPipe()
         wake = pipe[1]
         registerScreenReceiver()
+        watchNetwork()
         val current = Group(pipe[0], join)
         group = current
         current.publish()
@@ -114,6 +169,7 @@ class Tunnel : VpnService() {
                 pipe[0].close()
                 mainExecutor.execute {
                     unregisterScreenReceiver()
+                    unwatchNetwork()
                     wake?.close()
                     wake = null
                     job = null
@@ -134,11 +190,9 @@ class Tunnel : VpnService() {
         var node: Node? = null
         /** The network's own id, which names it in the interface's description. */
         var network: String? = null
-        /** Completes with the first outcome, good or bad. */
-        val settled = CompletableDeferred<Unit>()
         var job: Job? = null
-        /** Set between two attempts, and after the last one. */
-        var down = false
+        /** The failures since it was last connected. */
+        var failures = 0
         /** Set from a failure until the network is on the interface again. */
         var lost = false
         /** Set once the system sends the network's traffic to the interface. */
@@ -155,7 +209,8 @@ class Tunnel : VpnService() {
     private inner class Group(private val stop: ParcelFileDescriptor, first: PendingJoin?) {
         private val prefs = networkPrefs()
         private val lock = Any()
-        private val members: MutableList<Member> = savedNetworks(prefs).map { Member(it.id, null) }.toMutableList()
+        private val members: MutableList<Member> = savedNetworks(prefs)
+            .map { saved -> Member(saved.id, null).apply { label = saved.displayName.orEmpty() } }.toMutableList()
         private val joins = Channel<PendingJoin>(Channel.UNLIMITED)
         /** Completes once a network is on the interface, or fails when none can be. */
         private val started = CompletableDeferred<Unit>()
@@ -166,8 +221,12 @@ class Tunnel : VpnService() {
         private val notified = AtomicInteger(R.string.notify)
 
         init {
-            first?.let { members += Member(freeNetwork(members.map(Member::id)), it) }
+            first?.let { members += Member(freeId(), it) }
         }
+
+        private fun freeId() = freeNetwork(members.map(Member::id)) { dir(it).exists() }
+
+        private fun dir(id: String) = networkDir(noBackupFilesDir, id)
 
         fun join(pending: PendingJoin) {
             joins.trySend(pending)
@@ -192,11 +251,11 @@ class Tunnel : VpnService() {
                 var tun: ParcelFileDescriptor? = null
                 val nodes = CoroutineScope(currentCoroutineContext() + SupervisorJob())
                 try {
+                    // All of them before the first node starts: what two networks ask for belongs to the one
+                    // joined first, also while that one cannot be reached.
+                    synchronized(lock) { members.filter { it.pending == null }.forEach(::reserve) }
                     synchronized(lock) { members.toList() }.forEach { start(nodes, it) }
                     nodes.launch { for (pending in joins) add(nodes, pending) }
-                    withTimeoutOrNull(SETTLE_MS) {
-                        synchronized(lock) { members.toList() }.forEach { it.settled.await() }
-                    }
                     started.await()
                     Connection.applyExit = { choice ->
                         applyExitSelection(
@@ -210,35 +269,49 @@ class Tunnel : VpnService() {
                     }
                     Connection.leave = ::leave
                     var data = JSONObject()
+                    var builtAt = 0L
+                    var refused = false
                     var again: Boolean
                     do {
                         val choice = readExitChoice(prefs)
-                        check(applyExit(choice))
-                        val config = Packet.describe(opened)
+                        // Traffic is held back when the choice cannot be followed.
+                        if (!applyExit(choice)) check(Packet.chooseExit(opened, dir(FORGOTTEN_NETWORK).path, null))
                         val wanted = choice.selection.enabled
-                        val changed = synchronized(lock) {
-                            (config != applied || wanted != exiting || tun == null).also {
-                                applied = config
-                                exiting = wanted
-                            }
-                        }
-                        if (changed) {
-                            data = JSONObject(config)
-                            val next = builder(data, wanted)
+                        val urgent = tun == null || wanted != synchronized(lock) { exiting } && !refused
+                        var wait = if (urgent) 0 else rebuildWait(SystemClock.elapsedRealtime() - builtAt, refused)
+                        val config = if (wait == 0L) Packet.describe(opened) else null
+                        if (config != null && (urgent || config != synchronized(lock) { applied })) {
+                            val planned = JSONObject(config)
                             currentCoroutineContext().ensureActive()
-                            // The new interface takes over before the old one closes, so nothing leaves in between.
-                            val dns = InetAddress.getByName(data.getString("dns")).address
-                            val current = checkNotNull(next.establish())
-                            val previous = tun
-                            tun = current
-                            Packet.setTarget(opened, current.fd, dns)
-                            previous?.close()
+                            val next = try {
+                                builder(planned, wanted).establish()
+                            } catch (_: RuntimeException) {
+                                null
+                            }
+                            builtAt = SystemClock.elapsedRealtime()
+                            // What one network asked for must not end the others, so the last interface stays.
+                            refused = next == null
+                            if (next == null) {
+                                checkNotNull(tun)
+                                wait = REFUSED_MS
+                            } else {
+                                // The new interface takes over before the old one closes, so nothing leaves in between.
+                                val previous = tun
+                                tun = next
+                                data = planned
+                                synchronized(lock) {
+                                    applied = config
+                                    exiting = wanted
+                                }
+                                Packet.setTarget(opened, next.fd, InetAddress.getByName(data.getString("dns")).address)
+                                previous?.close()
+                            }
                         }
                         read(data)
                         publish()
                         // The exit choice can change while the interface is being set up.
                         again = readExitChoice(prefs) != choice || pump(checkNotNull(tun).fileDescriptor, replies.fileDescriptor,
-                            stop.fileDescriptor, opened, data.getInt("mtu"))
+                            stop.fileDescriptor, opened, data.getInt("mtu"), wait.takeIf { it > 0 })
                         synchronized(lock) { ended }?.let { throw it }
                     } while (again)
                 } finally {
@@ -251,6 +324,12 @@ class Tunnel : VpnService() {
                     Packet.detach(opened)
                 }
             } }
+        }
+
+        private fun reserve(member: Member) {
+            if (!Packet.reserve(handle, dir(member.id).path)) return
+            val networks = JSONObject(Packet.describe(handle)).getJSONArray("networks")
+            member.network = networks.getJSONObject(networks.length() - 1).getString("id")
         }
 
         private fun start(scope: CoroutineScope, member: Member) {
@@ -268,19 +347,20 @@ class Tunnel : VpnService() {
                             else -> null
                         }
                     }
-                    val lost = settle(member, code)
-                    if (lost) return@launch
-                    // Someone who is looking at the screen gets another attempt soon.
-                    withTimeoutOrNull(RETRY_BACKGROUND_MS) { Connection.uiVisible.first { it } }
-                    delay(RETRY_MS)
-                    synchronized(lock) { member.down = false }
+                    if (settle(member, code)) return@launch
+                    // Someone who opens the app and a device that is online again get another attempt at once.
+                    val opened = Connection.uiVisible.drop(1).filter { it }.map { }
+                    withTimeoutOrNull(retryPause(synchronized(lock) { member.failures }, code)) {
+                        merge(opened, if (rests(code)) emptyFlow() else reachable).first()
+                        synchronized(lock) { member.failures = 0 }
+                    }
                 }
             }
         }
 
         private suspend fun add(scope: CoroutineScope, pending: PendingJoin) {
             val member = synchronized(lock) {
-                Member(freeNetwork(members.map(Member::id)), pending).also { members += it }
+                Member(freeId(), pending).also { members += it }
             }
             publish()
             start(scope, member)
@@ -288,16 +368,13 @@ class Tunnel : VpnService() {
 
         /** Runs the node of a network until it ends. */
         private suspend fun attempt(member: Member) {
-            val dir = networkDir(noBackupFilesDir, member.id)
+            val dir = dir(member.id)
             val name = member.pending?.let { it.name ?: deviceName(Build.MODEL) }
             // Once it is saved, the network goes on with the identity in its directory.
             val key = member.pending?.key?.takeIf { savedNetworks(prefs).none { it.id == member.id } }
-            Latchet.up(key, dir, name).use { node ->
+            Starting.start(member.id) { Latchet.up(key, dir, name) }.use { node ->
                 var mode = powerMode(Connection.uiVisible.value, screenInteractive.value)
                 node.setPowerMode(mode)
-                // Two networks can ask for the same name; the one this device joined first gets it.
-                val earlier = synchronized(lock) { members.takeWhile { it !== member } }
-                withTimeoutOrNull(SETTLE_MS) { earlier.forEach { it.settled.await() } }
                 val first = node.status()
                 synchronized(lock) {
                     member.network = first.network?.id
@@ -309,9 +386,9 @@ class Tunnel : VpnService() {
                 }
                 try {
                     save(member, first)
+                    Packet.reserve(handle, dir.path)
                     update(member, first)
                     applyExit(readExitChoice(prefs))
-                    member.settled.complete(Unit)
                     started.complete(Unit)
                     reload()
                     coroutineScope {
@@ -372,6 +449,7 @@ class Tunnel : VpnService() {
             synchronized(lock) {
                 member.status = status
                 member.code = status.code
+                if (phase(status.state) == Phase.CONNECTED) member.failures = 0
             }
             publish()
         }
@@ -382,7 +460,7 @@ class Tunnel : VpnService() {
             val rejected = failure(code) != R.string.failure
             synchronized(lock) {
                 member.code = code
-                member.down = true
+                member.failures++
                 member.lost = true
                 member.failed = rejected || !saved
                 if (!saved && members.size > 1) {
@@ -390,10 +468,11 @@ class Tunnel : VpnService() {
                     Connection.joinCode.value = code ?: UNKNOWN_FAILURE
                 }
                 if (members.all(Member::failed)) end(members.firstOrNull()?.code ?: code)
+                // Its server ended the membership, so what it had is free for the others.
+                if (code == "node_removed" || code == "node_expired") Packet.release(handle, dir(member.id).path)
             }
             // The key in it was refused, so nothing on a server belongs to this directory.
-            if (!saved && rejected) networkDir(noBackupFilesDir, member.id).deleteRecursively()
-            member.settled.complete(Unit)
+            if (!saved && rejected) dir(member.id).deleteRecursively()
             publish()
             return member.failed
         }
@@ -409,10 +488,13 @@ class Tunnel : VpnService() {
 
         private suspend fun leave(id: String) {
             val member = synchronized(lock) { members.firstOrNull { it.id == id } } ?: return
-            if (readExitChoice(prefs).network == id) writeExitChoice(prefs, ExitChoice())
             member.job?.cancelAndJoin()
-            synchronized(lock) { members.remove(member) }
-            member.settled.complete(Unit)
+            Starting.ended(id)
+            synchronized(lock) {
+                members.remove(member)
+                if (handle != 0L) Packet.release(handle, dir(id).path)
+                if (members.all(Member::failed)) end(members.firstOrNull()?.code)
+            }
             publish()
         }
 
@@ -421,13 +503,8 @@ class Tunnel : VpnService() {
          * may leave through the exit node of another one.
          */
         private fun applyExit(choice: ExitChoice): Boolean = synchronized(lock) {
-            val node = members.firstOrNull { it.id == choice.network }?.node
-            when {
-                handle == 0L -> false
-                !choice.selection.enabled -> Packet.chooseExit(handle, null, null)
-                node != null -> Packet.chooseExit(handle, node, choice.selection.pinnedKey)
-                else -> Packet.chooseExit(handle, null, NO_ROUTER)
-            }
+            val network = choice.network.takeIf { choice.selection.enabled }
+            handle != 0L && Packet.chooseExit(handle, network?.let { dir(it).path }, choice.selection.pinnedKey)
         }
 
         /** Takes over what the interface says about each network. */
@@ -436,7 +513,8 @@ class Tunnel : VpnService() {
             for (index in 0 until networks.length()) {
                 val network = networks.getJSONObject(index)
                 val member = members.firstOrNull { it.network == network.getString("id") } ?: continue
-                member.carried = true
+                // One whose node is not there yet has its place, but no suffix.
+                member.carried = !network.isNull("suffix")
                 member.exits = network.optJSONObject("exit")?.getJSONArray("via")
                     ?.let { via -> List(via.length()) { via.getString(it) } }.orEmpty()
                 val refused = network.getJSONArray("refused")
@@ -589,6 +667,22 @@ class Tunnel : VpnService() {
         screenInteractive.value = getSystemService(PowerManager::class.java)?.isInteractive ?: true
     }
 
+    private fun watchNetwork() {
+        if (networkCallback != null) return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                reachable.tryEmit(Unit)
+            }
+        }
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback)
+        networkCallback = callback
+    }
+
+    private fun unwatchNetwork() {
+        networkCallback?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
+        networkCallback = null
+    }
+
     private fun unregisterScreenReceiver() {
         screenReceiver?.let {
             unregisterReceiver(it)
@@ -599,6 +693,7 @@ class Tunnel : VpnService() {
     override fun onRevoke() = mainExecutor.execute { disconnect() }
     override fun onDestroy() {
         unregisterScreenReceiver()
+        unwatchNetwork()
         job?.cancel()
         wake?.close()
         super.onDestroy()

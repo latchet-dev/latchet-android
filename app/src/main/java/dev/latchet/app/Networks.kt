@@ -33,7 +33,10 @@ internal fun savedNetworks(prefs: SharedPreferences): List<SavedNetwork> =
         )
     }
 
-internal fun saveNetwork(prefs: SharedPreferences, network: SavedNetwork) {
+/** The nodes of several networks save at the same time as the user forgets one, and all of them write one list. */
+private val listLock = Any()
+
+internal fun saveNetwork(prefs: SharedPreferences, network: SavedNetwork): Unit = synchronized(listLock) {
     val ids = savedNetworks(prefs).map { it.id }
     prefs.edit()
         .putString(PREF_NETWORKS, (if (network.id in ids) ids else ids + network.id).joinToString(","))
@@ -43,8 +46,11 @@ internal fun saveNetwork(prefs: SharedPreferences, network: SavedNetwork) {
         .apply()
 }
 
-/** Without any network left, the other settings go too. */
-internal fun removeNetwork(prefs: SharedPreferences, id: String) {
+/**
+ * Without any network left, the other settings go too. An exit node stays switched on without its network:
+ * only the user decides that traffic goes out another way.
+ */
+internal fun removeNetwork(prefs: SharedPreferences, id: String): Unit = synchronized(listLock) {
     val left = savedNetworks(prefs).map { it.id } - id
     prefs.edit().apply {
         if (left.isEmpty()) {
@@ -55,13 +61,19 @@ internal fun removeNetwork(prefs: SharedPreferences, id: String) {
             for (name in listOf(PREF_NAME, PREF_DISPLAY_NAME, PREF_SUFFIX)) remove(setting(id, name))
         }
     }.apply()
-    if (left.isNotEmpty() && readExitChoice(prefs).network == id) writeExitChoice(prefs, ExitChoice())
+    val exit = readExitChoice(prefs)
+    if (left.isNotEmpty() && exit.network == id) {
+        writeExitChoice(prefs, if (exit.selection.enabled) ExitChoice(FORGOTTEN_NETWORK, ExitSelection.Auto) else ExitChoice())
+    }
 }
 
-/** The id for a network about to be joined. */
-internal fun freeNetwork(taken: Collection<String>): String =
-    if (FIRST_NETWORK !in taken) FIRST_NETWORK
-    else generateSequence(2) { it + 1 }.map(Int::toString).first { it !in taken }
+/**
+ * The id for a network about to be joined. A directory that is [used] without being listed is left alone:
+ * a join that was cut short can have left the key of a registered node in it.
+ */
+internal fun freeNetwork(taken: Collection<String>, used: (String) -> Boolean): String =
+    if (FIRST_NETWORK !in taken && (taken.isEmpty() || !used(FIRST_NETWORK))) FIRST_NETWORK
+    else generateSequence(2) { it + 1 }.map(Int::toString).first { it !in taken && !used(it) }
 
 internal fun networkDir(base: File, id: String): File =
     if (id == FIRST_NETWORK) File(base, "node") else File(File(base, "networks"), id)
@@ -113,6 +125,9 @@ internal data class ExitChoice(
 
 private const val PREF_EXIT_NETWORK = "exit_network"
 
+/** Stands for the network of the exit node after it was forgotten. Its own id can be given to the next one. */
+internal const val FORGOTTEN_NETWORK = "forgotten"
+
 internal fun readExitChoice(prefs: SharedPreferences) = ExitChoice(
     prefs.getString(PREF_EXIT_NETWORK, null) ?: FIRST_NETWORK,
     readExitSelection(prefs),
@@ -125,9 +140,12 @@ internal fun writeExitChoice(prefs: SharedPreferences, choice: ExitChoice) {
 
 /** The network the exit node row speaks about: the chosen one, or the first that offers an exit. */
 internal fun exitScreen(networks: List<Screen>, choice: ExitChoice): Screen? =
-    networks.firstOrNull { choice.selection.enabled && it.id == choice.network }
-        ?: networks.firstOrNull { it.phase == Phase.CONNECTED && it.exits.isNotEmpty() }
+    if (choice.selection.enabled && choice.network == FORGOTTEN_NETWORK) {
+        Screen(id = FORGOTTEN_NETWORK, phase = overallPhase(networks))
+    } else {
+        networks.firstOrNull { choice.selection.enabled && it.id == choice.network }
+            ?: networks.firstOrNull { it.phase == Phase.CONNECTED && it.exits.isNotEmpty() }
+    }
 
 internal fun vpnExitBlocked(networks: List<Screen>, choice: ExitChoice): Boolean =
-    choice.selection.enabled &&
-        networks.firstOrNull { it.id == choice.network }?.let { isExitBlocked(it, choice.selection) } == true
+    exitScreen(networks, choice)?.let { isExitBlocked(it, choice.on(it.id)) } == true

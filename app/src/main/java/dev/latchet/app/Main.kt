@@ -100,6 +100,8 @@ private fun deleteNetwork(context: Context, id: String): Boolean {
     removeNetwork(prefs, id)
     if (savedNetworks(prefs).isEmpty()) {
         File(context.noBackupFilesDir, "interface").deleteRecursively()
+        // What joins that were cut short left behind.
+        File(context.noBackupFilesDir, "networks").deleteRecursively()
         Connection.vpn.value = Vpn()
     }
     return true
@@ -220,7 +222,10 @@ class Main : ComponentActivity() {
         val others = savedNetworks(prefs).any { it.id != id }
         val leave = Connection.leave.takeIf { others }
         Connection.joinCode.value = null
-        model.forgetNetwork(Connection.vpn, { stopTunnel(app) }, leave?.let { { it(id) } }) { deleteNetwork(app, id) }
+        model.forgetNetwork(Connection.vpn, { stopTunnel(app) }, leave?.let { { it(id) } }) {
+            Starting.ended(id)
+            deleteNetwork(app, id)
+        }
     }
 
     private fun sign() {
@@ -717,6 +722,7 @@ class Main : ComponentActivity() {
             is ExitState.Withdrawn -> stringResource(R.string.exit_withdrawn_status, exit.name) to true
             ExitState.Missing -> stringResource(R.string.exit_missing) to true
             ExitState.Lost -> stringResource(R.string.exit_lost) to true
+            ExitState.Forgotten -> stringResource(R.string.exit_forgotten) to true
             ExitState.Waiting -> when {
                 !picker -> stringResource(R.string.exit_waiting)
                 selection == ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto)

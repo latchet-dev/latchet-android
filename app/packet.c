@@ -88,6 +88,26 @@ void JNI(remove)(JNIEnv *env, jobject self, jlong handle, jobject node) {
     latchet_packet_remove(ctx->handle, node_handle(env, node), NULL);
 }
 
+static int32_t with_dir(JNIEnv *env, jlong handle, jstring dir,
+                        int32_t (*call)(latchet_packet, const char *, char **)) {
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
+    const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
+    if (!path) return LATCHET_ERROR;
+    int32_t result = call(ctx->handle, path, NULL);
+    (*env)->ReleaseStringUTFChars(env, dir, path);
+    return result;
+}
+
+jboolean JNI(reserve)(JNIEnv *env, jobject self, jlong handle, jstring dir) {
+    (void)self;
+    return with_dir(env, handle, dir, latchet_packet_reserve) == LATCHET_OK;
+}
+
+void JNI(release)(JNIEnv *env, jobject self, jlong handle, jstring dir) {
+    (void)self;
+    with_dir(env, handle, dir, latchet_packet_release);
+}
+
 void JNI(setTarget)(JNIEnv *env, jobject self, jlong handle, jint tun_fd, jbyteArray dns) {
     (void)self;
     if (handle == 0) return;
@@ -111,14 +131,14 @@ void JNI(setTarget)(JNIEnv *env, jobject self, jlong handle, jint tun_fd, jbyteA
     pthread_mutex_unlock(&ctx->lock);
 }
 
-jboolean JNI(chooseExit)(JNIEnv *env, jobject self, jlong handle, jobject node, jstring router) {
+jboolean JNI(chooseExit)(JNIEnv *env, jobject self, jlong handle, jstring dir, jstring router) {
     (void)self;
     packet_context *ctx = (packet_context *)(intptr_t)handle;
     const char *key = router ? (*env)->GetStringUTFChars(env, router, NULL) : NULL;
     if (router && !key) return JNI_FALSE;
-    int32_t result = node
-        ? latchet_packet_choose_exit(ctx->handle, node_handle(env, node), key, NULL)
-        : latchet_packet_set_exit(ctx->handle, key, NULL);
+    const char *path = dir ? (*env)->GetStringUTFChars(env, dir, NULL) : NULL;
+    int32_t result = dir && !path ? LATCHET_ERROR : latchet_packet_choose_exit(ctx->handle, path, key, NULL);
+    if (path) (*env)->ReleaseStringUTFChars(env, dir, path);
     if (key) (*env)->ReleaseStringUTFChars(env, router, key);
     return result == LATCHET_OK ? JNI_TRUE : JNI_FALSE;
 }

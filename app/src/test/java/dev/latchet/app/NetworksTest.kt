@@ -3,9 +3,12 @@ package dev.latchet.app
 import android.content.SharedPreferences
 import dev.latchet.Peer
 import dev.latchet.PeerStatus
+import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
 
 class NetworksTest {
     private val prefs = MemoryPrefs()
@@ -40,7 +43,12 @@ class NetworksTest {
         saveNetwork(prefs, studio)
         assertEquals(listOf(home, studio), savedNetworks(prefs))
 
-        // An exit node goes with its network.
+        // The exit node stays on without its network, and the next one to get its directory does not take it over.
+        removeNetwork(prefs, "2")
+        assertEquals(ExitChoice(FORGOTTEN_NETWORK, ExitSelection.Auto), readExitChoice(prefs))
+        saveNetwork(prefs, home)
+        assertEquals(ExitSelection.None, readExitChoice(prefs).on("2"))
+        writeExitChoice(prefs, ExitChoice("2"))
         removeNetwork(prefs, "2")
         assertEquals(ExitChoice(), readExitChoice(prefs))
         removeNetwork(prefs, FIRST_NETWORK)
@@ -48,10 +56,15 @@ class NetworksTest {
     }
 
     @Test fun everyNetworkHasADirectoryOfItsOwn() {
-        assertEquals(FIRST_NETWORK, freeNetwork(emptyList()))
-        assertEquals("2", freeNetwork(listOf(FIRST_NETWORK)))
-        assertEquals("3", freeNetwork(listOf(FIRST_NETWORK, "2", "4")))
-        assertEquals(FIRST_NETWORK, freeNetwork(listOf("2")))
+        fun free(vararg taken: String, used: Set<String> = emptySet()) = freeNetwork(taken.toList()) { it in used }
+        assertEquals(FIRST_NETWORK, free())
+        assertEquals("2", free(FIRST_NETWORK))
+        assertEquals("3", free(FIRST_NETWORK, "2", "4"))
+        assertEquals(FIRST_NETWORK, free("2"))
+        // What an earlier attempt left behind is not used again and does not stop the next one.
+        assertEquals("3", free(FIRST_NETWORK, used = setOf("2")))
+        assertEquals("3", free("2", used = setOf(FIRST_NETWORK, "2")))
+        assertEquals(FIRST_NETWORK, free(used = setOf(FIRST_NETWORK)))
         assertEquals(File("/base/node"), networkDir(File("/base"), FIRST_NETWORK))
         assertEquals(File("/base/networks/2"), networkDir(File("/base"), "2"))
     }
@@ -100,6 +113,68 @@ class NetworksTest {
         assertFalse(vpnExitBlocked(listOf(first, lost), ExitChoice()))
     }
 
+    @Test fun theExitNodeOfAForgottenNetworkHoldsTraffic() {
+        val gateway = PeerStatus(Peer(name = "gw", key = "aa", ip6 = "", tags = emptyList()), true, null, null)
+        val networks = listOf(Screen(Phase.CONNECTED, peers = listOf(gateway), exits = listOf("gw")))
+        val choice = ExitChoice(FORGOTTEN_NETWORK, ExitSelection.Auto)
+        val screen = checkNotNull(exitScreen(networks, choice))
+        assertEquals(ExitState.Forgotten, exitState(screen, choice.on(screen.id)))
+        assertTrue(vpnExitBlocked(networks, choice))
+        assertEquals(R.string.notify_exit_blocked, notificationText(networks, choice))
+        assertEquals(R.string.exit_forgotten, exitDiagnostic(screen, choice.on(screen.id))?.hintRes)
+        assertTrue(checkNotNull(exitDiagnostic(screen, choice.on(screen.id))).canTurnOff)
+        assertFalse(vpnExitBlocked(listOf(Screen()), choice))
+    }
+
+    @Test fun networksSavedAtTheSameTimeAreAllKept() = repeat(300) {
+        val prefs = MemoryPrefs()
+        saveNetwork(prefs, studio)
+        val threads = (2..6).map { id -> thread { saveNetwork(prefs, home.copy(id = "$id")) } } +
+            thread { removeNetwork(prefs, FIRST_NETWORK) }
+        threads.forEach { it.join() }
+        assertEquals(setOf("2", "3", "4", "5", "6"), savedNetworks(prefs).map { it.id }.toSet())
+    }
+
+    @Test fun aNetworkThatKeepsFailingIsTriedLessAndLessOften() {
+        assertEquals(listOf(15L, 30, 60, 120, 240, 300, 300), (1..7).map { retryPause(it, "timeout") / 1000 })
+        assertEquals(300_000, retryPause(1, "name_taken"))
+        assertEquals(300_000, retryPause(1, "node_key_in_use"))
+        assertEquals(300_000, retryPause(1000, null))
+    }
+
+    @Test fun theInterfaceIsNotRebuiltForEveryMap() {
+        assertEquals(0, rebuildWait(ageMs = 3_000, refused = false))
+        assertEquals(2_500, rebuildWait(ageMs = 500, refused = false))
+        assertEquals(27_000, rebuildWait(ageMs = 3_000, refused = true))
+    }
+
+    @Test fun aDirectoryIsInUseUntilTheNativeCallEnded() = runBlocking {
+        class Node : AutoCloseable {
+            var closed = false
+            override fun close() { closed = true }
+        }
+        val node = Node()
+        val up = CompletableDeferred<Unit>()
+        val began = CompletableDeferred<Unit>()
+        val attempt = launch {
+            Starting.start("x") { began.complete(Unit); up.await(); node }
+            fail("The attempt was cancelled")
+        }
+        began.await()
+        // The VPN can stop at once, but the network cannot be deleted yet.
+        attempt.cancelAndJoin()
+        assertNull(withTimeoutOrNull(200) { Starting.ended("x") })
+        assertFalse(node.closed)
+        up.complete(Unit)
+        withTimeout(5_000) { Starting.ended("x") }
+        assertTrue(node.closed)
+
+        val next = Node()
+        assertSame(next, Starting.start("x") { next })
+        withTimeout(5_000) { Starting.ended("x") }
+        assertFalse(next.closed)
+    }
+
     @Test fun theTileNamesTheConnectedNetworks() {
         val vpn = Vpn(Phase.CONNECTED, networks = listOf(Screen(Phase.CONNECTED), Screen(Phase.CONNECTED, id = "2")))
         val networks = networkScreens(vpn, listOf(studio, home))
@@ -124,6 +199,13 @@ class NetworksTest {
         )
     }
 
+    @Test fun theInterfaceHoldsBackTrafficWithoutAnyNetwork() {
+        val plan = vpnPlan("100.127.0.1", listOf("100.127.0.0/16"), emptyList(), exiting = true)
+        assertEquals(listOf(Cidr("100.127.0.1", 32)), plan.addresses)
+        assertEquals(listOf(Cidr("100.127.0.0", 16)) + internetRoutes.map { (ip, bits) -> Cidr(ip, bits) }, plan.routes)
+        assertFalse(plan.allowIpv6)
+    }
+
     @Test fun aKeyOfAJoinedNetworkIsRecognized() {
         assertTrue(alreadyJoined(listOf(studio, home), "Home-7."))
         assertFalse(alreadyJoined(listOf(studio, home), "home-8"))
@@ -139,7 +221,7 @@ class NetworksTest {
 }
 
 private class MemoryPrefs : SharedPreferences {
-    private val values = mutableMapOf<String, Any?>()
+    private val values = ConcurrentHashMap<String, Any>()
 
     override fun getAll(): Map<String, *> = values.toMap()
     override fun getString(key: String, default: String?) = values[key] as String? ?: default
@@ -148,7 +230,7 @@ private class MemoryPrefs : SharedPreferences {
     override fun getLong(key: String, default: Long) = values[key] as Long? ?: default
     override fun getFloat(key: String, default: Float) = values[key] as Float? ?: default
     override fun getBoolean(key: String, default: Boolean) = values[key] as Boolean? ?: default
-    override fun contains(key: String) = key in values
+    override fun contains(key: String) = values.containsKey(key)
     override fun registerOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
     override fun unregisterOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
 
