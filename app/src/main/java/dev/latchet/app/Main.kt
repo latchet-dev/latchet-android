@@ -159,7 +159,7 @@ class Main : ComponentActivity() {
 
     private fun connect() {
         join.close()
-        go(Route.Home)
+        if (shouldReturnHomeOnConnect(model.route, join.pending != null)) go(Route.Home)
         Connection.screen.value = Connection.screen.value.copy(phase = Phase.CONNECTING)
         Connection.key = join.pending?.key
         Connection.requestedName = join.pending?.name
@@ -275,7 +275,7 @@ class Main : ComponentActivity() {
                     if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
                     else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.exit, snack)
                 }
-                is Route.Peer -> PeerPage(screen, current.key, snack)
+                is Route.Peer -> PeerPage(screen, current.key, saved.name.isNotEmpty(), snack)
                 Route.ExitNode -> ExitNodePage(screen, saved.exit, snack)
                 Route.Diagnose -> Diagnose(screen, snack)
                 Route.Sign -> Sign()
@@ -868,7 +868,7 @@ class Main : ComponentActivity() {
                     headlineContent = { Text(peer.peer.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text(summary(peer, ::getString)) },
                     leadingContent = { Avatar(peer) },
-                    modifier = Modifier.clickable { go(Route.Peer(peer.peer.key)) }.animateItem(),
+                    modifier = Modifier.clickable { model.openPeer(peer) }.animateItem(),
                 )
             }
         }
@@ -897,8 +897,18 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun PeerPage(screen: Screen, key: String, snack: SnackbarHostState) {
-        val peer = screen.peers.firstOrNull { it.peer.key == key }
+    private fun PeerPage(screen: Screen, key: String, hasSavedNetwork: Boolean, snack: SnackbarHostState) {
+        val livePeer = screen.peers.firstOrNull { it.peer.key == key }
+        LaunchedEffect(key, livePeer) {
+            if (livePeer != null) model.syncPeerSnapshot(screen.peers)
+        }
+        val pageState = resolvePeerPageState(
+            key = key,
+            screen = screen,
+            snapshot = model.peerSnapshot,
+            hasSavedNetwork = hasSavedNetwork,
+        )
+        val title = peerTitle(pageState, stringResource(R.string.node))
         val copy = Copier(snack)
         val probeState = model.peerProbe
         val active = probeState.key == key
@@ -909,23 +919,103 @@ class Main : ComponentActivity() {
         val run: () -> Unit = {
             if (model.startProbe(key, Connection.node)) keyboard?.hide()
         }
-        Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(peer?.peer?.name.orEmpty(), { go(Route.Home) }) }) { padding ->
-            if (peer == null) return@Scaffold
+        Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(title, { go(Route.Home) }) }) { padding ->
             LazyColumn(
                 contentPadding = padding,
                 modifier = Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
             ) {
-                item {
-                    Detail(R.string.state, stringResource(when {
-                        peer.online -> R.string.online
-                        peer.paused -> R.string.paused
-                        else -> R.string.peer_offline
-                    }))
+                when (pageState) {
+                    is PeerPageState.Live -> {
+                        val peer = pageState.peer
+                        item {
+                            Detail(R.string.state, stringResource(when {
+                                peer.online -> R.string.online
+                                peer.paused -> R.string.paused
+                                else -> R.string.peer_offline
+                            }))
+                        }
+                        if (peer.online && peer.path != null) item { Detail(R.string.path, pathText(peer.path, ::getString)) }
+                        if (peer.online && peer.rttMs != null) item { Detail(R.string.latency, getString(R.string.ms, peer.rttMs)) }
+                        if (peer.peer.ip6.isNotEmpty()) item { Detail(R.string.address, peer.peer.ip6, R.string.copy_address) { copy(peer.peer.ip6) } }
+                        if (peer.peer.tags.isNotEmpty()) item { Detail(R.string.tags, peer.peer.tags.joinToString(", ")) }
+                    }
+                    is PeerPageState.Fallback -> {
+                        item(key = "peer_fallback_notice") {
+                            val noticeTitle = when (pageState.kind) {
+                                PeerFallbackKind.DISCONNECTED ->
+                                    if (screen.phase == Phase.STOPPING) R.string.stopping else R.string.offline
+                                PeerFallbackKind.RECONNECTING ->
+                                    if (reconnectCause(screen.code) != null) R.string.reconnecting else R.string.connecting
+                                PeerFallbackKind.UNAVAILABLE -> R.string.peer_unavailable_title
+                            }
+                            val noticeBody = when (pageState.kind) {
+                                PeerFallbackKind.DISCONNECTED ->
+                                    if (screen.phase == Phase.ERROR) stringResource(failure(screen.code))
+                                    else stringResource(R.string.peer_disconnected_notice)
+                                PeerFallbackKind.RECONNECTING ->
+                                    stringResource(reconnectCause(screen.code) ?: R.string.peer_reconnecting_notice)
+                                PeerFallbackKind.UNAVAILABLE ->
+                                    stringResource(R.string.peer_unavailable_notice)
+                            }
+                            val showErrorColor = pageState.kind == PeerFallbackKind.DISCONNECTED && screen.phase == Phase.ERROR
+                            val busy = pageState.kind == PeerFallbackKind.RECONNECTING || screen.phase == Phase.STOPPING
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            ) {
+                                Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+                                    Text(
+                                        stringResource(noticeTitle),
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Text(
+                                        noticeBody,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (showErrorColor) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(top = 12.dp),
+                                    ) {
+                                        if (pageState.canReconnect) {
+                                            Button(
+                                                onClick = { prepare(null) },
+                                                enabled = !model.forgetting,
+                                            ) {
+                                                Text(stringResource(R.string.reconnect))
+                                            }
+                                            TextButton(onClick = { go(Route.Home) }) {
+                                                Text(stringResource(R.string.back_to_devices))
+                                            }
+                                        } else {
+                                            FilledTonalButton(onClick = { go(Route.Home) }) {
+                                                Text(stringResource(R.string.back_to_devices))
+                                            }
+                                        }
+                                    }
+                                }
+                                if (busy) {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth().height(4.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    )
+                                }
+                            }
+                        }
+                        val snapshot = pageState.snapshot
+                        if (snapshot != null) {
+                            if (snapshot.peer.ip6.isNotEmpty()) {
+                                item { Detail(R.string.address, snapshot.peer.ip6, R.string.copy_address) { copy(snapshot.peer.ip6) } }
+                            }
+                            if (snapshot.peer.tags.isNotEmpty()) {
+                                item { Detail(R.string.tags, snapshot.peer.tags.joinToString(", ")) }
+                            }
+                        }
+                    }
                 }
-                if (peer.online && peer.path != null) item { Detail(R.string.path, pathText(peer.path, ::getString)) }
-                if (peer.online && peer.rttMs != null) item { Detail(R.string.latency, getString(R.string.ms, peer.rttMs)) }
-                if (peer.peer.ip6.isNotEmpty()) item { Detail(R.string.address, peer.peer.ip6, R.string.copy_address) { copy(peer.peer.ip6) } }
-                if (peer.peer.tags.isNotEmpty()) item { Detail(R.string.tags, peer.peer.tags.joinToString(", ")) }
                 item { Subheader(R.string.test_port) }
                 item {
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Top) {

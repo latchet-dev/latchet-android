@@ -145,4 +145,10 @@
     <string name="paste_key">Paste key</string>
     <string name="clear_key">Clear</string>
     <string name="copy_address">Copy address</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="back_to_devices">Back to devices</string>
+    <string name="peer_disconnected_notice">VPN is off. Reconnect to see live status for this device.</string>
+    <string name="peer_reconnecting_notice">Reconnecting to the VPN. Live details will return once connected.</string>
+    <string name="peer_unavailable_title">Device unavailable</string>
+    <string name="peer_unavailable_notice">This device is no longer visible in this network. It may have been removed or hidden by access rules.</string>
 </resources>

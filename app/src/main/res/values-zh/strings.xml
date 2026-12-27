@@ -145,4 +145,10 @@
     <string name="paste_key">粘贴密钥</string>
     <string name="clear_key">清除</string>
     <string name="copy_address">复制地址</string>
+    <string name="reconnect">重新连接</string>
+    <string name="back_to_devices">返回设备列表</string>
+    <string name="peer_disconnected_notice">VPN 已断开。重新连接后可查看这台设备的实时状态。</string>
+    <string name="peer_reconnecting_notice">正在重新连接 VPN。连接恢复后将显示实时信息。</string>
+    <string name="peer_unavailable_title">设备不可用</string>
+    <string name="peer_unavailable_notice">当前网络中已看不到这台设备。它可能已被移除，或被访问规则隐藏。</string>
 </resources>

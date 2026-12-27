@@ -3,6 +3,8 @@ package dev.latchet.app
 import android.app.Activity
 import android.content.Context
 import dev.latchet.LatchetException
+import dev.latchet.Peer
+import dev.latchet.PeerStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -374,6 +376,237 @@ class MainViewModelTest {
             model.forgetNetwork(screens, stop = {}, delete = { true })
             assertNull(model.problem)
             assertEquals(PeerFilter(), model.peerFilter)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun peerSnapshotRetainsAcrossDisconnectAndResetsOnRouteChange() {
+        val model = MainViewModel()
+        val peerA = PeerStatus(
+            peer = Peer(key = "peer-a", name = "studio-mac", ip6 = "fd00::1", tags = listOf("dev", "ssh")),
+            online = true,
+            path = "direct",
+            rttMs = 12L,
+        )
+        val peerAUpdated = peerA.copy(
+            peer = peerA.peer.copy(name = "studio-mac-pro", tags = listOf("prod")),
+            rttMs = 8L,
+        )
+        val peerB = PeerStatus(
+            peer = Peer(key = "peer-b", name = "build-box", ip6 = "fd00::2"),
+            online = true,
+            path = "relay",
+            rttMs = 35L,
+        )
+
+        model.openPeer(peerA)
+        assertEquals(Route.Peer("peer-a"), model.route)
+        assertEquals(peerA, model.peerSnapshot)
+
+        // Live peer list updates refresh the cached snapshot.
+        model.syncPeerSnapshot(listOf(peerAUpdated, peerB))
+        assertEquals(peerAUpdated, model.peerSnapshot)
+
+        // Disconnect clears screen.peers, but the cached snapshot stays intact.
+        model.syncPeerSnapshot(emptyList())
+        assertEquals(peerAUpdated, model.peerSnapshot)
+
+        // Re-navigating to the same peer preserves the snapshot.
+        model.go(Route.Peer("peer-a"))
+        assertEquals(peerAUpdated, model.peerSnapshot)
+
+        // Switching to a different peer clears the previous snapshot until synced.
+        model.go(Route.Peer("peer-b"))
+        assertNull(model.peerSnapshot)
+        model.syncPeerSnapshot(listOf(peerB))
+        assertEquals(peerB, model.peerSnapshot)
+
+        // Leaving Route.Peer clears the snapshot.
+        model.go(Route.Home)
+        assertNull(model.peerSnapshot)
+        model.syncPeerSnapshot(listOf(peerA))
+        assertNull(model.peerSnapshot)
+    }
+
+    @Test fun resolvePeerPageStateDistinguishesLiveDisconnectedReconnectingAndUnavailable() {
+        val peer = PeerStatus(
+            peer = Peer(key = "peer-1", name = "studio-mac", ip6 = "fd00::1", tags = listOf("ssh")),
+            online = true,
+            path = "direct",
+            rttMs = 15L,
+        )
+        val otherPeer = PeerStatus(
+            peer = Peer(key = "peer-2", name = "other-box", ip6 = "fd00::2"),
+            online = true,
+            path = "relay",
+            rttMs = 40L,
+        )
+
+        // Live peer data takes precedence.
+        val live = resolvePeerPageState(
+            key = "peer-1",
+            screen = Screen(phase = Phase.CONNECTED, peers = listOf(peer)),
+            snapshot = null,
+            hasSavedNetwork = true,
+        )
+        assertEquals(PeerPageState.Live(peer), live)
+        assertEquals("studio-mac", peerTitle(live, "Device"))
+
+        // VPN offline with saved network shows disconnected fallback with Reconnect enabled.
+        val disconnected = resolvePeerPageState(
+            key = "peer-1",
+            screen = Screen(phase = Phase.OFFLINE, peers = emptyList()),
+            snapshot = peer,
+            hasSavedNetwork = true,
+        )
+        assertEquals(
+            PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.DISCONNECTED, canReconnect = true),
+            disconnected,
+        )
+        assertEquals("studio-mac", peerTitle(disconnected, "Device"))
+
+        // Transient VPN error with saved network still allows Reconnect.
+        val transientError = resolvePeerPageState(
+            key = "peer-1",
+            screen = Screen(phase = Phase.ERROR, code = "timeout", peers = emptyList()),
+            snapshot = peer,
+            hasSavedNetwork = true,
+        )
+        assertEquals(
+            PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.DISCONNECTED, canReconnect = true),
+            transientError,
+        )
+
+        // Errors requiring forget hide Reconnect.
+        for (code in listOf("node_removed", "node_expired")) {
+            val mustForget = resolvePeerPageState(
+                key = "peer-1",
+                screen = Screen(phase = Phase.ERROR, code = code, peers = emptyList()),
+                snapshot = peer,
+                hasSavedNetwork = true,
+            )
+            assertEquals(
+                PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.DISCONNECTED, canReconnect = false),
+                mustForget,
+            )
+        }
+
+        // Forgotten network hides Reconnect.
+        val noSaved = resolvePeerPageState(
+            key = "peer-1",
+            screen = Screen(phase = Phase.OFFLINE, peers = emptyList()),
+            snapshot = peer,
+            hasSavedNetwork = false,
+        )
+        assertEquals(
+            PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.DISCONNECTED, canReconnect = false),
+            noSaved,
+        )
+
+        // Stopping VPN is not idle, so Reconnect stays hidden.
+        val stopping = resolvePeerPageState(
+            key = "peer-1",
+            screen = Screen(phase = Phase.STOPPING, peers = emptyList()),
+            snapshot = peer,
+            hasSavedNetwork = true,
+        )
+        assertEquals(
+            PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.DISCONNECTED, canReconnect = false),
+            stopping,
+        )
+
+        // Reconnecting VPN shows RECONNECTING fallback without Reconnect button.
+        val reconnecting = resolvePeerPageState(
+            key = "peer-1",
+            screen = Screen(phase = Phase.CONNECTING, peers = emptyList()),
+            snapshot = peer,
+            hasSavedNetwork = true,
+        )
+        assertEquals(
+            PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.RECONNECTING, canReconnect = false),
+            reconnecting,
+        )
+
+        // Connected VPN where peer is missing shows UNAVAILABLE fallback without Reconnect button.
+        val unavailable = resolvePeerPageState(
+            key = "peer-1",
+            screen = Screen(phase = Phase.CONNECTED, peers = listOf(otherPeer)),
+            snapshot = peer,
+            hasSavedNetwork = true,
+        )
+        assertEquals(
+            PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.UNAVAILABLE, canReconnect = false),
+            unavailable,
+        )
+
+        // Mismatched snapshot key is ignored and title falls back to generic label.
+        val noMatch = resolvePeerPageState(
+            key = "peer-1",
+            screen = Screen(phase = Phase.OFFLINE, peers = emptyList()),
+            snapshot = otherPeer,
+            hasSavedNetwork = true,
+        )
+        assertEquals(
+            PeerPageState.Fallback(snapshot = null, kind = PeerFallbackKind.DISCONNECTED, canReconnect = true),
+            noMatch,
+        )
+        assertEquals("Device", peerTitle(noMatch, "Device"))
+    }
+
+    @Test fun reconnectWithoutPendingJoinStaysOnPeerRoute() {
+        assertFalse(shouldReturnHomeOnConnect(Route.Peer("peer-1"), hasPendingJoin = false))
+        assertTrue(shouldReturnHomeOnConnect(Route.Peer("peer-1"), hasPendingJoin = true))
+        assertTrue(shouldReturnHomeOnConnect(Route.Home, hasPendingJoin = false))
+        assertTrue(shouldReturnHomeOnConnect(Route.Sign, hasPendingJoin = true))
+        assertTrue(shouldReturnHomeOnConnect(Route.Scan, hasPendingJoin = false))
+    }
+
+    @Test fun offlineProbeProducesDialOffWhileSnapshotIsPreserved() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { 0L },
+        )
+        val peer = PeerStatus(
+            peer = Peer(key = "peer-1", name = "studio-mac", ip6 = "fd00::1", tags = listOf("ssh")),
+            online = true,
+            path = "direct",
+            rttMs = 10L,
+        )
+        try {
+            model.openPeer(peer)
+            model.updatePort("peer-1", "22")
+
+            // VPN drops and peers list empties.
+            val disconnectedScreen = Screen(phase = Phase.OFFLINE, peers = emptyList())
+            model.syncPeerSnapshot(disconnectedScreen.peers)
+
+            // Snapshot remains available for fallback rendering.
+            val fallback = resolvePeerPageState(
+                key = "peer-1",
+                screen = disconnectedScreen,
+                snapshot = model.peerSnapshot,
+                hasSavedNetwork = true,
+            )
+            assertEquals(
+                PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.DISCONNECTED, canReconnect = true),
+                fallback,
+            )
+
+            // Probing while disconnected (null dial) yields R.string.dial_off without losing snapshot.
+            assertFalse(model.startProbeWith("peer-1", null))
+            assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.outcome)
+            assertEquals(peer, model.peerSnapshot)
+
+            // Probing when tunnel closes mid-flight also yields R.string.dial_off.
+            assertTrue(model.startProbeWith("peer-1") { _, _ ->
+                throw LatchetException(1, "not_running", "stopped", "")
+            })
+            assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.outcome)
+            assertEquals(peer, model.peerSnapshot)
         } finally {
             scope.cancel()
         }
