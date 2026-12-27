@@ -1,5 +1,6 @@
 package dev.latchet.app
 
+import android.view.Surface
 import dev.latchet.NativeEvent
 import dev.latchet.Peer
 import dev.latchet.PeerStatus
@@ -1082,5 +1083,124 @@ class StateTest {
         assertEquals(listOf(Cidr("100.127.0.1", 32)), exiting.addresses)
         assertFalse(exiting.routes.any { ':' in it.address })
         assertFalse(exiting.allowIpv6)
+    }
+
+    @Test fun cameraDisplayOrientationComputesUprightRotationAcrossOrientations() {
+        assertEquals(0, displayRotationDegrees(Surface.ROTATION_0))
+        assertEquals(90, displayRotationDegrees(Surface.ROTATION_90))
+        assertEquals(180, displayRotationDegrees(Surface.ROTATION_180))
+        assertEquals(270, displayRotationDegrees(Surface.ROTATION_270))
+
+        // Standard rear phone camera (90-degree sensor orientation).
+        assertEquals(90, cameraDisplayOrientation(90, displayRotationDegrees(Surface.ROTATION_0)))
+        assertEquals(0, cameraDisplayOrientation(90, displayRotationDegrees(Surface.ROTATION_90)))
+        assertEquals(270, cameraDisplayOrientation(90, displayRotationDegrees(Surface.ROTATION_180)))
+        assertEquals(180, cameraDisplayOrientation(90, displayRotationDegrees(Surface.ROTATION_270)))
+
+        // Landscape-native tablet rear camera (0-degree sensor orientation).
+        assertEquals(0, cameraDisplayOrientation(0, displayRotationDegrees(Surface.ROTATION_0)))
+        assertEquals(270, cameraDisplayOrientation(0, displayRotationDegrees(Surface.ROTATION_90)))
+        assertEquals(180, cameraDisplayOrientation(0, displayRotationDegrees(Surface.ROTATION_180)))
+        assertEquals(90, cameraDisplayOrientation(0, displayRotationDegrees(Surface.ROTATION_270)))
+
+        // Rear camera mounted at 270 degrees (e.g. reverse-mounted sensor).
+        assertEquals(270, cameraDisplayOrientation(270, displayRotationDegrees(Surface.ROTATION_0)))
+        assertEquals(180, cameraDisplayOrientation(270, displayRotationDegrees(Surface.ROTATION_90)))
+
+        // Front-facing fallback camera mirrors the display rotation.
+        assertEquals(90, cameraDisplayOrientation(270, displayRotationDegrees(Surface.ROTATION_0), frontFacing = true))
+        assertEquals(0, cameraDisplayOrientation(270, displayRotationDegrees(Surface.ROTATION_90), frontFacing = true))
+    }
+
+    @Test fun previewLayoutSizePreservesAspectRatioWithoutStretching() {
+        // Tall portrait phone (1080x2400) with 16:9 sensor (1920x1080) rotated 90 degrees -> oriented 1080x1920.
+        val tallPortrait = previewLayoutSize(
+            viewportWidth = 1080,
+            viewportHeight = 2400,
+            previewWidth = 1920,
+            previewHeight = 1080,
+            displayOrientation = 90,
+        )
+        assertEquals(PreviewSize(1350, 2400), tallPortrait)
+        assertEquals(1080.0 / 1920.0, tallPortrait.width.toDouble() / tallPortrait.height.toDouble(), 0.001)
+
+        // Landscape phone (2400x1080) with 16:9 sensor (1920x1080) at 0 degrees -> oriented 1920x1080.
+        val landscape = previewLayoutSize(
+            viewportWidth = 2400,
+            viewportHeight = 1080,
+            previewWidth = 1920,
+            previewHeight = 1080,
+            displayOrientation = 0,
+        )
+        assertEquals(PreviewSize(2400, 1350), landscape)
+        assertEquals(1920.0 / 1080.0, landscape.width.toDouble() / landscape.height.toDouble(), 0.001)
+
+        // Square split-screen window (1200x1200) with 4:3 sensor (1600x1200) at 270 degrees -> oriented 1200x1600.
+        val splitScreen = previewLayoutSize(
+            viewportWidth = 1200,
+            viewportHeight = 1200,
+            previewWidth = 1600,
+            previewHeight = 1200,
+            displayOrientation = 270,
+        )
+        assertEquals(PreviewSize(1200, 1600), splitScreen)
+        assertEquals(1200.0 / 1600.0, splitScreen.width.toDouble() / splitScreen.height.toDouble(), 0.001)
+
+        // Zero preview dimensions fall back safely to the viewport size.
+        assertEquals(PreviewSize(1080, 1920), previewLayoutSize(1080, 1920, 0, 0, 90))
+    }
+
+    @Test fun choosePreviewSizeMatchesOrientedViewportAspectRatio() {
+        val supported = listOf(
+            PreviewSize(320, 240),
+            PreviewSize(1280, 960),
+            PreviewSize(1600, 1200),
+            PreviewSize(1280, 720),
+            PreviewSize(1920, 1080),
+            PreviewSize(3840, 2160),
+        )
+
+        // Portrait 9:16 phone (1080x1920) at 90 degrees prefers 1920x1080 over 4:3 and 4K sizes.
+        assertEquals(PreviewSize(1920, 1080), choosePreviewSize(supported, 1080, 1920, 90))
+
+        // Landscape 4:3 tablet (1600x1200) at 0 degrees picks 1600x1200 over 16:9 sizes.
+        assertEquals(PreviewSize(1600, 1200), choosePreviewSize(supported, 1600, 1200, 0))
+
+        // Portrait 3:4 split-screen (900x1200) at 270 degrees picks 1600x1200 (oriented 1200x1600 = 3:4).
+        assertEquals(PreviewSize(1600, 1200), choosePreviewSize(supported, 900, 1200, 270))
+
+        // Falls back to available sizes when all supported resolutions are small.
+        assertEquals(
+            PreviewSize(320, 180),
+            choosePreviewSize(listOf(PreviewSize(320, 240), PreviewSize(320, 180)), 1080, 1920, 90),
+        )
+
+        // Empty list returns null.
+        assertNull(choosePreviewSize(emptyList(), 1080, 1920, 90))
+    }
+
+    @Test fun scanActionKeepsScannerOpenForStrayQrCodesAndExitsForValidOrUnavailable() {
+        assertEquals(
+            ScanAction.Accept("latchet1.payload"),
+            scanAction(ScanResult.Decoded("  latchet1.payload\n")),
+        )
+        assertEquals(
+            ScanAction.Accept("latchet1_token"),
+            scanAction(ScanResult.Decoded("latchet1_token")),
+        )
+        assertEquals(
+            ScanAction.Stay(R.string.scan_not_join_qr),
+            scanAction(ScanResult.Decoded("https://example.com/private-secret")),
+        )
+        assertEquals(
+            ScanAction.ExitWithError(R.string.camera_unavailable),
+            scanAction(ScanResult.Unavailable),
+        )
+
+        // Invalid scan cooldown throttles repeated stray frames for 1.5s.
+        assertTrue(shouldNotifyInvalidScan(nowMs = 1_000L, lastNotifiedMs = null))
+        assertFalse(shouldNotifyInvalidScan(nowMs = 1_500L, lastNotifiedMs = 1_000L))
+        assertFalse(shouldNotifyInvalidScan(nowMs = 2_499L, lastNotifiedMs = 1_000L))
+        assertTrue(shouldNotifyInvalidScan(nowMs = 2_500L, lastNotifiedMs = 1_000L))
     }
 }

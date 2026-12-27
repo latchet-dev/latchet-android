@@ -1,6 +1,7 @@
 package dev.latchet.app
 
 import android.content.SharedPreferences
+import android.view.Surface
 import dev.latchet.NativeEvent
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
@@ -20,8 +21,14 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal const val MAX_JOIN_KEY_INPUT = 16384
+internal const val INVALID_SCAN_COOLDOWN_MS = 1_500L
+internal const val INVALID_SCAN_HINT_MS = 2_500L
 
 internal fun validJoinKey(key: String) = key.startsWith("latchet1.") || key.startsWith("latchet1_")
 
@@ -31,6 +38,102 @@ internal fun joinKeyClipboardInput(text: CharSequence?): String? =
 internal fun scanProblem(outcome: ScanResult): Int? = when (outcome) {
     ScanResult.Unavailable -> R.string.camera_unavailable
     is ScanResult.Decoded -> if (validJoinKey(outcome.text.trim())) null else R.string.invalid
+}
+
+internal sealed interface ScanAction {
+    data class Accept(val key: String) : ScanAction
+    data class Stay(val hintRes: Int) : ScanAction
+    data class ExitWithError(val errorRes: Int) : ScanAction
+}
+
+internal fun scanAction(outcome: ScanResult): ScanAction = when (outcome) {
+    ScanResult.Unavailable -> ScanAction.ExitWithError(R.string.camera_unavailable)
+    is ScanResult.Decoded -> {
+        val key = outcome.text.trim()
+        if (validJoinKey(key)) ScanAction.Accept(key)
+        else ScanAction.Stay(R.string.scan_not_join_qr)
+    }
+}
+
+internal fun shouldNotifyInvalidScan(
+    nowMs: Long,
+    lastNotifiedMs: Long?,
+    cooldownMs: Long = INVALID_SCAN_COOLDOWN_MS,
+): Boolean = lastNotifiedMs == null || nowMs - lastNotifiedMs >= cooldownMs
+
+internal data class PreviewSize(val width: Int, val height: Int)
+
+internal fun displayRotationDegrees(surfaceRotation: Int): Int = when (surfaceRotation) {
+    Surface.ROTATION_90 -> 90
+    Surface.ROTATION_180 -> 180
+    Surface.ROTATION_270 -> 270
+    else -> 0
+}
+
+internal fun cameraDisplayOrientation(
+    sensorOrientation: Int,
+    displayRotationDegrees: Int,
+    frontFacing: Boolean = false,
+): Int = if (frontFacing) {
+    (360 - (sensorOrientation + displayRotationDegrees) % 360) % 360
+} else {
+    (sensorOrientation - displayRotationDegrees + 360) % 360
+}
+
+internal fun choosePreviewSize(
+    supported: List<PreviewSize>,
+    viewportWidth: Int,
+    viewportHeight: Int,
+    displayOrientation: Int,
+): PreviewSize? {
+    val valid = supported.filter { it.width > 0 && it.height > 0 }
+    if (valid.isEmpty()) return null
+    if (viewportWidth <= 0 || viewportHeight <= 0) return valid.first()
+
+    val rotated = displayOrientation % 180 != 0
+    val targetRatio = viewportWidth.toDouble() / viewportHeight.toDouble()
+    val preferred = valid.filter { min(it.width, it.height) >= 480 && max(it.width, it.height) <= 1920 }
+    val pool = preferred.ifEmpty { valid }
+
+    fun aspectError(size: PreviewSize): Double {
+        val orientedWidth = if (rotated) size.height else size.width
+        val orientedHeight = if (rotated) size.width else size.height
+        return abs(orientedWidth.toDouble() / orientedHeight.toDouble() - targetRatio)
+    }
+
+    val bestError = pool.minOf(::aspectError)
+    return pool
+        .filter { aspectError(it) <= bestError + 0.05 }
+        .maxWithOrNull(compareBy<PreviewSize> { it.width.toLong() * it.height.toLong() }.thenBy { -aspectError(it) })
+}
+
+internal fun previewLayoutSize(
+    viewportWidth: Int,
+    viewportHeight: Int,
+    previewWidth: Int,
+    previewHeight: Int,
+    displayOrientation: Int,
+): PreviewSize {
+    if (viewportWidth <= 0 || viewportHeight <= 0) {
+        return PreviewSize(viewportWidth.coerceAtLeast(0), viewportHeight.coerceAtLeast(0))
+    }
+    if (previewWidth <= 0 || previewHeight <= 0) {
+        return PreviewSize(viewportWidth, viewportHeight)
+    }
+    val rotated = displayOrientation % 180 != 0
+    val orientedWidth = if (rotated) previewHeight else previewWidth
+    val orientedHeight = if (rotated) previewWidth else previewHeight
+    return if (viewportWidth.toLong() * orientedHeight.toLong() > viewportHeight.toLong() * orientedWidth.toLong()) {
+        val scaledHeight = ((viewportWidth.toDouble() * orientedHeight) / orientedWidth)
+            .roundToInt()
+            .coerceAtLeast(viewportHeight)
+        PreviewSize(viewportWidth, scaledHeight)
+    } else {
+        val scaledWidth = ((viewportHeight.toDouble() * orientedWidth) / orientedHeight)
+            .roundToInt()
+            .coerceAtLeast(viewportWidth)
+        PreviewSize(scaledWidth, viewportHeight)
+    }
 }
 
 internal fun showCameraSettings(error: Int?): Boolean = error == R.string.camera

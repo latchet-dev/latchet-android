@@ -31,6 +31,7 @@
     <string name="forget_hint">这台设备会退出网络，之后要用需要重新加入。</string>
     <string name="forget_hint_active">这会断开 VPN 并让这台设备退出网络，之后要用需要重新加入。</string>
     <string name="aim">对准二维码</string>
+    <string name="scan_not_join_qr">不是 Latchet 加入二维码</string>
     <string name="invalid">这不是加入密钥。加入密钥以 latchet1 开头。</string>
     <string name="forget_failed">没能删除这台设备上保存的网络，请重试。</string>
     <string name="join_action">加入</string>
