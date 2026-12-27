@@ -1,10 +1,16 @@
 package dev.latchet.app
 
+import android.Manifest
 import android.app.*
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -51,11 +57,13 @@ class Tunnel : VpnService() {
     companion object {
         private const val NOTIFY_VPN_ID = 1
         private const val NOTIFY_UNENROLLED_ID = 2
+        private const val ALWAYS_ON_RETRY_INITIAL_MS = 2_000L
+        private const val ALWAYS_ON_RETRY_MAX_MS = 30_000L
     }
 
     private var job: Job? = null
     private var lastStartId = 0
-    private var wake: ParcelFileDescriptor? = null
+    @Volatile private var wake: ParcelFileDescriptor? = null
     private val screenInteractive = MutableStateFlow(true)
     private val powerModes = Connection.uiVisible
         .combine(screenInteractive, ::powerMode)
@@ -66,49 +74,36 @@ class Tunnel : VpnService() {
         lastStartId = startId
         val alwaysOn = isAlwaysOn
         val lockdown = isLockdownEnabled
+        if (intent?.action == "stop") {
+            disconnect()
+            return START_NOT_STICKY
+        }
+        if (job != null) {
+            Connection.screen.value = Connection.screen.value.copy(
+                alwaysOn = alwaysOn,
+                lockdown = lockdown,
+            )
+            return if (alwaysOn) START_STICKY else START_NOT_STICKY
+        }
         val nodeDir = File(noBackupFilesDir, "node")
-        val decision = tunnelStartDecision(
-            action = intent?.action,
-            alreadyRunning = job != null,
-            hasJoinKey = Connection.key != null,
-            enrolled = hasEnrolledNode(nodeDir),
-        )
-        val startMode = tunnelStartMode(alwaysOn, decision)
-        when (decision) {
-            TunnelStartDecision.STOP -> {
-                disconnect()
-                return startMode
-            }
-            TunnelStartDecision.IGNORE_ALREADY_RUNNING -> {
-                Connection.screen.value = Connection.screen.value.copy(
-                    alwaysOn = alwaysOn,
-                    lockdown = lockdown,
-                )
-                return startMode
-            }
-            TunnelStartDecision.REJECT_UNENROLLED -> {
-                val manager = ensureNotificationChannel()
-                // Satisfy startForegroundService if triggered via foreground start, then stop cleanly.
-                startForeground(NOTIFY_VPN_ID, notification(R.string.notify_unenrolled, ongoing = false))
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                @Suppress("NotificationPermission")
-                manager.notify(NOTIFY_UNENROLLED_ID, notification(R.string.notify_unenrolled, ongoing = false))
-                stopSelf(startId)
-                return startMode
-            }
-            TunnelStartDecision.START -> Unit
+        if (Connection.key == null && !hasEnrolledNode(nodeDir)) {
+            val manager = ensureNotificationChannel()
+            // Satisfy startForegroundService if triggered via foreground start, then stop cleanly.
+            startForeground(NOTIFY_VPN_ID, notification(R.string.notify_unenrolled, ongoing = false))
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            notifyIfPermitted(manager, NOTIFY_UNENROLLED_ID, notification(R.string.notify_unenrolled, ongoing = false))
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
         val manager = ensureNotificationChannel()
         manager.cancel(NOTIFY_UNENROLLED_ID)
         startForeground(NOTIFY_VPN_ID, notification(R.string.notify))
-        val key = Connection.key
+        var key = Connection.key
         val name = Connection.requestedName ?: key?.let { deviceName(android.os.Build.MODEL) }
         val network = Connection.networkName
         Connection.networkName = null
         Connection.key = null
         Connection.requestedName = null
-        val pipe = ParcelFileDescriptor.createPipe()
-        wake = pipe[1]
         val ui = Connection.screen
         ui.value = ui.value.copy(
             phase = Phase.CONNECTING,
@@ -120,31 +115,67 @@ class Tunnel : VpnService() {
         job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
             var end = Phase.OFFLINE
             var code: String? = null
+            var retryDelayMs = ALWAYS_ON_RETRY_INITIAL_MS
             try {
-                withContext(Dispatchers.IO) {
-                    Latchet.up(key, nodeDir, name).use { node ->
-                        val initialMode = powerMode(Connection.uiVisible.value, screenInteractive.value)
-                        node.setPowerMode(initialMode)
-                        val status = node.status()
-                        val prefs = networkPrefs()
-                        // A server that keeps no panel name leaves the one browser approval gave, if any.
-                        val displayName = status.network?.name
-                            ?: if (key == null) prefs.getString(PREF_DISPLAY_NAME, null) else network
-                        prefs.edit()
-                            .putString(PREF_NAME, status.name)
-                            .putString(PREF_DISPLAY_NAME, displayName)
-                            .putString(PREF_SUFFIX, status.network?.suffix).apply()
-                        serve(node, pipe[0], displayName.orEmpty(), initialMode) { code = it }
+                while (isActive) {
+                    val pipe = ParcelFileDescriptor.createPipe()
+                    wake = pipe[1]
+                    var serveFailure: String? = null
+                    try {
+                        withContext(Dispatchers.IO) {
+                            Latchet.up(key, nodeDir, name).use { node ->
+                                key = null
+                                retryDelayMs = ALWAYS_ON_RETRY_INITIAL_MS
+                                val initialMode = powerMode(Connection.uiVisible.value, screenInteractive.value)
+                                node.setPowerMode(initialMode)
+                                val status = node.status()
+                                val prefs = networkPrefs()
+                                // A server that keeps no panel name leaves the one browser approval gave, if any.
+                                val displayName = status.network?.name
+                                    ?: if (network == null) prefs.getString(PREF_DISPLAY_NAME, null) else network
+                                prefs.edit()
+                                    .putString(PREF_NAME, status.name)
+                                    .putString(PREF_DISPLAY_NAME, displayName)
+                                    .putString(PREF_SUFFIX, status.network?.suffix).apply()
+                                serve(node, pipe[0], displayName.orEmpty(), initialMode) { serveFailure = it }
+                            }
+                        }
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (!isActive) break
+                        val errorCode = (e as? LatchetException)?.code ?: serveFailure
+                        val shouldRetry = isAlwaysOn &&
+                            hasEnrolledNode(nodeDir) &&
+                            failure(errorCode) == R.string.failure
+                        if (!shouldRetry) {
+                            end = Phase.ERROR
+                            code = errorCode
+                            break
+                        }
+                        ui.value = ui.value.copy(
+                            phase = Phase.CONNECTING,
+                            code = errorCode ?: "server_unreachable",
+                            peers = emptyList(),
+                            exits = emptyList(),
+                            exiting = false,
+                            alwaysOn = isAlwaysOn,
+                            lockdown = isLockdownEnabled,
+                        )
+                        waitBeforeAlwaysOnRetry(retryDelayMs)
+                        retryDelayMs = (retryDelayMs * 2).coerceAtMost(ALWAYS_ON_RETRY_MAX_MS)
+                    } finally {
+                        Connection.node = null
+                        pipe[0].close()
+                        if (wake === pipe[1]) {
+                            wake = null
+                        }
+                        pipe[1].close()
                     }
-                }
-            } catch (e: Exception) {
-                if (isActive) {
-                    end = Phase.ERROR
-                    if (e is LatchetException) code = e.code
                 }
             } finally {
                 Connection.node = null
-                pipe[0].close()
                 mainExecutor.execute {
                     unregisterScreenReceiver()
                     wake?.close()
@@ -156,15 +187,15 @@ class Tunnel : VpnService() {
                         peers = emptyList(),
                         exits = emptyList(),
                         exiting = false,
-                        alwaysOn = false,
-                        lockdown = false,
+                        alwaysOn = isAlwaysOn,
+                        lockdown = isLockdownEnabled,
                     )
                     // Without the ID this would also stop a connect request that just arrived.
                     stopSelf(lastStartId)
                 }
             }
         }
-        return startMode
+        return if (alwaysOn) START_STICKY else START_NOT_STICKY
     }
 
     private suspend fun serve(
@@ -200,8 +231,11 @@ class Tunnel : VpnService() {
                 val textRes = notificationText(screen, selection)
                 if (notified.getAndSet(textRes) != textRes) {
                     // Updates the ongoing foreground VPN service notification (ID 1).
-                    @Suppress("NotificationPermission")
-                    getSystemService(NotificationManager::class.java).notify(1, notification(textRes))
+                    notifyIfPermitted(
+                        getSystemService(NotificationManager::class.java),
+                        NOTIFY_VPN_ID,
+                        notification(textRes),
+                    )
                 }
             }
 
@@ -320,6 +354,54 @@ class Tunnel : VpnService() {
         } }
     }
 
+    private suspend fun waitBeforeAlwaysOnRetry(delayMs: Long) {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val hasNetworkNow = connectivity?.activeNetwork?.let { net ->
+            val caps = connectivity.getNetworkCapabilities(net)
+            caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        } == true
+        if (connectivity == null || hasNetworkNow) {
+            delay(delayMs)
+            return
+        }
+        val available = CompletableDeferred<Unit>()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                available.complete(Unit)
+            }
+        }
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        var registered = false
+        try {
+            connectivity.registerNetworkCallback(request, callback)
+            registered = true
+            withTimeoutOrNull(delayMs) { available.await() }
+        } catch (_: RuntimeException) {
+            delay(delayMs)
+        } finally {
+            if (registered) {
+                try {
+                    connectivity.unregisterNetworkCallback(callback)
+                } catch (_: IllegalArgumentException) {
+                    // Already unregistered.
+                }
+            }
+        }
+    }
+
+    private fun notifyIfPermitted(manager: NotificationManager, id: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            manager.notify(id, notification)
+        }
+    }
+
     private fun ensureNotificationChannel(): NotificationManager {
         val manager = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel("vpn", "Latchet", NotificationManager.IMPORTANCE_LOW)
@@ -385,8 +467,8 @@ class Tunnel : VpnService() {
                     peers = emptyList(),
                     exits = emptyList(),
                     exiting = false,
-                    alwaysOn = false,
-                    lockdown = false,
+                    alwaysOn = isAlwaysOn,
+                    lockdown = isLockdownEnabled,
                 )
             }
             stopSelf(lastStartId)

@@ -1,6 +1,5 @@
 package dev.latchet.app
 
-import android.app.Service
 import android.view.Surface
 import dev.latchet.NativeEvent
 import dev.latchet.Peer
@@ -1371,81 +1370,17 @@ class StateTest {
         }
     }
 
-    @Test fun tunnelStartDecisionEnforcesEnrollmentGuardAndStopPriority() {
-        // Explicit stop always wins regardless of running or enrollment state.
-        assertEquals(
-            TunnelStartDecision.STOP,
-            tunnelStartDecision(action = "stop", alreadyRunning = false, hasJoinKey = false, enrolled = false),
-        )
-        assertEquals(
-            TunnelStartDecision.STOP,
-            tunnelStartDecision(action = "stop", alreadyRunning = true, hasJoinKey = true, enrolled = true),
-        )
-
-        // Already running ignores duplicate starts (e.g. Boot racing Always-on VPN).
-        assertEquals(
-            TunnelStartDecision.IGNORE_ALREADY_RUNNING,
-            tunnelStartDecision(action = null, alreadyRunning = true, hasJoinKey = false, enrolled = true),
-        )
-        assertEquals(
-            TunnelStartDecision.IGNORE_ALREADY_RUNNING,
-            tunnelStartDecision(action = "android.net.VpnService", alreadyRunning = true, hasJoinKey = false, enrolled = false),
-        )
-
-        // Cold start without a join key or enrolled node fails closed.
-        assertEquals(
-            TunnelStartDecision.REJECT_UNENROLLED,
-            tunnelStartDecision(action = null, alreadyRunning = false, hasJoinKey = false, enrolled = false),
-        )
-        assertEquals(
-            TunnelStartDecision.REJECT_UNENROLLED,
-            tunnelStartDecision(action = "android.net.VpnService", alreadyRunning = false, hasJoinKey = false, enrolled = false),
-        )
-
-        // Enrolled node or interactive join key is allowed to start.
-        assertEquals(
-            TunnelStartDecision.START,
-            tunnelStartDecision(action = null, alreadyRunning = false, hasJoinKey = false, enrolled = true),
-        )
-        assertEquals(
-            TunnelStartDecision.START,
-            tunnelStartDecision(action = null, alreadyRunning = false, hasJoinKey = true, enrolled = false),
-        )
-    }
-
-    @Test fun tunnelStartModeUsesStartStickyOnlyForActiveAlwaysOnStarts() {
-        assertEquals(
-            Service.START_STICKY,
-            tunnelStartMode(alwaysOn = true, decision = TunnelStartDecision.START),
-        )
-        assertEquals(
-            Service.START_STICKY,
-            tunnelStartMode(alwaysOn = true, decision = TunnelStartDecision.IGNORE_ALREADY_RUNNING),
-        )
-        assertEquals(
-            Service.START_NOT_STICKY,
-            tunnelStartMode(alwaysOn = false, decision = TunnelStartDecision.START),
-        )
-        assertEquals(
-            Service.START_NOT_STICKY,
-            tunnelStartMode(alwaysOn = false, decision = TunnelStartDecision.IGNORE_ALREADY_RUNNING),
-        )
-        // Unenrolled Always-on starts and explicit stops never return START_STICKY to avoid restart loops.
-        assertEquals(
-            Service.START_NOT_STICKY,
-            tunnelStartMode(alwaysOn = true, decision = TunnelStartDecision.REJECT_UNENROLLED),
-        )
-        assertEquals(
-            Service.START_NOT_STICKY,
-            tunnelStartMode(alwaysOn = true, decision = TunnelStartDecision.STOP),
-        )
-    }
-
     @Test fun alwaysOnStatusResReflectsActiveAndLockdownStates() {
-        assertEquals(R.string.always_on_manage, alwaysOnStatusRes(Screen()))
-        assertEquals(R.string.always_on_manage, alwaysOnStatusRes(Screen(alwaysOn = false, lockdown = true)))
-        assertEquals(R.string.always_on_active, alwaysOnStatusRes(Screen(alwaysOn = true, lockdown = false)))
-        assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Screen(alwaysOn = true, lockdown = true)))
+        val pinned = ExitSelection.Pinned("aa".repeat(32), "home-gw")
+        assertEquals(R.string.always_on_manage, alwaysOnStatusRes(Screen(), ExitSelection.None))
+        assertEquals(R.string.always_on_manage, alwaysOnStatusRes(Screen(alwaysOn = false, lockdown = true), ExitSelection.None))
+        assertEquals(R.string.always_on_active, alwaysOnStatusRes(Screen(alwaysOn = true, lockdown = false), ExitSelection.None))
+        assertEquals(R.string.always_on_active, alwaysOnStatusRes(Screen(alwaysOn = true, lockdown = false), ExitSelection.Auto))
+        assertEquals(R.string.always_on_lockdown_no_exit, alwaysOnStatusRes(Screen(alwaysOn = true, lockdown = true), ExitSelection.None))
+        assertTrue(isLockdownWithoutExit(Screen(alwaysOn = true, lockdown = true), ExitSelection.None))
+        assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Screen(alwaysOn = true, lockdown = true), ExitSelection.Auto))
+        assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Screen(alwaysOn = true, lockdown = true), pinned))
+        assertFalse(isLockdownWithoutExit(Screen(alwaysOn = true, lockdown = true), ExitSelection.Auto))
     }
 
     @Test fun alwaysOnReportLineFormatsBooleansWithoutSensitiveData() {

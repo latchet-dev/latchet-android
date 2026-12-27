@@ -127,6 +127,10 @@ class Main : ComponentActivity() {
         if (it) go(Route.Scan) else model.problem = R.string.camera
     }
 
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // Everything continues working if notifications are declined.
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         enableEdgeToEdge()
@@ -140,6 +144,7 @@ class Main : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        syncAlwaysOnState()
         Connection.requestRefresh()
     }
 
@@ -181,6 +186,27 @@ class Main : ComponentActivity() {
         } catch (_: ActivityNotFoundException) {
             // Keep the camera permission message visible when Settings cannot be opened.
         }
+    }
+
+    private fun syncAlwaysOnState() {
+        val (alwaysOn, lockdown) = try {
+            val service = VpnService()
+            service.isAlwaysOn to service.isLockdownEnabled
+        } catch (_: RuntimeException) {
+            return
+        }
+        val current = Connection.screen.value
+        if (current.alwaysOn != alwaysOn || current.lockdown != lockdown) {
+            Connection.screen.value = current.copy(alwaysOn = alwaysOn, lockdown = lockdown)
+        }
+    }
+
+    private fun requestNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        if (prefs.getBoolean(PREF_ASKED_NOTIFICATIONS, false)) return
+        prefs.edit().putBoolean(PREF_ASKED_NOTIFICATIONS, true).apply()
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun openVpnSettings() {
@@ -274,6 +300,9 @@ class Main : ComponentActivity() {
         val screen by Connection.screen.collectAsState()
         val saved by savedNetwork()
         val snack = remember { SnackbarHostState() }
+        LaunchedEffect(screen.phase) {
+            if (screen.phase == Phase.CONNECTED) requestNotificationPermissionOnce()
+        }
         BackHandler(model.route != Route.Home) { go(Route.Home) }
         AnimatedContent(
             targetState = model.route,
@@ -506,10 +535,21 @@ class Main : ComponentActivity() {
                     )
                 }
                 item {
+                    val lockdownBlocked = isLockdownWithoutExit(screen, exitSelection)
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.always_on_vpn)) },
-                        supportingContent = { Text(stringResource(alwaysOnStatusRes(screen))) },
-                        leadingContent = { Glyph(R.drawable.ic_shield) },
+                        supportingContent = {
+                            Text(
+                                stringResource(alwaysOnStatusRes(screen, exitSelection)),
+                                color = if (lockdownBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        leadingContent = {
+                            Glyph(
+                                R.drawable.ic_shield,
+                                if (lockdownBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
                         trailingContent = {
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,

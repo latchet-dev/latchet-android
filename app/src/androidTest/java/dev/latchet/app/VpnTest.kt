@@ -2,9 +2,15 @@ package dev.latchet.app
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
@@ -191,6 +197,113 @@ class VpnTest {
         } finally {
             stopVpn(context)
             writeExitSelection(prefs, ExitSelection.None)
+        }
+    }
+
+    private fun runShell(cmd: String): String {
+        val fd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd)
+        return ParcelFileDescriptor.AutoCloseInputStream(fd).bufferedReader().use { it.readText() }
+    }
+
+    private fun setAlwaysOnInSettings(context: Context, device: UiDevice, enabled: Boolean) {
+        if (VpnService().isAlwaysOn == enabled) return
+        context.startActivity(
+            Intent(Settings.ACTION_VPN_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        assertNotNull(
+            "Latchet should appear in Android VPN settings",
+            device.wait(Until.findObject(By.text("Latchet")), 15000),
+        )
+        val gear = device.wait(Until.findObject(By.res("com.android.settings:id/settings_button")), 5000)
+            ?: device.wait(Until.findObject(By.descContains("Settings")), 5000)
+        assertNotNull("Expected settings button next to Latchet in VPN settings", gear)
+        gear!!.click()
+        val toggle = device.wait(Until.findObject(By.textContains("Always-on")), 15000)
+        assertNotNull("Expected Always-on VPN toggle in Latchet VPN settings", toggle)
+        toggle!!.click()
+        runBlocking {
+            withTimeout(15000) {
+                while (VpnService().isAlwaysOn != enabled) {
+                    delay(200)
+                }
+            }
+        }
+    }
+
+    private fun hasNonVpnInternet(context: Context): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+    }
+
+    @Test fun alwaysOnRetriesWhileServerIsUnreachableAndConnectsWhenItReturns() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val device = UiDevice.getInstance(instrumentation)
+        val nodeDir = File(context.noBackupFilesDir, "node")
+        // Ensure the device is enrolled before testing system Always-on start without a join key.
+        if (!hasEnrolledNode(nodeDir)) {
+            startVpn(context)
+            val enrolled = runBlocking {
+                withTimeout(60000) {
+                    Connection.screen.first { it.phase == Phase.CONNECTED || it.phase == Phase.ERROR }
+                }
+            }
+            assertEquals(Phase.CONNECTED, enrolled.phase)
+            stopVpn(context)
+        }
+        try {
+            // Take the emulator offline so the Latchet server is unreachable when Android starts Always-on.
+            runShell("cmd connectivity airplane-mode enable")
+            runBlocking {
+                withTimeout(15000) {
+                    while (hasNonVpnInternet(context)) delay(200)
+                }
+            }
+
+            // Enable Always-on VPN through Android Settings so the system starts Tunnel itself.
+            setAlwaysOnInSettings(context, device, enabled = true)
+
+            // Wait for at least one failed startup attempt; Tunnel must stay CONNECTING instead of stopping in ERROR.
+            val retrying = runBlocking {
+                withTimeout(45000) {
+                    Connection.screen.first {
+                        (it.phase == Phase.CONNECTING && it.alwaysOn && it.code != null) ||
+                            it.phase == Phase.ERROR
+                    }
+                }
+            }
+            assertEquals("Always-on must keep retrying instead of failing to ERROR", Phase.CONNECTING, retrying.phase)
+            assertTrue(retrying.alwaysOn)
+
+            // Restore network connectivity and verify Always-on connects automatically.
+            runShell("cmd connectivity airplane-mode disable")
+            runShell("svc wifi enable")
+            runShell("svc data enable")
+            val connected = runBlocking {
+                withTimeout(60000) {
+                    Connection.screen.first { it.phase == Phase.CONNECTED || it.phase == Phase.ERROR }
+                }
+            }
+            assertEquals(Phase.CONNECTED, connected.phase)
+            assertTrue(connected.alwaysOn)
+
+            // Stopping the VPN while Always-on is enabled keeps Always-on state accurate.
+            stopVpn(context)
+            assertTrue(VpnService().isAlwaysOn)
+            assertTrue(Connection.screen.value.alwaysOn)
+        } finally {
+            runShell("cmd connectivity airplane-mode disable")
+            runShell("svc wifi enable")
+            runShell("svc data enable")
+            try {
+                setAlwaysOnInSettings(context, device, enabled = false)
+            } finally {
+                stopVpn(context)
+            }
         }
     }
 }

@@ -80,6 +80,7 @@
     <string name="always_on_vpn">Always-on VPN</string>
     <string name="always_on_active">Active</string>
     <string name="always_on_lockdown">Active with lockdown</string>
+    <string name="always_on_lockdown_no_exit">Blocking connections without VPN. Internet traffic won’t work without an exit node. Choose an exit node to go online.</string>
     <string name="always_on_manage">Manage in Android settings</string>
     <string name="check_network">Device network</string>
     <string name="net_wifi">Wi-Fi</string>

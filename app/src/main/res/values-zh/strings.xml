@@ -80,6 +80,7 @@
     <string name="always_on_vpn">始终开启 VPN</string>
     <string name="always_on_active">已开启</string>
     <string name="always_on_lockdown">已开启（阻止无 VPN 连接）</string>
+    <string name="always_on_lockdown_no_exit">已开启“阻止无 VPN 连接”。未选择出口节点时无法访问互联网，选择出口节点即可恢复。</string>
     <string name="always_on_manage">在系统设置中管理</string>
     <string name="check_network">设备网络</string>
     <string name="net_wifi">Wi-Fi</string>
