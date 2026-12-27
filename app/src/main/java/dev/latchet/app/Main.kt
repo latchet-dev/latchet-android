@@ -450,20 +450,33 @@ class Main : ComponentActivity() {
                 modifier = Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
             ) {
                 item { Switchboard(screen, error) { if (!model.forgetting) confirming = true } }
+                val dnsName = peerDnsName(name, screen.suffix, savedSuffix)
+                val address = screen.ip6.takeIf { screen.active && it.isNotEmpty() }
                 item {
-                    val dnsName = peerDnsName(name, screen.suffix, savedSuffix)
-                    val copyValue = dnsName ?: screen.ip6.takeIf { screen.active && it.isNotEmpty() }
-                    val copyLabel = stringResource(if (dnsName != null) R.string.copy_dns_name else R.string.copy_address)
+                    val primaryValue = dnsName ?: address
+                    val primaryCopyLabel = stringResource(if (dnsName != null) R.string.copy_dns_name else R.string.copy_address)
                     ListItem(
                         overlineContent = { Text(stringResource(R.string.node)) },
                         headlineContent = { Text(name) },
-                        supportingContent = copyValue?.let { { Text(it) } },
+                        supportingContent = primaryValue?.let { { Text(it) } },
                         leadingContent = { Glyph(R.drawable.ic_phone) },
-                        trailingContent = if (copyValue != null) {
+                        trailingContent = if (primaryValue != null) {
                             { Glyph(R.drawable.ic_copy) }
                         } else null,
-                        modifier = if (copyValue != null) Modifier.clickable(onClickLabel = copyLabel) { copy(copyValue) } else Modifier,
+                        modifier = if (primaryValue != null) Modifier.clickable(onClickLabel = primaryCopyLabel) { copy(primaryValue) } else Modifier,
                     )
+                }
+                if (dnsName != null && address != null) {
+                    item {
+                        val copyAddress = stringResource(R.string.copy_address)
+                        ListItem(
+                            headlineContent = { Text(stringResource(R.string.address)) },
+                            supportingContent = { Text(address) },
+                            leadingContent = { Spacer(Modifier.size(24.dp)) },
+                            trailingContent = { Glyph(R.drawable.ic_copy) },
+                            modifier = Modifier.clickable(onClickLabel = copyAddress) { copy(address) },
+                        )
+                    }
                 }
                 item { ExitNode(screen, exitSelection, snack) }
                 if (screen.phase == Phase.CONNECTED) devices(screen.peers, model.peerFilter)
