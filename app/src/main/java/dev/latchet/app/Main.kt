@@ -138,6 +138,11 @@ class Main : ComponentActivity() {
         Connection.uiVisible.value = true
     }
 
+    override fun onResume() {
+        super.onResume()
+        Connection.requestRefresh()
+    }
+
     override fun onStop() {
         Connection.uiVisible.value = false
         super.onStop()
@@ -175,6 +180,17 @@ class Main : ComponentActivity() {
             startActivity(intent)
         } catch (_: ActivityNotFoundException) {
             // Keep the camera permission message visible when Settings cannot be opened.
+        }
+    }
+
+    private fun openVpnSettings() {
+        for (action in listOf(Settings.ACTION_VPN_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS)) {
+            try {
+                startActivity(Intent(action))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Try the next settings fallback.
+            }
         }
     }
 
@@ -487,6 +503,21 @@ class Main : ComponentActivity() {
                         leadingContent = { Glyph(R.drawable.ic_power) },
                         trailingContent = { Switch(on, onCheckedChange = set) },
                         modifier = Modifier.clickable { set(!on) },
+                    )
+                }
+                item {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.always_on_vpn)) },
+                        supportingContent = { Text(stringResource(alwaysOnStatusRes(screen))) },
+                        leadingContent = { Glyph(R.drawable.ic_shield) },
+                        trailingContent = {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        modifier = Modifier.clickable { openVpnSettings() },
                     )
                 }
             }
@@ -1315,6 +1346,7 @@ class Main : ComponentActivity() {
                                 "peers: ${screen.peers.size} visible, $online online, $direct direct, ${screen.peers.count { it.online && it.path == "relay" }} relay",
                                 "private_dns: ${if (current.privateDnsServer != null) "strict" else "off_or_automatic"}",
                                 "autostart: ${prefs.getBoolean(PREF_AUTOSTART, false)}",
+                                alwaysOnReportLine(screen),
                                 exitReportLine(screen, exitSelection),
                             ).joinToString("\n")
                             copy(report)

@@ -1,5 +1,6 @@
 package dev.latchet.app
 
+import android.app.Service
 import android.content.Context
 import android.content.SharedPreferences
 import android.view.Surface
@@ -182,6 +183,10 @@ internal data class Screen(
     val exits: List<String> = emptyList(),
     /** Whether the running VPN sends all traffic to them. */
     val exiting: Boolean = false,
+    /** Whether Android Always-on VPN is active for this service. */
+    val alwaysOn: Boolean = false,
+    /** Whether Android Block connections without VPN (lockdown) is active for this service. */
+    val lockdown: Boolean = false,
 ) {
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
     val idle get() = !active && phase != Phase.STOPPING
@@ -566,6 +571,43 @@ internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagn
         )
     }
 }
+
+/** Sanitized diagnostics report line for Android Always-on VPN state. */
+internal fun alwaysOnReportLine(screen: Screen): String =
+    "always_on: ${screen.alwaysOn}, lockdown=${screen.lockdown}"
+
+/** Supporting text resource for the Always-on VPN row on the Status screen. */
+internal fun alwaysOnStatusRes(screen: Screen): Int = when {
+    screen.alwaysOn && screen.lockdown -> R.string.always_on_lockdown
+    screen.alwaysOn -> R.string.always_on_active
+    else -> R.string.always_on_manage
+}
+
+internal enum class TunnelStartDecision {
+    STOP,
+    IGNORE_ALREADY_RUNNING,
+    REJECT_UNENROLLED,
+    START,
+}
+
+internal fun tunnelStartDecision(
+    action: String?,
+    alreadyRunning: Boolean,
+    hasJoinKey: Boolean,
+    enrolled: Boolean,
+): TunnelStartDecision = when {
+    action == "stop" -> TunnelStartDecision.STOP
+    alreadyRunning -> TunnelStartDecision.IGNORE_ALREADY_RUNNING
+    !hasJoinKey && !enrolled -> TunnelStartDecision.REJECT_UNENROLLED
+    else -> TunnelStartDecision.START
+}
+
+internal fun tunnelStartMode(alwaysOn: Boolean, decision: TunnelStartDecision): Int =
+    if (alwaysOn && (decision == TunnelStartDecision.START || decision == TunnelStartDecision.IGNORE_ALREADY_RUNNING)) {
+        Service.START_STICKY
+    } else {
+        Service.START_NOT_STICKY
+    }
 
 /** Sanitized diagnostics report line for exit routing, omitting all device names, keys, and addresses. */
 internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
