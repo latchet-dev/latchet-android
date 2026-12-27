@@ -54,7 +54,7 @@ static latchet_node node_handle(JNIEnv *env, jobject node) {
 }
 
 #define JNI(name) JNIEXPORT JNICALL Java_dev_latchet_app_Packet_##name
-jlong JNI(attach)(JNIEnv *env, jobject self, jobject node, jint fd) {
+jlong JNI(open)(JNIEnv *env, jobject self, jstring dir, jint fd) {
     (void)self;
     packet_context *ctx = (packet_context *)calloc(1, sizeof(packet_context));
     if (!ctx) return 0;
@@ -65,13 +65,27 @@ jlong JNI(attach)(JNIEnv *env, jobject self, jobject node, jint fd) {
     ctx->dns_fd = fd;
     ctx->tun_fd = -1;
     ctx->has_dns = 0;
-    if (latchet_packet_attach(node_handle(env, node), output, ctx, &ctx->handle, NULL) != LATCHET_OK ||
-        ctx->handle == 0) {
+    const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
+    int32_t result = path ? latchet_packet_open(path, output, ctx, &ctx->handle, NULL) : LATCHET_ERROR;
+    if (path) (*env)->ReleaseStringUTFChars(env, dir, path);
+    if (result != LATCHET_OK || ctx->handle == 0) {
         pthread_mutex_destroy(&ctx->lock);
         free(ctx);
         return 0;
     }
     return (jlong)(intptr_t)ctx;
+}
+
+jboolean JNI(add)(JNIEnv *env, jobject self, jlong handle, jobject node) {
+    (void)self;
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
+    return latchet_packet_add(ctx->handle, node_handle(env, node), NULL) == LATCHET_OK;
+}
+
+void JNI(remove)(JNIEnv *env, jobject self, jlong handle, jobject node) {
+    (void)self;
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
+    latchet_packet_remove(ctx->handle, node_handle(env, node), NULL);
 }
 
 void JNI(setTarget)(JNIEnv *env, jobject self, jlong handle, jint tun_fd, jbyteArray dns) {
@@ -97,24 +111,37 @@ void JNI(setTarget)(JNIEnv *env, jobject self, jlong handle, jint tun_fd, jbyteA
     pthread_mutex_unlock(&ctx->lock);
 }
 
-jboolean JNI(setExit)(JNIEnv *env, jobject self, jlong handle, jstring router) {
+jboolean JNI(chooseExit)(JNIEnv *env, jobject self, jlong handle, jobject node, jstring router) {
     (void)self;
-    if (handle == 0) return JNI_FALSE;
     packet_context *ctx = (packet_context *)(intptr_t)handle;
     const char *key = router ? (*env)->GetStringUTFChars(env, router, NULL) : NULL;
     if (router && !key) return JNI_FALSE;
-    int32_t result = latchet_packet_set_exit(ctx->handle, key, NULL);
+    int32_t result = node
+        ? latchet_packet_choose_exit(ctx->handle, node_handle(env, node), key, NULL)
+        : latchet_packet_set_exit(ctx->handle, key, NULL);
     if (key) (*env)->ReleaseStringUTFChars(env, router, key);
     return result == LATCHET_OK ? JNI_TRUE : JNI_FALSE;
 }
 
-jstring JNI(config)(JNIEnv *env, jobject self, jobject node) {
+jstring JNI(describe)(JNIEnv *env, jobject self, jlong handle) {
     (void)self;
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
     char *json = NULL;
-    if (latchet_packet_config_json(node_handle(env, node), &json, NULL)) return NULL;
+    if (latchet_packet_describe(ctx->handle, &json, NULL)) return NULL;
     jstring result = (*env)->NewStringUTF(env, json);
     latchet_string_free(json);
     return result;
+}
+
+jboolean JNI(mayForward)(JNIEnv *env, jobject self, jlong handle, jbyteArray question) {
+    (void)self;
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
+    jsize len = (*env)->GetArrayLength(env, question);
+    jbyte *bytes = (*env)->GetByteArrayElements(env, question, NULL);
+    if (!bytes) return JNI_FALSE;
+    int32_t allowed = latchet_packet_may_forward(ctx->handle, (const uint8_t *)bytes, (size_t)len);
+    (*env)->ReleaseByteArrayElements(env, question, bytes, JNI_ABORT);
+    return allowed == 1;
 }
 
 // False only while the queue is full, so the caller can offer the packet again.

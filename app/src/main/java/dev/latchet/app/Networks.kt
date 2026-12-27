@@ -1,0 +1,133 @@
+package dev.latchet.app
+
+import android.content.SharedPreferences
+import java.io.File
+
+/** The network that has the directory every release looks in. */
+internal const val FIRST_NETWORK = "node"
+internal const val MAX_NETWORKS = 8
+private const val PREF_NETWORKS = "networks"
+
+/** A network this device joined. [id] names its directory and never changes. */
+internal data class SavedNetwork(
+    val id: String,
+    val name: String,
+    val displayName: String? = null,
+    val suffix: String? = null,
+) {
+    val label get() = listOf(displayName, suffix).firstOrNull { !it.isNullOrBlank() } ?: name
+}
+
+/** The first network keeps the setting names it always had. */
+private fun setting(id: String, name: String) = if (id == FIRST_NETWORK) name else "$id.$name"
+
+/** The networks this device joined, oldest first. */
+internal fun savedNetworks(prefs: SharedPreferences): List<SavedNetwork> =
+    (prefs.getString(PREF_NETWORKS, null) ?: FIRST_NETWORK).split(',').mapNotNull { id ->
+        val name = prefs.getString(setting(id, PREF_NAME), null) ?: return@mapNotNull null
+        SavedNetwork(
+            id,
+            name,
+            prefs.getString(setting(id, PREF_DISPLAY_NAME), null),
+            prefs.getString(setting(id, PREF_SUFFIX), null),
+        )
+    }
+
+internal fun saveNetwork(prefs: SharedPreferences, network: SavedNetwork) {
+    val ids = savedNetworks(prefs).map { it.id }
+    prefs.edit()
+        .putString(PREF_NETWORKS, (if (network.id in ids) ids else ids + network.id).joinToString(","))
+        .putString(setting(network.id, PREF_NAME), network.name)
+        .putString(setting(network.id, PREF_DISPLAY_NAME), network.displayName)
+        .putString(setting(network.id, PREF_SUFFIX), network.suffix)
+        .apply()
+}
+
+/** Without any network left, the other settings go too. */
+internal fun removeNetwork(prefs: SharedPreferences, id: String) {
+    val left = savedNetworks(prefs).map { it.id } - id
+    prefs.edit().apply {
+        if (left.isEmpty()) {
+            // Before Android 11, clear() does not tell listeners about the change.
+            prefs.all.keys.forEach(::remove)
+        } else {
+            putString(PREF_NETWORKS, left.joinToString(","))
+            for (name in listOf(PREF_NAME, PREF_DISPLAY_NAME, PREF_SUFFIX)) remove(setting(id, name))
+        }
+    }.apply()
+    if (left.isNotEmpty() && readExitChoice(prefs).network == id) writeExitChoice(prefs, ExitChoice())
+}
+
+/** The id for a network about to be joined. */
+internal fun freeNetwork(taken: Collection<String>): String =
+    if (FIRST_NETWORK !in taken) FIRST_NETWORK
+    else generateSequence(2) { it + 1 }.map(Int::toString).first { it !in taken }
+
+internal fun networkDir(base: File, id: String): File =
+    if (id == FIRST_NETWORK) File(base, "node") else File(File(base, "networks"), id)
+
+/** Something a network does not get because another one on this device has it. */
+internal data class Refused(val value: String, val owner: String?)
+
+/** The VPN and the networks it carries, in the order this device joined them. */
+internal data class Vpn(
+    val phase: Phase = Phase.OFFLINE,
+    /** The error code that ended the VPN. */
+    val code: String? = null,
+    val networks: List<Screen> = emptyList(),
+) {
+    val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
+    val idle get() = !active && phase != Phase.STOPPING
+}
+
+/** One network is enough for the VPN to count as connected. */
+internal fun overallPhase(networks: List<Screen>): Phase = when {
+    networks.any { it.phase == Phase.CONNECTED } -> Phase.CONNECTED
+    networks.any { it.phase == Phase.CONNECTING } -> Phase.CONNECTING
+    else -> Phase.ERROR
+}
+
+/** Every joined network as the screen shows it, followed by one that is being joined. */
+internal fun networkScreens(vpn: Vpn, saved: List<SavedNetwork>): List<Screen> {
+    val known = saved.map { network ->
+        val screen = vpn.networks.firstOrNull { it.id == network.id }
+            ?: Screen(id = network.id, phase = if (vpn.phase == Phase.ERROR) Phase.OFFLINE else vpn.phase)
+        screen.copy(
+            name = screen.name.ifEmpty { network.name },
+            network = screen.network.ifEmpty { network.displayName.orEmpty() },
+            suffix = screen.suffix.ifEmpty { network.suffix.orEmpty() },
+        )
+    }
+    val ids = saved.map { it.id }
+    return known + if (vpn.active) vpn.networks.filter { it.id !in ids } else emptyList()
+}
+
+/** Which network's exit node carries the internet traffic, and which of its routers. */
+internal data class ExitChoice(
+    val network: String = FIRST_NETWORK,
+    val selection: ExitSelection = ExitSelection.None,
+) {
+    /** The selection as far as the network [id] is concerned. */
+    fun on(id: String): ExitSelection = if (id == network) selection else ExitSelection.None
+}
+
+private const val PREF_EXIT_NETWORK = "exit_network"
+
+internal fun readExitChoice(prefs: SharedPreferences) = ExitChoice(
+    prefs.getString(PREF_EXIT_NETWORK, null) ?: FIRST_NETWORK,
+    readExitSelection(prefs),
+)
+
+internal fun writeExitChoice(prefs: SharedPreferences, choice: ExitChoice) {
+    prefs.edit().putString(PREF_EXIT_NETWORK, choice.network).apply()
+    writeExitSelection(prefs, choice.selection)
+}
+
+/** The network the exit node row speaks about: the chosen one, or the first that offers an exit. */
+internal fun exitScreen(networks: List<Screen>, choice: ExitChoice): Screen? =
+    networks.firstOrNull { choice.selection.enabled && it.id == choice.network }
+        ?: networks.firstOrNull { it.phase == Phase.CONNECTED && it.exits.isNotEmpty() }
+
+internal fun vpnExitBlocked(networks: List<Screen>, choice: ExitChoice): Boolean =
+    choice.selection.enabled &&
+        networks.firstOrNull { it.id == choice.network }?.let { isExitBlocked(it, choice.selection) } == true

@@ -7,7 +7,9 @@ import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.io.DataInputStream
@@ -19,27 +21,34 @@ class VpnTest {
         assertNull(VpnService.prepare(context))
         val file = File(context.noBackupFilesDir, "lab-key")
         if (file.exists()) {
-            Connection.key = file.readText().trim()
+            Connection.join = PendingJoin(file.readText().trim())
             file.delete()
         }
         context.startForegroundService(Intent(context, Tunnel::class.java))
     }
 
+    private fun on(selection: ExitSelection) = ExitChoice(FIRST_NETWORK, selection)
+
+    /** The state of one network, or of the VPN while that network is not on it. */
+    private val screens = Connection.vpn.map { vpn ->
+        vpn.networks.firstOrNull { it.id == FIRST_NETWORK } ?: Screen(vpn.phase, code = vpn.code)
+    }
+
     private fun stopVpn(context: Context) {
         context.startService(Intent(context, Tunnel::class.java).setAction("stop"))
-        runBlocking { withTimeout(10000) { Connection.screen.first { it.phase == Phase.OFFLINE } } }
+        runBlocking { withTimeout(10000) { Connection.vpn.first { it.phase == Phase.OFFLINE } } }
     }
 
     @Test fun anotherUidCanResolveAndEchoOnlyWhileConnected() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val prefs = context.networkPrefs()
-        writeExitSelection(prefs, ExitSelection.None)
+        writeExitChoice(prefs, ExitChoice())
         startVpn(context)
         try {
             val screen = runBlocking {
                 withTimeout(60000) {
-                    Connection.screen.first {
+                    screens.first {
                         (it.phase == Phase.CONNECTED && exitPeer(it, "rustecho")?.peer?.ip6?.isNotBlank() == true) ||
                             it.phase == Phase.ERROR
                     }
@@ -123,7 +132,7 @@ class VpnTest {
             try {
                 val phase = runBlocking {
                     withTimeoutOrNull(20000) {
-                        Connection.screen.first { it.phase == Phase.CONNECTED || it.phase == Phase.ERROR }.phase
+                        screens.first { it.phase == Phase.CONNECTED || it.phase == Phase.ERROR }.phase
                     }
                 }
                 assertEquals("attempt $attempt", Phase.CONNECTED, phase)
@@ -136,12 +145,12 @@ class VpnTest {
     @Test fun exitChoiceByKeySurvivesReconnectAndRejectsMalformedKeys() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = context.networkPrefs()
-        writeExitSelection(prefs, ExitSelection.None)
+        writeExitChoice(prefs, ExitChoice())
         startVpn(context)
         try {
             val screen = runBlocking {
                 withTimeout(60000) {
-                    Connection.screen.first {
+                    screens.first {
                         (it.phase == Phase.CONNECTED && exitPeer(it, "rustecho") != null) || it.phase == Phase.ERROR
                     }
                 }
@@ -154,43 +163,112 @@ class VpnTest {
             val applyExit = checkNotNull(Connection.applyExit)
             // A malformed key (e.g. a device name instead of a 64-char hex node key) must fail
             // in the real native library without persisting.
-            assertFalse(applyExit(ExitSelection.Pinned("not-a-key", "bad")))
-            assertFalse(applyExit(ExitSelection.Pinned(router.peer.name, router.peer.name)))
-            assertEquals(ExitSelection.None, readExitSelection(prefs))
+            assertFalse(applyExit(on(ExitSelection.Pinned("not-a-key", "bad"))))
+            assertFalse(applyExit(on(ExitSelection.Pinned(router.peer.name, router.peer.name))))
+            assertEquals(ExitSelection.None, readExitChoice(prefs).selection)
 
             val chosen = ExitSelection.Pinned(key, router.peer.name)
-            assertTrue(applyExit(chosen))
+            assertTrue(applyExit(on(chosen)))
             val exiting = runBlocking {
                 withTimeout(30000) {
-                    Connection.screen.first { (it.phase == Phase.CONNECTED && it.exiting) || it.phase == Phase.ERROR }
+                    screens.first { (it.phase == Phase.CONNECTED && it.exiting) || it.phase == Phase.ERROR }
                 }
             }
             assertEquals(Phase.CONNECTED, exiting.phase)
             assertTrue(exiting.exiting)
-            assertEquals(chosen, readExitSelection(prefs))
+            assertEquals(chosen, readExitChoice(prefs).selection)
 
             // A malformed key while pinned must still return false and keep the existing choice.
-            assertFalse(checkNotNull(Connection.applyExit)(ExitSelection.Pinned("not-a-key", "bad")))
-            assertEquals(chosen, readExitSelection(prefs))
+            assertFalse(checkNotNull(Connection.applyExit)(on(ExitSelection.Pinned("not-a-key", "bad"))))
+            assertEquals(chosen, readExitChoice(prefs).selection)
 
             // Reconnect and verify the pinned choice is re-applied through the real library.
             stopVpn(context)
             startVpn(context)
             val reconnected = runBlocking {
                 withTimeout(60000) {
-                    Connection.screen.first { (it.phase == Phase.CONNECTED && it.exiting) || it.phase == Phase.ERROR }
+                    screens.first { (it.phase == Phase.CONNECTED && it.exiting) || it.phase == Phase.ERROR }
                 }
             }
             assertEquals(Phase.CONNECTED, reconnected.phase)
             assertTrue(reconnected.exiting)
-            assertEquals(chosen, readExitSelection(prefs))
+            assertEquals(chosen, readExitChoice(prefs).selection)
 
             // Clearing the exit choice through the real library succeeds.
-            assertTrue(checkNotNull(Connection.applyExit)(ExitSelection.None))
-            assertEquals(ExitSelection.None, readExitSelection(prefs))
+            assertTrue(checkNotNull(Connection.applyExit)(ExitChoice()))
+            assertEquals(ExitSelection.None, readExitChoice(prefs).selection)
         } finally {
             stopVpn(context)
-            writeExitSelection(prefs, ExitSelection.None)
+            writeExitChoice(prefs, ExitChoice())
+        }
+    }
+
+    /** Sends a line through the VPN as another app would, and returns the answer. */
+    private fun echo(name: String, text: String): String? {
+        require(name.matches(Regex("[A-Za-z0-9.-]+")))
+        val shell = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val (output, input) = shell.executeShellCommandRw("timeout 15 nc -w 10 $name 9100")
+        ParcelFileDescriptor.AutoCloseOutputStream(input).use { it.write("$text\n".toByteArray()) }
+        return ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readLine() }
+    }
+
+    private fun eventuallyEcho(name: String) = runBlocking {
+        // establish() returns before Android publishes the new DNS server.
+        withTimeout(30000) { while (echo(name, "hello") != "hello") delay(500) }
+    }
+
+    @Test fun aSecondNetworkJoinsAndLeavesWhileTheFirstStaysConnected() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File(context.noBackupFilesDir, "lab-key-2")
+        assumeTrue("there is no second network", file.exists())
+        val key = file.readText().trim()
+        file.delete()
+        startVpn(context)
+        try {
+            fun waitFor(count: Int) = runBlocking {
+                withTimeout(60000) {
+                    Connection.vpn.first { vpn ->
+                        vpn.phase == Phase.ERROR || vpn.networks.size == count && vpn.networks.all { network ->
+                            network.phase == Phase.CONNECTED && exitPeer(network, "rustecho")?.online == true
+                        }
+                    }
+                }.also { assertEquals(Phase.CONNECTED, it.phase) }.networks
+            }
+            fun name(screen: Screen) = "rustecho." + screen.suffix.trim('.')
+            val first = waitFor(1).single()
+            eventuallyEcho(name(first))
+            val node = Connection.nodes.getValue(first.id)
+
+            Connection.join = PendingJoin(key)
+            context.startForegroundService(Intent(context, Tunnel::class.java))
+            val both = waitFor(2)
+            assertEquals(listOf(FIRST_NETWORK, "2"), both.map { it.id })
+            assertNotEquals(both[0].suffix, both[1].suffix)
+            assertNotEquals(both[0].ip6, both[1].ip6)
+            both.forEach { eventuallyEcho(name(it)) }
+            assertSame(node, Connection.nodes.getValue(first.id))
+
+            // Joining the same network again changes nothing.
+            Connection.joinCode.value = null
+            Connection.join = PendingJoin(key)
+            context.startForegroundService(Intent(context, Tunnel::class.java))
+            val refused = runBlocking { withTimeout(60000) { Connection.joinCode.first { it != null } } }
+            assertEquals(ALREADY_JOINED, refused)
+            assertEquals(2, waitFor(2).size)
+
+            // Both come back with the next start.
+            stopVpn(context)
+            startVpn(context)
+            waitFor(2).forEach { eventuallyEcho(name(it)) }
+
+            runBlocking { checkNotNull(Connection.leave)("2") }
+            networkDir(context.noBackupFilesDir, "2").deleteRecursively()
+            removeNetwork(context.networkPrefs(), "2")
+            assertEquals(first.suffix, waitFor(1).single().suffix)
+            eventuallyEcho(name(first))
+            assertNotEquals("hello", echo(name(both[1]), "hello"))
+        } finally {
+            stopVpn(context)
         }
     }
 }

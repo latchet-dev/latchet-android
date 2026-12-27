@@ -3,16 +3,28 @@ package dev.latchet.app
 import android.net.DnsResolver
 import android.os.ParcelFileDescriptor
 import android.system.*
+import dev.latchet.Latchet
 import dev.latchet.Node
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
 import java.util.concurrent.Semaphore
 
 internal object Packet {
-    external fun attach(node: Node, fd: Int): Long
+    init {
+        // The SDK loads the library these functions are in.
+        Latchet.version
+    }
+
+    /** Opens an interface without any network; it keeps its addresses in [dir]. Zero when it fails. */
+    external fun open(dir: String, fd: Int): Long
+    external fun add(handle: Long, node: Node): Boolean
+    external fun remove(handle: Long, node: Node)
     external fun setTarget(handle: Long, tunFd: Int, dns: ByteArray?)
-    external fun setExit(handle: Long, key: String?): Boolean
-    external fun config(node: Node): String
+    /** Without a node, only the router of the network that has the default route changes. */
+    external fun chooseExit(handle: Long, node: Node?, key: String?): Boolean
+    external fun describe(handle: Long): String
+    /** Whether no network owns the name [question] asks for. */
+    external fun mayForward(handle: Long, question: ByteArray): Boolean
     /** False while the queue is full; offer the same packet again. */
     external fun input(handle: Long, bytes: ByteBuffer, length: Int): Boolean
     external fun detach(handle: Long)
@@ -28,17 +40,17 @@ internal fun udpAnswer(question: ByteArray, answer: ByteArray): ByteArray {
     }
 }
 
-private class Forwarder(private val tun: FileDescriptor) {
+private class Forwarder(private val tun: FileDescriptor, private val handle: Long) {
     private val slots = Semaphore(32)
     private var closed = false
 
     @Synchronized fun close() { closed = true }
 
     fun resolve(reply: ByteArray) {
-        if (!slots.tryAcquire()) return
         val query = reply.copyOfRange(28, reply.size)
         query[2] = 1
         query[3] = 0
+        if (!Packet.mayForward(handle, query) || !slots.tryAcquire()) return
         // This app is excluded from the VPN. Android uses the phone's current
         // resolver, including its Private DNS configuration.
         DnsResolver.getInstance().rawQuery(null, query, DnsResolver.FLAG_EMPTY, Runnable::run, null,
@@ -82,7 +94,7 @@ internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescri
     }.toTypedArray()
     val outbound = ByteBuffer.allocateDirect(mtu)
     val inbound = ByteArray(mtu)
-    val forwarder = Forwarder(tun)
+    val forwarder = Forwarder(tun, handle)
     // A packet the library had no room for. The tun is not read again until
     // it is taken, so the system holds the rest instead of losing it.
     var waiting = 0

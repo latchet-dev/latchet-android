@@ -169,6 +169,7 @@ internal fun phase(state: String) = when (state) {
     else -> Phase.ERROR
 }
 
+/** One network as the screen shows it. */
 internal data class Screen(
     val phase: Phase = Phase.OFFLINE,
     val name: String = "",
@@ -182,9 +183,16 @@ internal data class Screen(
     val exits: List<String> = emptyList(),
     /** Whether the running VPN sends all traffic to them. */
     val exiting: Boolean = false,
+    val id: String = FIRST_NETWORK,
+    /** The network failed and is not back on the VPN yet. */
+    val lost: Boolean = false,
+    /** What another network on this device has already. */
+    val refused: List<Refused> = emptyList(),
 ) {
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
     val idle get() = !active && phase != Phase.STOPPING
+    /** The network's name in the panel, otherwise the suffix its addresses use. */
+    val label get() = network.ifBlank { suffix }
 }
 
 private val GROUPED_TROUBLESHOOTING_ANCHORS = mapOf(
@@ -211,8 +219,12 @@ internal fun failure(code: String?) = when (code) {
     "invalid_join_token" -> R.string.key_unreadable
     "node_limit" -> R.string.full
     "version_unsupported" -> R.string.outdated
+    ALREADY_JOINED -> R.string.already_joined
     else -> R.string.failure
 }
+
+/** Why a further network could not be joined while the VPN went on with the others. */
+internal fun joinFailure(code: String): Int = failure(code).let { if (it == R.string.failure) R.string.join_failed else it }
 
 /** Concise cause shown during a reconnect attempt, or null when connecting without an error code. */
 internal fun reconnectCause(code: String?): Int? {
@@ -226,7 +238,7 @@ internal fun requiresForget(screen: Screen): Boolean =
 
 /** Stops an active VPN and waits until [screens] reaches an idle phase before running [delete]. */
 internal suspend fun disconnectAndForget(
-    screens: StateFlow<Screen>,
+    screens: StateFlow<Vpn>,
     stop: () -> Unit,
     delete: suspend () -> Boolean,
 ): Boolean {
@@ -236,10 +248,6 @@ internal suspend fun disconnectAndForget(
     }
     return delete()
 }
-
-/** The network's name in the panel, otherwise the suffix its addresses use. */
-internal fun networkLabel(screen: Screen, savedName: String?, savedSuffix: String?) =
-    listOf(screen.network, savedName, screen.suffix, savedSuffix).firstOrNull { !it.isNullOrBlank() }.orEmpty()
 
 internal fun privateRoute(ip: ByteArray, prefix: Int): Boolean {
     val a = ip[0].toInt() and 255
@@ -279,7 +287,7 @@ internal data class VpnPlan(
 /**
  * Computes the VPN interface addresses, routes, and IPv6 bypass flag from packet config.
  *
- * - Normal mode adds the `/128` overlay IPv6 address and `/48` overlay route when present,
+ * - Normal mode adds the `/128` overlay IPv6 address and `/48` overlay route of every network,
  *   allowing public IPv6 to keep using the physical network.
  * - Exit-node mode adds no IPv6 address or route and withholds `AF_INET6` bypass, so Android
  *   blocks IPv6 and apps fall back to IPv4 through the exit node.
@@ -287,8 +295,7 @@ internal data class VpnPlan(
 internal fun vpnPlan(
     addressV4: String,
     routesV4: List<String>,
-    addressV6: String?,
-    overlayV6: String?,
+    overlaysV6: List<Pair<String, String>>,
     exiting: Boolean,
 ): VpnPlan {
     val addresses = mutableListOf(Cidr(addressV4, 32))
@@ -303,10 +310,12 @@ internal fun vpnPlan(
     }
     if (exiting) {
         internetRoutes.forEach { (ip, bits) -> routes += Cidr(ip, bits) }
-    } else if (addressV6 != null && overlayV6 != null) {
-        val (ip, bits) = overlayV6.split('/')
-        addresses += Cidr(addressV6, 128)
-        routes += Cidr(ip, bits.toInt())
+    } else {
+        for ((address, overlay) in overlaysV6) {
+            val (ip, bits) = overlay.split('/')
+            addresses += Cidr(address, 128)
+            routes += Cidr(ip, bits.toInt())
+        }
     }
     return VpnPlan(addresses = addresses, routes = routes, allowIpv6 = !exiting)
 }
@@ -382,19 +391,19 @@ internal fun writeExitSelection(prefs: SharedPreferences, selection: ExitSelecti
 
 /** Applies a new exit selection to a running tunnel; persists and reloads only if native setExit succeeds. */
 internal fun applyExitSelection(
-    selection: ExitSelection,
+    choice: ExitChoice,
     currentlyExiting: Boolean,
-    applyNative: (String?) -> Boolean,
-    persist: (ExitSelection) -> Unit,
+    applyNative: (ExitChoice) -> Boolean,
+    persist: (ExitChoice) -> Unit,
     reload: () -> Unit,
-    updateNotification: (ExitSelection) -> Unit,
+    refresh: () -> Unit,
 ): Boolean {
-    if (!applyNative(selection.pinnedKey)) return false
-    persist(selection)
-    if (selection.enabled != currentlyExiting) {
+    if (!applyNative(choice)) return false
+    persist(choice)
+    if (choice.selection.enabled != currentlyExiting) {
         reload()
     } else {
-        updateNotification(selection)
+        refresh()
     }
     return true
 }
@@ -474,10 +483,13 @@ internal sealed interface ExitState {
     data class Withdrawn(val name: String) : ExitState
     /** Exit routing is on and the network offers no exit node any more. */
     data object Missing : ExitState
+    /** Exit routing is on through a network this device can no longer use, while the VPN carries others. */
+    data object Lost : ExitState
     data object Waiting : ExitState
 }
 
 internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
+    if (selection.enabled && screen.exiting && screen.lost) return ExitState.Lost
     val firstOnline = screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true }
     val firstOffered = firstOnline ?: screen.exits.firstOrNull()
     return when (selection) {
@@ -506,12 +518,12 @@ internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
 
 internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
     when (exitState(screen, selection)) {
-        ExitState.Missing, is ExitState.Unreachable, is ExitState.Withdrawn -> true
+        ExitState.Missing, ExitState.Lost, is ExitState.Unreachable, is ExitState.Withdrawn -> true
         else -> false
     }
 
-internal fun notificationText(screen: Screen, selection: ExitSelection): Int =
-    if (isExitBlocked(screen, selection)) R.string.notify_exit_blocked else R.string.notify
+internal fun notificationText(networks: List<Screen>, choice: ExitChoice): Int =
+    if (vpnExitBlocked(networks, choice)) R.string.notify_exit_blocked else R.string.notify
 
 internal enum class CheckLevel { PASS, WARN, FAIL, IDLE }
 
@@ -547,6 +559,12 @@ internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagn
             hintRes = R.string.exit_missing,
             canTurnOff = true,
         )
+        ExitState.Lost -> ExitDiagnostic(
+            level = CheckLevel.FAIL,
+            valueRes = R.string.exit_check_unavailable,
+            hintRes = R.string.exit_lost,
+            canTurnOff = true,
+        )
         ExitState.Waiting -> ExitDiagnostic(
             level = if (screen.active) CheckLevel.WARN else CheckLevel.IDLE,
             valueRes = R.string.exit_check_waiting,
@@ -577,6 +595,7 @@ internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
         is ExitState.Unreachable -> "unreachable"
         is ExitState.Withdrawn -> "withdrawn"
         ExitState.Missing -> "missing"
+        ExitState.Lost -> "lost"
     }
     val mode = when (selection) {
         ExitSelection.None -> "none"
@@ -584,6 +603,18 @@ internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
         is ExitSelection.Pinned -> "pinned"
     }
     return "exit: wanted=${selection.enabled}, mode=$mode, active=${screen.exiting}, blocked=${isExitBlocked(screen, selection)}, state=$state, offered=${screen.exits.size}"
+}
+
+/** What the diagnostics report says about one network, without any name, key or address. */
+internal fun networkReport(number: Int, screen: Screen, selection: ExitSelection): List<String> {
+    val online = screen.peers.count { it.online }
+    val direct = screen.peers.count { it.online && it.path == "direct" }
+    val relay = screen.peers.count { it.online && it.path == "relay" }
+    return listOf(
+        "network $number: ${screen.phase.name.lowercase()}, code=${screen.code ?: "-"}, refused=${screen.refused.size}",
+        "  peers: ${screen.peers.size} visible, $online online, $direct direct, $relay relay",
+        "  " + exitReportLine(screen, selection),
+    )
 }
 
 internal const val FOREGROUND_POLL_MS = 3_000L
@@ -675,18 +706,18 @@ internal data class TilePresentation(
 internal enum class TileAction { START, STOP, OPEN_APP, NONE }
 
 internal fun tilePresentation(
-    screen: Screen,
+    vpn: Vpn,
     enrolled: Boolean,
-    savedName: String?,
-    savedSuffix: String?,
+    networks: List<Screen>,
     vpnConsented: Boolean = true,
-    exitSelection: ExitSelection = ExitSelection.None,
-): TilePresentation = when (screen.phase) {
+    exit: ExitChoice = ExitChoice(),
+): TilePresentation = when (vpn.phase) {
     Phase.CONNECTED -> {
-        if (isExitBlocked(screen, exitSelection)) {
+        if (vpnExitBlocked(networks, exit)) {
             TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked)
         } else {
-            val label = networkLabel(screen, savedName, savedSuffix)
+            val label = networks.filter { it.phase == Phase.CONNECTED }.map { it.label }
+                .filter(String::isNotBlank).joinToString(", ")
             if (label.isNotBlank()) TilePresentation(TileStatus.ACTIVE, subtitleText = label)
             else TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connected)
         }
@@ -705,13 +736,14 @@ internal fun tilePresentation(
 }
 
 internal fun tileClickAction(
-    screen: Screen,
+    vpn: Vpn,
+    networks: List<Screen>,
     enrolled: Boolean,
     vpnConsented: Boolean,
 ): TileAction = when {
-    screen.phase == Phase.STOPPING -> TileAction.NONE
-    screen.active -> TileAction.STOP
-    requiresForget(screen) -> TileAction.OPEN_APP
+    vpn.phase == Phase.STOPPING -> TileAction.NONE
+    vpn.active -> TileAction.STOP
+    networks.isNotEmpty() && networks.all(::requiresForget) -> TileAction.OPEN_APP
     enrolled && vpnConsented -> TileAction.START
     else -> TileAction.OPEN_APP
 }
