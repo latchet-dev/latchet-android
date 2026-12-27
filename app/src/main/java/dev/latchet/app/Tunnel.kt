@@ -111,7 +111,13 @@ class Tunnel : VpnService() {
                     wake?.close()
                     wake = null
                     job = null
-                    ui.value = ui.value.copy(phase = end, code = code, peers = emptyList())
+                    ui.value = ui.value.copy(
+                        phase = end,
+                        code = code,
+                        peers = emptyList(),
+                        exits = emptyList(),
+                        exiting = false,
+                    )
                     // Without the ID this would also stop a connect request that just arrived.
                     stopSelf(lastStartId)
                 }
@@ -314,7 +320,12 @@ class Tunnel : VpnService() {
     private fun disconnect() {
         if (job == null) {
             if (!Connection.screen.value.idle) {
-                Connection.screen.value = Connection.screen.value.copy(phase = Phase.OFFLINE, peers = emptyList())
+                Connection.screen.value = Connection.screen.value.copy(
+                    phase = Phase.OFFLINE,
+                    peers = emptyList(),
+                    exits = emptyList(),
+                    exiting = false,
+                )
             }
             stopSelf(lastStartId)
             return

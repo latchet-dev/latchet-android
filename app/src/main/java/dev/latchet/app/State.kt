@@ -419,30 +419,29 @@ internal data class ExitDiagnostic(
 
 internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagnostic? {
     val state = exitState(screen, selection) ?: return null
-    val blocked = isExitBlocked(screen, selection)
     return when (state) {
         is ExitState.Unreachable -> ExitDiagnostic(
-            level = if (blocked) CheckLevel.FAIL else CheckLevel.WARN,
+            level = CheckLevel.FAIL,
             valueRes = R.string.exit_check_unavailable,
             hintRes = R.string.exit_unreachable,
             hintArg = state.name,
             canTurnOff = true,
         )
         is ExitState.Withdrawn -> ExitDiagnostic(
-            level = if (blocked) CheckLevel.FAIL else CheckLevel.WARN,
+            level = CheckLevel.FAIL,
             valueRes = R.string.exit_check_unavailable,
             hintRes = R.string.exit_withdrawn_status,
             hintArg = state.name,
             canTurnOff = true,
         )
         ExitState.Missing -> ExitDiagnostic(
-            level = if (blocked) CheckLevel.FAIL else CheckLevel.WARN,
+            level = CheckLevel.FAIL,
             valueRes = R.string.exit_check_unavailable,
             hintRes = R.string.exit_missing,
             canTurnOff = true,
         )
         ExitState.Waiting -> ExitDiagnostic(
-            level = CheckLevel.WARN,
+            level = if (screen.active) CheckLevel.WARN else CheckLevel.IDLE,
             valueRes = R.string.exit_check_waiting,
             hintRes = R.string.exit_waiting,
             canTurnOff = true,

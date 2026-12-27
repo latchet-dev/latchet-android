@@ -1101,7 +1101,27 @@ class StateTest {
             exitDiagnostic(offered, ExitSelection.None),
         )
 
-        // Waiting when exit routing is wanted while disconnected or before tunnel activates exit mode.
+        // Waiting uses IDLE when the VPN is off, failed, or stopping, and WARN while connecting or activating exit mode.
+        for (phase in listOf(Phase.OFFLINE, Phase.ERROR, Phase.STOPPING)) {
+            assertEquals(
+                ExitDiagnostic(
+                    level = CheckLevel.IDLE,
+                    valueRes = R.string.exit_check_waiting,
+                    hintRes = R.string.exit_waiting,
+                    canTurnOff = true,
+                ),
+                exitDiagnostic(Screen(phase), ExitSelection.Auto),
+            )
+            assertEquals(
+                ExitDiagnostic(
+                    level = CheckLevel.IDLE,
+                    valueRes = R.string.exit_check_waiting,
+                    hintRes = R.string.exit_waiting,
+                    canTurnOff = true,
+                ),
+                exitDiagnostic(Screen(phase), pinned),
+            )
+        }
         assertEquals(
             ExitDiagnostic(
                 level = CheckLevel.WARN,
