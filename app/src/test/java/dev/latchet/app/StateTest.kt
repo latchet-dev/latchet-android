@@ -109,22 +109,58 @@ class StateTest {
         assertNull(exitState(Screen(Phase.CONNECTED), ExitSelection.None))
     }
 
-    @Test fun notificationWarnsOnlyWhenExitBlocksInternetTraffic() {
+    @Test fun notificationReflectsLiveConnectionAndExitState() {
         fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
         val through = Screen(Phase.CONNECTED, exits = listOf("gw1"), exiting = true, peers = listOf(peer("gw1", true)))
         val unreachable = through.copy(peers = listOf(peer("gw1", false)))
         val missing = Screen(Phase.CONNECTED, exits = emptyList(), exiting = true)
 
-        assertEquals(R.string.notify, notificationText(Screen(Phase.CONNECTED), ExitSelection.None))
-        assertEquals(R.string.notify, notificationText(through, ExitSelection.Auto))
-        assertEquals(R.string.notify, notificationText(Screen(Phase.CONNECTING, exits = emptyList(), exiting = true), ExitSelection.Auto))
-        assertEquals(R.string.notify_exit_blocked, notificationText(missing, ExitSelection.Auto))
-        assertEquals(R.string.notify_exit_blocked, notificationText(unreachable, ExitSelection.Auto))
-        // Exit recovery returns to the normal notification.
-        assertEquals(R.string.notify, notificationText(through, ExitSelection.Auto))
+        assertEquals(
+            NotificationState(R.string.connecting),
+            notificationState(Screen(Phase.CONNECTING), ExitSelection.None),
+        )
+        assertEquals(
+            NotificationState(R.string.connecting),
+            notificationState(Screen(Phase.CONNECTING, exits = emptyList(), exiting = true), ExitSelection.Auto),
+        )
+        assertEquals(
+            NotificationState(R.string.reconnecting),
+            notificationState(Screen(Phase.CONNECTING, code = "server_unreachable"), ExitSelection.None),
+        )
+        assertEquals(
+            NotificationState(R.string.stopping),
+            notificationState(Screen(Phase.STOPPING), ExitSelection.None),
+        )
+        assertEquals(
+            NotificationState(R.string.notify),
+            notificationState(Screen(Phase.CONNECTED), ExitSelection.None),
+        )
+        assertEquals(
+            NotificationState(R.string.exit_on, textArg = "gw1"),
+            notificationState(through, ExitSelection.Auto),
+        )
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, exitBlocked = true),
+            notificationState(missing, ExitSelection.Auto),
+        )
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, exitBlocked = true),
+            notificationState(unreachable, ExitSelection.Auto),
+        )
+        // Exit recovery returns to the active exit notification without the blocked-exit action.
+        assertEquals(
+            NotificationState(R.string.exit_on, textArg = "gw1"),
+            notificationState(through, ExitSelection.Auto),
+        )
         // Turning the exit switch off returns to the normal notification even while no exit exists.
-        assertEquals(R.string.notify, notificationText(missing.copy(exiting = false), ExitSelection.None))
-        assertEquals(R.string.notify, notificationText(unreachable.copy(exiting = false), ExitSelection.None))
+        assertEquals(
+            NotificationState(R.string.notify),
+            notificationState(missing.copy(exiting = false), ExitSelection.None),
+        )
+        assertEquals(
+            NotificationState(R.string.notify),
+            notificationState(unreachable.copy(exiting = false), ExitSelection.None),
+        )
     }
 
     @Test fun powerModeIsForegroundOnlyWhenUiIsVisibleAndScreenIsOn() {
@@ -742,7 +778,7 @@ class StateTest {
         val pinnedEu = ExitSelection.Pinned(euKey, "eu-central-1")
         assertEquals(ExitState.Through("eu-central-1"), exitState(screen, pinnedEu))
         assertFalse(isExitBlocked(screen, pinnedEu))
-        assertEquals(R.string.notify, notificationText(screen, pinnedEu))
+        assertEquals(NotificationState(R.string.exit_on, textArg = "eu-central-1"), notificationState(screen, pinnedEu))
         assertEquals(
             TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
             tilePresentation(screen, enrolled = true, savedName = null, savedSuffix = null, exitSelection = pinnedEu),
@@ -758,6 +794,7 @@ class StateTest {
         )
         assertEquals(ExitState.Through("frankfurt-gw"), exitState(renamed, pinnedEu))
         assertFalse(isExitBlocked(renamed, pinnedEu))
+        assertEquals(NotificationState(R.string.exit_on, textArg = "frankfurt-gw"), notificationState(renamed, pinnedEu))
         val renamedRows = exitRows(renamed, pinnedEu)
         assertEquals(2, renamedRows.size)
         assertFalse(renamedRows[0].selected)
@@ -775,7 +812,7 @@ class StateTest {
         )
         assertEquals(ExitState.Unreachable("eu-central-1"), exitState(euOffline, pinnedEu))
         assertTrue(isExitBlocked(euOffline, pinnedEu))
-        assertEquals(R.string.notify_exit_blocked, notificationText(euOffline, pinnedEu))
+        assertEquals(NotificationState(R.string.notify_exit_blocked, exitBlocked = true), notificationState(euOffline, pinnedEu))
         assertEquals(
             TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked),
             tilePresentation(euOffline, enrolled = true, savedName = null, savedSuffix = null, exitSelection = pinnedEu),
@@ -789,7 +826,7 @@ class StateTest {
         val euWithdrawn = screen.copy(exits = listOf("us-west-1"))
         assertEquals(ExitState.Withdrawn("eu-central-1"), exitState(euWithdrawn, pinnedEu))
         assertTrue(isExitBlocked(euWithdrawn, pinnedEu))
-        assertEquals(R.string.notify_exit_blocked, notificationText(euWithdrawn, pinnedEu))
+        assertEquals(NotificationState(R.string.notify_exit_blocked, exitBlocked = true), notificationState(euWithdrawn, pinnedEu))
         val withdrawnRows = exitRows(euWithdrawn, pinnedEu)
         assertEquals(2, withdrawnRows.size)
         assertTrue(withdrawnRows[1].selected)
@@ -800,6 +837,7 @@ class StateTest {
         val noExits = screen.copy(exits = emptyList())
         assertEquals(ExitState.Missing, exitState(noExits, pinnedEu))
         assertTrue(isExitBlocked(noExits, pinnedEu))
+        assertEquals(NotificationState(R.string.notify_exit_blocked, exitBlocked = true), notificationState(noExits, pinnedEu))
     }
 
     @Test fun applyExitSelectionPassesNodeKeyAndDoesNotPersistOrReloadOnFailure() {

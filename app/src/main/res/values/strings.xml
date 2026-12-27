@@ -9,6 +9,7 @@
     <string name="vpn">VPN</string>
     <string name="notify">VPN is on</string>
     <string name="notify_exit_blocked">Exit node unavailable. Internet traffic is blocked.</string>
+    <string name="disconnect">Disconnect</string>
     <string name="offline">Not connected</string>
     <string name="connecting">Connecting…</string>
     <string name="connected">Connected</string>

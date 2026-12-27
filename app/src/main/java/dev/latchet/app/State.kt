@@ -510,8 +510,25 @@ internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
         else -> false
     }
 
-internal fun notificationText(screen: Screen, selection: ExitSelection): Int =
-    if (isExitBlocked(screen, selection)) R.string.notify_exit_blocked else R.string.notify
+internal data class NotificationState(
+    val textRes: Int,
+    val textArg: String? = null,
+    val exitBlocked: Boolean = false,
+)
+
+internal fun notificationState(screen: Screen, selection: ExitSelection): NotificationState = when (screen.phase) {
+    Phase.CONNECTING -> NotificationState(
+        if (reconnectCause(screen.code) != null) R.string.reconnecting else R.string.connecting,
+    )
+    Phase.CONNECTED -> when (val exit = exitState(screen, selection)) {
+        ExitState.Missing, is ExitState.Unreachable, is ExitState.Withdrawn ->
+            NotificationState(R.string.notify_exit_blocked, exitBlocked = true)
+        is ExitState.Through -> NotificationState(R.string.exit_on, textArg = exit.name)
+        else -> NotificationState(R.string.notify)
+    }
+    Phase.STOPPING -> NotificationState(R.string.stopping)
+    else -> NotificationState(R.string.notify)
+}
 
 internal enum class CheckLevel { PASS, WARN, FAIL, IDLE }
 
