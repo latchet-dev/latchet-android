@@ -389,7 +389,7 @@ class Tunnel : VpnService() {
                     members.remove(member)
                     Connection.joinCode.value = code ?: UNKNOWN_FAILURE
                 }
-                if (members.all(Member::down)) end(members.firstOrNull()?.code ?: code)
+                if (members.all(Member::failed)) end(members.firstOrNull()?.code ?: code)
             }
             // The key in it was refused, so nothing on a server belongs to this directory.
             if (!saved && rejected) networkDir(noBackupFilesDir, member.id).deleteRecursively()
