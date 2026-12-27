@@ -54,6 +54,13 @@ class StateTest {
         assertEquals("studio-2", label(null, "studio-2"))
     }
 
+    @Test fun aDeviceHasADnsNameOnlyInItsOwnNetwork() {
+        assertEquals("build-box.home-net", peerDnsName("build-box", "home-net"))
+        assertNull(peerDnsName("", "home-net"))
+        assertNull(peerDnsName("build-box", ""))
+        assertNull(peerDnsName("build-box", "home-net", shared = true))
+    }
+
     @Test fun onlyHostedKeysAreLookedUpAndOnlyByHash() {
         val secret = "Yk3pQ7rT1mZ9xW2vB4nC6dE8fG0hJ5kL7mN1oP3qR5s"
         fun key(server: String) = "latchet1." + Base64.getUrlEncoder().withoutPadding()

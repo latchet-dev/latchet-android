@@ -39,6 +39,7 @@
     <string name="sign_title">Sign in</string>
     <string name="preparing">Getting a confirmation code…</string>
     <string name="code">Confirmation code</string>
+    <string name="dns_name">DNS name</string>
     <string name="address">Address</string>
     <string name="copied">Copied</string>
     <string name="devices">Devices</string>
@@ -149,6 +150,7 @@
     <string name="tile_error">Error</string>
     <string name="paste_key">Paste key</string>
     <string name="clear_key">Clear</string>
+    <string name="copy_dns_name">Copy DNS name</string>
     <string name="copy_address">Copy address</string>
     <string name="reconnect">Reconnect</string>
     <string name="back_to_devices">Back to devices</string>

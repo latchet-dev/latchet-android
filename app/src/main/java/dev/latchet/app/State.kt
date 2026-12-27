@@ -249,6 +249,10 @@ internal suspend fun disconnectAndForget(
     return delete()
 }
 
+/** The name other devices in the same network use for a device. A shared one has no name there. */
+internal fun peerDnsName(name: String, suffix: String, shared: Boolean = false): String? =
+    if (shared || name.isBlank() || suffix.isBlank()) null else "$name.$suffix"
+
 internal fun privateRoute(ip: ByteArray, prefix: Int): Boolean {
     val a = ip[0].toInt() and 255
     val b = ip[1].toInt() and 255
