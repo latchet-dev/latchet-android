@@ -278,7 +278,7 @@ class Main : ComponentActivity() {
                 }
                 is Route.Peer -> PeerPage(screen, current.key, snack)
                 Route.ExitNode -> ExitNodePage(screen, saved.exit, snack)
-                Route.Diagnose -> Diagnose(screen, snack)
+                Route.Diagnose -> Diagnose(screen, saved.exit, snack)
                 Route.Sign -> Sign()
                 Route.Scan -> Scan()
             }
@@ -983,11 +983,9 @@ class Main : ComponentActivity() {
         )
     }
 
-    private enum class Level { PASS, WARN, FAIL, IDLE }
-
     @Composable
     private fun Check(
-        level: Level,
+        level: CheckLevel,
         label: Int,
         value: String,
         hint: String? = null,
@@ -1011,10 +1009,10 @@ class Main : ComponentActivity() {
             },
             leadingContent = {
                 when (level) {
-                    Level.PASS -> Glyph(R.drawable.ic_pass, okColor)
-                    Level.WARN -> Glyph(R.drawable.ic_warn, warnColor)
-                    Level.FAIL -> Glyph(R.drawable.ic_fail, MaterialTheme.colorScheme.error)
-                    Level.IDLE -> Glyph(R.drawable.ic_idle)
+                    CheckLevel.PASS -> Glyph(R.drawable.ic_pass, okColor)
+                    CheckLevel.WARN -> Glyph(R.drawable.ic_warn, warnColor)
+                    CheckLevel.FAIL -> Glyph(R.drawable.ic_fail, MaterialTheme.colorScheme.error)
+                    CheckLevel.IDLE -> Glyph(R.drawable.ic_idle)
                 }
             },
         )
@@ -1119,19 +1117,21 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Diagnose(screen: Screen, snack: SnackbarHostState) {
+    private fun Diagnose(screen: Screen, exitSelection: ExitSelection, snack: SnackbarHostState) {
         val copy = Copier(snack)
+        val chooseExit = exitSetter(snack)
         val networkState = rememberNetworkSnapshot()
         val network = networkState.value
         val online = screen.peers.count { it.online }
         val direct = screen.peers.count { it.online && it.path == "direct" }
+        val exitCheck = exitDiagnostic(screen, exitSelection)
         val version = Regex("""\d+\.\d+\.\d+\S*""").find(Latchet.version)?.value ?: Latchet.version
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(stringResource(R.string.diagnose), { go(Route.Home) }) }) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
                 item {
                     when {
                         network.kind == null -> Check(
-                            Level.FAIL,
+                            CheckLevel.FAIL,
                             R.string.check_network,
                             stringResource(R.string.net_none),
                             stringResource(R.string.net_none_hint),
@@ -1139,14 +1139,14 @@ class Main : ComponentActivity() {
                             ::openNetworkSettings,
                         )
                         !network.validated -> Check(
-                            Level.WARN,
+                            CheckLevel.WARN,
                             R.string.check_network,
                             stringResource(R.string.net_unchecked),
                             stringResource(R.string.net_unchecked_hint),
                             R.string.open_settings,
                             ::openNetworkSettings,
                         )
-                        else -> Check(Level.PASS, R.string.check_network, stringResource(when (network.kind) {
+                        else -> Check(CheckLevel.PASS, R.string.check_network, stringResource(when (network.kind) {
                             "wifi" -> R.string.net_wifi
                             "cellular" -> R.string.net_cell
                             "ethernet" -> R.string.net_ethernet
@@ -1156,26 +1156,45 @@ class Main : ComponentActivity() {
                 }
                 item {
                     when (screen.phase) {
-                        Phase.CONNECTED -> Check(Level.PASS, R.string.check_server, stringResource(R.string.connected))
-                        Phase.CONNECTING -> Check(Level.WARN, R.string.check_server,
+                        Phase.CONNECTED -> Check(CheckLevel.PASS, R.string.check_server, stringResource(R.string.connected))
+                        Phase.CONNECTING -> Check(CheckLevel.WARN, R.string.check_server,
                             stringResource(if (screen.code == null) R.string.connecting else R.string.reconnecting),
                             reconnectCause(screen.code)?.let { stringResource(it) })
-                        Phase.ERROR -> Check(Level.FAIL, R.string.check_server, stringResource(R.string.offline), stringResource(failure(screen.code)))
-                        else -> Check(Level.IDLE, R.string.check_server, stringResource(R.string.offline), stringResource(R.string.check_off_hint))
+                        Phase.ERROR -> Check(CheckLevel.FAIL, R.string.check_server, stringResource(R.string.offline), stringResource(failure(screen.code)))
+                        else -> Check(CheckLevel.IDLE, R.string.check_server, stringResource(R.string.offline), stringResource(R.string.check_off_hint))
                     }
                 }
                 if (screen.phase == Phase.CONNECTED) item {
                     when {
-                        screen.peers.isEmpty() -> Check(Level.WARN, R.string.devices, stringResource(R.string.devices_none), stringResource(R.string.no_devices))
-                        online == 0 -> Check(Level.WARN, R.string.devices, stringResource(R.string.devices_offline))
-                        else -> Check(Level.PASS, R.string.devices, stringResource(R.string.devices_summary, online, direct),
+                        screen.peers.isEmpty() -> Check(CheckLevel.WARN, R.string.devices, stringResource(R.string.devices_none), stringResource(R.string.no_devices))
+                        online == 0 -> Check(CheckLevel.WARN, R.string.devices, stringResource(R.string.devices_offline))
+                        else -> Check(CheckLevel.PASS, R.string.devices, stringResource(R.string.devices_summary, online, direct),
                             if (direct == 0) stringResource(R.string.relay_hint) else null)
+                    }
+                }
+                exitCheck?.let { check ->
+                    item {
+                        val value = check.valueArg?.let { stringResource(check.valueRes, it) }
+                            ?: stringResource(check.valueRes)
+                        val hint = check.hintRes?.let { res ->
+                            check.hintArg?.let { stringResource(res, it) } ?: stringResource(res)
+                        }
+                        Check(
+                            level = check.level,
+                            label = R.string.exit_node,
+                            value = value,
+                            hint = hint,
+                            actionLabel = if (check.canTurnOff) R.string.exit_turn_off else null,
+                            onAction = if (check.canTurnOff) {
+                                { chooseExit(ExitSelection.None) }
+                            } else null,
+                        )
                     }
                 }
                 network.privateDnsServer?.let { privateDns ->
                     item {
                         Check(
-                            Level.WARN,
+                            CheckLevel.WARN,
                             R.string.check_dns,
                             privateDns,
                             stringResource(R.string.dns_hint, privateDns),
@@ -1201,6 +1220,7 @@ class Main : ComponentActivity() {
                                 "peers: ${screen.peers.size} visible, $online online, $direct direct, ${screen.peers.count { it.online && it.path == "relay" }} relay",
                                 "private_dns: ${if (current.privateDnsServer != null) "strict" else "off_or_automatic"}",
                                 "autostart: ${prefs.getBoolean("autostart", false)}",
+                                exitReportLine(screen, exitSelection),
                             ).joinToString("\n")
                             copy(report)
                         },

@@ -504,6 +504,79 @@ internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
 internal fun notificationText(screen: Screen, selection: ExitSelection): Int =
     if (isExitBlocked(screen, selection)) R.string.notify_exit_blocked else R.string.notify
 
+internal enum class CheckLevel { PASS, WARN, FAIL, IDLE }
+
+internal data class ExitDiagnostic(
+    val level: CheckLevel,
+    val valueRes: Int,
+    val valueArg: String? = null,
+    val hintRes: Int? = null,
+    val hintArg: String? = null,
+    val canTurnOff: Boolean = false,
+)
+
+internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagnostic? {
+    val state = exitState(screen, selection) ?: return null
+    return when (state) {
+        is ExitState.Unreachable -> ExitDiagnostic(
+            level = CheckLevel.FAIL,
+            valueRes = R.string.exit_check_unavailable,
+            hintRes = R.string.exit_unreachable,
+            hintArg = state.name,
+            canTurnOff = true,
+        )
+        is ExitState.Withdrawn -> ExitDiagnostic(
+            level = CheckLevel.FAIL,
+            valueRes = R.string.exit_check_unavailable,
+            hintRes = R.string.exit_withdrawn_status,
+            hintArg = state.name,
+            canTurnOff = true,
+        )
+        ExitState.Missing -> ExitDiagnostic(
+            level = CheckLevel.FAIL,
+            valueRes = R.string.exit_check_unavailable,
+            hintRes = R.string.exit_missing,
+            canTurnOff = true,
+        )
+        ExitState.Waiting -> ExitDiagnostic(
+            level = if (screen.active) CheckLevel.WARN else CheckLevel.IDLE,
+            valueRes = R.string.exit_check_waiting,
+            hintRes = R.string.exit_waiting,
+            canTurnOff = true,
+        )
+        is ExitState.Through -> ExitDiagnostic(
+            level = CheckLevel.PASS,
+            valueRes = R.string.exit_on,
+            valueArg = state.name,
+            canTurnOff = false,
+        )
+        is ExitState.Offered -> ExitDiagnostic(
+            level = CheckLevel.IDLE,
+            valueRes = R.string.exit_check_off,
+            canTurnOff = false,
+        )
+    }
+}
+
+/** Sanitized diagnostics report line for exit routing, omitting all device names, keys, and addresses. */
+internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
+    val state = when (exitState(screen, selection)) {
+        null -> "off"
+        is ExitState.Offered -> "offered"
+        ExitState.Waiting -> "waiting"
+        is ExitState.Through -> "through"
+        is ExitState.Unreachable -> "unreachable"
+        is ExitState.Withdrawn -> "withdrawn"
+        ExitState.Missing -> "missing"
+    }
+    val mode = when (selection) {
+        ExitSelection.None -> "none"
+        ExitSelection.Auto -> "auto"
+        is ExitSelection.Pinned -> "pinned"
+    }
+    return "exit: wanted=${selection.enabled}, mode=$mode, active=${screen.exiting}, blocked=${isExitBlocked(screen, selection)}, state=$state, offered=${screen.exits.size}"
+}
+
 internal const val FOREGROUND_POLL_MS = 3_000L
 internal const val BACKGROUND_DELAY_MS = 30_000L
 
