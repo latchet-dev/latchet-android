@@ -31,7 +31,7 @@ class QuickTile : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
-        getSharedPreferences("network", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(prefsListener)
+        networkPrefs().registerOnSharedPreferenceChangeListener(prefsListener)
         syncTile()
         collector?.cancel()
         collector = scope.launch {
@@ -41,14 +41,14 @@ class QuickTile : TileService() {
     }
 
     override fun onStopListening() {
-        getSharedPreferences("network", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)
+        networkPrefs().unregisterOnSharedPreferenceChangeListener(prefsListener)
         collector?.cancel()
         collector = null
         super.onStopListening()
     }
 
     override fun onDestroy() {
-        getSharedPreferences("network", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)
+        networkPrefs().unregisterOnSharedPreferenceChangeListener(prefsListener)
         scope.cancel()
         super.onDestroy()
     }
@@ -90,14 +90,14 @@ class QuickTile : TileService() {
 
     private fun syncTile() {
         val tile = qsTile ?: return
-        val prefs = getSharedPreferences("network", MODE_PRIVATE)
+        val saved = readSavedNetwork(networkPrefs())
         val presentation = tilePresentation(
             screen = Connection.screen.value,
             enrolled = hasEnrolledNode(File(noBackupFilesDir, "node")),
-            savedName = prefs.getString("displayName", null),
-            savedSuffix = prefs.getString("suffix", null),
+            savedName = saved.displayName,
+            savedSuffix = saved.suffix,
             vpnConsented = VpnService.prepare(this) == null,
-            exitSelection = readExitSelection(prefs),
+            exitSelection = saved.exit,
         )
         tile.icon = Icon.createWithResource(this, R.drawable.notify)
         tile.label = getString(R.string.tile_label)

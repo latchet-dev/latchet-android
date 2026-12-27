@@ -87,14 +87,11 @@ class Tunnel : VpnService() {
                         val initialMode = powerMode(Connection.uiVisible.value, screenInteractive.value)
                         node.setPowerMode(initialMode)
                         val status = node.status()
-                        val prefs = getSharedPreferences("network", MODE_PRIVATE)
+                        val prefs = networkPrefs()
                         // A server that keeps no panel name leaves the one browser approval gave, if any.
                         val displayName = status.network?.name
-                            ?: if (key == null) prefs.getString("displayName", null) else network
-                        prefs.edit()
-                            .putString("name", status.name)
-                            .putString("displayName", displayName)
-                            .putString("suffix", status.network?.suffix).apply()
+                            ?: if (key == null) readDisplayName(prefs) else network
+                        writeNetworkMetadata(prefs, status.name, displayName, status.network?.suffix)
                         serve(node, pipe[0], displayName.orEmpty(), initialMode) { code = it }
                     }
                 }
@@ -170,7 +167,7 @@ class Tunnel : VpnService() {
                         selection = next,
                         currentlyExiting = appliedExiting.get(),
                         applyNative = ::applyPinnedExit,
-                        persist = { writeExitSelection(getSharedPreferences("network", MODE_PRIVATE), it) },
+                        persist = { writeExitSelection(networkPrefs(), it) },
                         reload = ::reload,
                         updateNotification = { updateNotification(Connection.screen.value, it) },
                     )
@@ -225,7 +222,7 @@ class Tunnel : VpnService() {
                                 currentCoroutineContext().ensureActive()
                                 status.network?.name?.takeIf { it != label }?.let {
                                     label = it
-                                    getSharedPreferences("network", MODE_PRIVATE).edit().putString("displayName", it).apply()
+                                    writeDisplayName(networkPrefs(), it)
                                 }
                                 val screen = Screen(phase, status.name, label, suffix, status.ip6,
                                     status.peers, status.code, exits, wanted)
@@ -234,8 +231,7 @@ class Tunnel : VpnService() {
                                 if (activeExit is ExitSelection.Pinned) {
                                     val refreshedName = pinnedDisplayName(screen, activeExit)
                                     if (refreshedName != activeExit.name) {
-                                        getSharedPreferences("network", MODE_PRIVATE).edit()
-                                            .putString(PREF_EXIT_NAME, refreshedName).apply()
+                                        writePinnedExitName(networkPrefs(), refreshedName)
                                     }
                                 }
                                 updateNotification(screen, activeExit)
@@ -281,7 +277,7 @@ class Tunnel : VpnService() {
             .setOngoing(true)
             .build()
 
-    private fun exitSelection() = readExitSelection(getSharedPreferences("network", MODE_PRIVATE))
+    private fun exitSelection() = readExitSelection(networkPrefs())
 
     private fun reload() {
         try {

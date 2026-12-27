@@ -33,7 +33,7 @@ class VpnTest {
     @Test fun anotherUidCanResolveAndEchoOnlyWhileConnected() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        val prefs = context.getSharedPreferences("network", Context.MODE_PRIVATE)
+        val prefs = context.networkPrefs()
         writeExitSelection(prefs, ExitSelection.None)
         startVpn(context)
         try {
@@ -135,7 +135,7 @@ class VpnTest {
 
     @Test fun exitChoiceByKeySurvivesReconnectAndRejectsMalformedKeys() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val prefs = context.getSharedPreferences("network", Context.MODE_PRIVATE)
+        val prefs = context.networkPrefs()
         writeExitSelection(prefs, ExitSelection.None)
         startVpn(context)
         try {

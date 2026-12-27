@@ -1,5 +1,6 @@
 package dev.latchet.app
 
+import android.content.Context
 import android.content.SharedPreferences
 import android.view.Surface
 import dev.latchet.NativeEvent
@@ -310,10 +311,71 @@ internal fun vpnPlan(
     return VpnPlan(addresses = addresses, routes = routes, allowIpv6 = !exiting)
 }
 
+internal const val PREF_NETWORK_STORE = "network"
+internal const val PREF_NAME = "name"
+internal const val PREF_DISPLAY_NAME = "displayName"
+internal const val PREF_SUFFIX = "suffix"
+internal const val PREF_AUTOSTART = "autostart"
 internal const val PREF_EXIT_LEGACY = "exit"
 internal const val PREF_EXIT_MODE = "exit_mode"
 internal const val PREF_EXIT_KEY = "exit_key"
 internal const val PREF_EXIT_NAME = "exit_name"
+
+internal fun Context.networkPrefs(): SharedPreferences =
+    getSharedPreferences(PREF_NETWORK_STORE, Context.MODE_PRIVATE)
+
+internal data class SavedNetwork(
+    val name: String,
+    val displayName: String?,
+    val suffix: String?,
+    val exit: ExitSelection,
+)
+
+internal fun readSavedNetwork(prefs: SharedPreferences): SavedNetwork = SavedNetwork(
+    name = prefs.getString(PREF_NAME, "").orEmpty(),
+    displayName = prefs.getString(PREF_DISPLAY_NAME, null),
+    suffix = prefs.getString(PREF_SUFFIX, null),
+    exit = readExitSelection(prefs),
+)
+
+internal fun hasSavedNetwork(prefs: SharedPreferences): Boolean =
+    prefs.contains(PREF_NAME)
+
+internal fun readDisplayName(prefs: SharedPreferences): String? =
+    prefs.getString(PREF_DISPLAY_NAME, null)
+
+internal fun writeNetworkMetadata(
+    prefs: SharedPreferences,
+    name: String,
+    displayName: String?,
+    suffix: String?,
+) {
+    prefs.edit()
+        .putString(PREF_NAME, name)
+        .putString(PREF_DISPLAY_NAME, displayName)
+        .putString(PREF_SUFFIX, suffix)
+        .apply()
+}
+
+internal fun writeDisplayName(prefs: SharedPreferences, displayName: String?) {
+    prefs.edit().putString(PREF_DISPLAY_NAME, displayName).apply()
+}
+
+internal fun writePinnedExitName(prefs: SharedPreferences, name: String) {
+    prefs.edit().putString(PREF_EXIT_NAME, name).apply()
+}
+
+internal fun readAutostart(prefs: SharedPreferences): Boolean =
+    prefs.getBoolean(PREF_AUTOSTART, false)
+
+internal fun writeAutostart(prefs: SharedPreferences, enabled: Boolean) {
+    prefs.edit().putBoolean(PREF_AUTOSTART, enabled).apply()
+}
+
+internal fun clearNetworkPrefs(prefs: SharedPreferences) {
+    // Before Android 11, clear() does not tell listeners about the change.
+    prefs.edit().apply { prefs.all.keys.forEach(::remove) }.apply()
+}
 
 /** User's exit routing selection persisted in SharedPreferences. */
 internal sealed interface ExitSelection {
