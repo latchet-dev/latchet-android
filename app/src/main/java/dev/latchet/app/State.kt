@@ -1,5 +1,6 @@
 package dev.latchet.app
 
+import android.content.Context
 import android.content.SharedPreferences
 import android.view.Surface
 import dev.latchet.NativeEvent
@@ -310,10 +311,18 @@ internal fun vpnPlan(
     return VpnPlan(addresses = addresses, routes = routes, allowIpv6 = !exiting)
 }
 
+internal const val PREF_NETWORK_STORE = "network"
+internal const val PREF_NAME = "name"
+internal const val PREF_DISPLAY_NAME = "displayName"
+internal const val PREF_SUFFIX = "suffix"
+internal const val PREF_AUTOSTART = "autostart"
 internal const val PREF_EXIT_LEGACY = "exit"
 internal const val PREF_EXIT_MODE = "exit_mode"
 internal const val PREF_EXIT_KEY = "exit_key"
 internal const val PREF_EXIT_NAME = "exit_name"
+
+internal fun Context.networkPrefs(): SharedPreferences =
+    getSharedPreferences(PREF_NETWORK_STORE, Context.MODE_PRIVATE)
 
 /** User's exit routing selection persisted in SharedPreferences. */
 internal sealed interface ExitSelection {
