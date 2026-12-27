@@ -84,6 +84,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.latchet.Latchet
 import dev.latchet.PeerStatus
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -1437,17 +1438,33 @@ class Main : ComponentActivity() {
 
     @Composable
     private fun Scan() {
+        var hintRes by remember { mutableStateOf<Int?>(null) }
+        var hintToken by remember { mutableIntStateOf(0) }
+        LaunchedEffect(hintToken) {
+            if (hintRes != null) {
+                delay(INVALID_SCAN_HINT_MS)
+                hintRes = null
+            }
+        }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
                 factory = { context ->
                     Scanner(context) { outcome ->
                         runOnUiThread {
-                            go(Route.Home)
-                            val error = scanProblem(outcome)
-                            if (error != null) model.problem = error
-                            else if (outcome is ScanResult.Decoded) {
-                                model.problem = null
-                                join.open(outcome.text.trim())
+                            when (val action = scanAction(outcome)) {
+                                is ScanAction.Accept -> {
+                                    go(Route.Home)
+                                    model.problem = null
+                                    join.open(action.key)
+                                }
+                                is ScanAction.ExitWithError -> {
+                                    go(Route.Home)
+                                    model.problem = action.errorRes
+                                }
+                                is ScanAction.Stay -> {
+                                    hintRes = action.hintRes
+                                    hintToken++
+                                }
                             }
                         }
                     }
@@ -1457,13 +1474,50 @@ class Main : ComponentActivity() {
             IconButton(onClick = { go(Route.Home) }, modifier = Modifier.statusBarsPadding().padding(8.dp)) {
                 Icon(Icons.Default.Close, stringResource(R.string.cancel), tint = Color.White)
             }
-            Text(
-                stringResource(R.string.aim),
-                color = Color.White,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 40.dp)
-                    .clip(RoundedCornerShape(20.dp)).background(Color(0x99000000)).padding(horizontal = 16.dp, vertical = 10.dp),
-            )
+            AnimatedContent(
+                targetState = hintRes,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                label = "scan_hint",
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 36.dp),
+            ) { errorRes ->
+                if (errorRes != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0xFF8C1D18))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_warn),
+                            contentDescription = null,
+                            tint = Color(0xFFFFDAD6),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(errorRes),
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                } else {
+                    Text(
+                        stringResource(R.string.aim),
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x99000000))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
         }
     }
 
