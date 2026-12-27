@@ -274,9 +274,9 @@ class Main : ComponentActivity() {
                 Route.Home -> {
                     val name = screen.name.ifEmpty { saved.name }
                     if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
-                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.exit, snack)
+                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.suffix, saved.exit, snack)
                 }
-                is Route.Peer -> PeerPage(screen, current.key, saved.name.isNotEmpty(), snack)
+                is Route.Peer -> PeerPage(screen, current.key, saved.name.isNotEmpty(), saved.suffix, snack)
                 Route.ExitNode -> ExitNodePage(screen, saved.exit, snack)
                 Route.Diagnose -> Diagnose(screen, saved.exit, snack)
                 Route.Sign -> Sign()
@@ -415,7 +415,7 @@ class Main : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun Status(screen: Screen, name: String, network: String, exitSelection: ExitSelection, snack: SnackbarHostState) {
+    private fun Status(screen: Screen, name: String, network: String, savedSuffix: String?, exitSelection: ExitSelection, snack: SnackbarHostState) {
         val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         val copy = Copier(snack)
         var menu by rememberSaveable { mutableStateOf(false) }
@@ -451,19 +451,18 @@ class Main : ComponentActivity() {
             ) {
                 item { Switchboard(screen, error) { if (!model.forgetting) confirming = true } }
                 item {
-                    val canCopy = screen.active && screen.ip6.isNotEmpty()
-                    val copyAddress = stringResource(R.string.copy_address)
+                    val dnsName = peerDnsName(name, screen.suffix, savedSuffix)
+                    val copyValue = dnsName ?: screen.ip6.takeIf { screen.active && it.isNotEmpty() }
+                    val copyLabel = stringResource(if (dnsName != null) R.string.copy_dns_name else R.string.copy_address)
                     ListItem(
                         overlineContent = { Text(stringResource(R.string.node)) },
                         headlineContent = { Text(name) },
-                        supportingContent = if (canCopy) {
-                            { Text(screen.ip6) }
-                        } else null,
+                        supportingContent = copyValue?.let { { Text(it) } },
                         leadingContent = { Glyph(R.drawable.ic_phone) },
-                        trailingContent = if (canCopy) {
+                        trailingContent = if (copyValue != null) {
                             { Glyph(R.drawable.ic_copy) }
                         } else null,
-                        modifier = if (canCopy) Modifier.clickable(onClickLabel = copyAddress) { copy(screen.ip6) } else Modifier,
+                        modifier = if (copyValue != null) Modifier.clickable(onClickLabel = copyLabel) { copy(copyValue) } else Modifier,
                     )
                 }
                 item { ExitNode(screen, exitSelection, snack) }
@@ -898,7 +897,7 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun PeerPage(screen: Screen, key: String, hasSavedNetwork: Boolean, snack: SnackbarHostState) {
+    private fun PeerPage(screen: Screen, key: String, hasSavedNetwork: Boolean, savedSuffix: String?, snack: SnackbarHostState) {
         val livePeer = screen.peers.firstOrNull { it.peer.key == key }
         LaunchedEffect(key, livePeer) {
             model.syncPeerSnapshot(screen.peers)
@@ -928,6 +927,7 @@ class Main : ComponentActivity() {
                 when (pageState) {
                     is PeerPageState.Live -> {
                         val peer = pageState.peer
+                        val dnsName = peerDnsName(peer.peer.name, screen.suffix, savedSuffix, shared = peer.peer.shared)
                         item {
                             Detail(R.string.state, stringResource(when {
                                 peer.online -> R.string.online
@@ -937,6 +937,7 @@ class Main : ComponentActivity() {
                         }
                         if (peer.online && peer.path != null) item { Detail(R.string.path, pathText(peer.path, ::getString)) }
                         if (peer.online && peer.rttMs != null) item { Detail(R.string.latency, getString(R.string.ms, peer.rttMs)) }
+                        if (dnsName != null) item { Detail(R.string.dns_name, dnsName, R.string.copy_dns_name) { copy(dnsName) } }
                         if (peer.peer.ip6.isNotEmpty()) item { Detail(R.string.address, peer.peer.ip6, R.string.copy_address) { copy(peer.peer.ip6) } }
                         if (peer.peer.tags.isNotEmpty()) item { Detail(R.string.tags, peer.peer.tags.joinToString(", ")) }
                     }
@@ -1008,10 +1009,15 @@ class Main : ComponentActivity() {
                         }
                         val snapshot = pageState.snapshot
                         if (snapshot != null) {
+                            val dnsName = peerDnsName(snapshot.peer.name, screen.suffix, savedSuffix, shared = snapshot.peer.shared)
+                            val hasDnsName = dnsName != null
                             val hasAddress = snapshot.peer.ip6.isNotEmpty()
                             val hasTags = snapshot.peer.tags.isNotEmpty()
-                            if (pageState.kind == PeerFallbackKind.UNAVAILABLE && (hasAddress || hasTags)) {
+                            if (pageState.kind == PeerFallbackKind.UNAVAILABLE && (hasDnsName || hasAddress || hasTags)) {
                                 item { Subheader(R.string.last_seen) }
+                            }
+                            if (dnsName != null) {
+                                item { Detail(R.string.dns_name, dnsName, R.string.copy_dns_name) { copy(dnsName) } }
                             }
                             if (hasAddress) {
                                 item { Detail(R.string.address, snapshot.peer.ip6, R.string.copy_address) { copy(snapshot.peer.ip6) } }

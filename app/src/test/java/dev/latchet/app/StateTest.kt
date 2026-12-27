@@ -51,6 +51,22 @@ class StateTest {
         assertEquals("", networkLabel(Screen(), null, null))
     }
 
+    @Test fun peerDnsNameFormatsLiveOrSavedSuffixAndOmitsSharedOrBlank() {
+        assertEquals("build-box.home-net", peerDnsName("build-box", "home-net"))
+        assertEquals("build-box.live-net", peerDnsName("build-box", "live-net", fallbackSuffix = "saved-net"))
+        assertEquals("build-box.saved-net", peerDnsName("build-box", "", fallbackSuffix = "saved-net"))
+        assertEquals("build-box.saved-net", peerDnsName("build-box", null, fallbackSuffix = "saved-net"))
+        assertEquals("build-box.home-net", peerDnsName(" build-box ", " .home-net. "))
+        assertEquals("build-box.saved-net", peerDnsName("build-box", " .. ", fallbackSuffix = " .saved-net. "))
+        assertNull(peerDnsName("", "home-net"))
+        assertNull(peerDnsName("   ", "home-net"))
+        assertNull(peerDnsName("build-box", ""))
+        assertNull(peerDnsName("build-box", null))
+        assertNull(peerDnsName("build-box", "...", fallbackSuffix = "  "))
+        assertNull(peerDnsName("build-box", "home-net", shared = true))
+        assertNull(peerDnsName("build-box", "", fallbackSuffix = "saved-net", shared = true))
+    }
+
     @Test fun onlyHostedKeysAreLookedUpAndOnlyByHash() {
         val secret = "Yk3pQ7rT1mZ9xW2vB4nC6dE8fG0hJ5kL7mN1oP3qR5s"
         fun key(server: String) = "latchet1." + Base64.getUrlEncoder().withoutPadding()

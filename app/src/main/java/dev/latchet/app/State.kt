@@ -241,6 +241,22 @@ internal suspend fun disconnectAndForget(
 internal fun networkLabel(screen: Screen, savedName: String?, savedSuffix: String?) =
     listOf(screen.network, savedName, screen.suffix, savedSuffix).firstOrNull { !it.isNullOrBlank() }.orEmpty()
 
+/** Formats a peer's private DNS name using the live or saved network suffix, omitting shared peers. */
+internal fun peerDnsName(
+    name: String,
+    suffix: String?,
+    fallbackSuffix: String? = null,
+    shared: Boolean = false,
+): String? {
+    if (shared) return null
+    val trimmedName = name.trim().trim('.')
+    if (trimmedName.isEmpty()) return null
+    val normalizedSuffix = listOf(suffix, fallbackSuffix)
+        .firstNotNullOfOrNull { it?.trim()?.trim('.')?.takeIf(String::isNotEmpty) }
+        ?: return null
+    return "$trimmedName.$normalizedSuffix"
+}
+
 internal fun privateRoute(ip: ByteArray, prefix: Int): Boolean {
     val a = ip[0].toInt() and 255
     val b = ip[1].toInt() and 255
