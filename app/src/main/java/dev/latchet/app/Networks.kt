@@ -1,6 +1,7 @@
 package dev.latchet.app
 
 import android.content.SharedPreferences
+import org.json.JSONObject
 import java.io.File
 
 /** The network that has the directory every release looks in. */
@@ -79,7 +80,20 @@ internal fun networkDir(base: File, id: String): File =
     if (id == FIRST_NETWORK) File(base, "node") else File(File(base, "networks"), id)
 
 /** Something a network does not get because another one on this device has it. */
-internal data class Refused(val value: String, val owner: String?)
+internal data class Refused(
+    /** The name or route, or null for the network's IPv6 addresses as a whole. */
+    val value: String?,
+    val owner: String?,
+)
+
+/** What [network] of the interface's description does not get. An item this version does not know is left out. */
+internal fun refusals(network: JSONObject, label: (String) -> String?): List<Refused> {
+    val items = network.optJSONArray("refused") ?: return emptyList()
+    return List(items.length(), items::optJSONObject).filterNotNull().mapNotNull { item ->
+        val value = item.optString("value").ifEmpty { null }
+        if (value == null && item.optString("kind") != "ipv6") null else Refused(value, label(item.optString("owner")))
+    }
+}
 
 /** The VPN and the networks it carries, in the order this device joined them. */
 internal data class Vpn(

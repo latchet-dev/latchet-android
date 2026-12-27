@@ -35,6 +35,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 internal object Connection {
@@ -67,6 +68,10 @@ private const val RETRY_LONGEST_MS = 300_000L
  * network can send new maps as often as it likes.
  */
 private const val REBUILD_MS = 3_000L
+/** The same for a network that goes on changing. */
+private const val REBUILD_LONGEST_MS = 60_000L
+/** After this long without a new interface the next ones come quickly again. */
+private const val CALM_MS = 120_000L
 /** How long the last interface stays in use before one the system refused is tried again. */
 private const val REFUSED_MS = 30_000L
 
@@ -82,9 +87,15 @@ internal fun retryPause(failures: Int, code: String?): Long =
     if (rests(code)) RETRY_LONGEST_MS
     else (RETRY_MS shl (failures - 1).coerceIn(0, 10)).coerceAtMost(RETRY_LONGEST_MS)
 
-/** How long an interface that is [ageMs] old stays before the next one, zero when there can be one now. */
-internal fun rebuildWait(ageMs: Long, refused: Boolean): Long =
-    ((if (refused) REFUSED_MS else REBUILD_MS) - ageMs).coerceAtLeast(0)
+/**
+ * How long an interface that is [ageMs] old stays before the next one, zero when there can be one now.
+ * It is the last of [repeats] in a row: the networks that come up at the start need a few, but one that
+ * goes on changing must not keep interrupting the others.
+ */
+internal fun rebuildWait(ageMs: Long, refused: Boolean, repeats: Int): Long {
+    val spacing = (REBUILD_MS shl (repeats - 3).coerceIn(0, 10)).coerceAtMost(REBUILD_LONGEST_MS)
+    return ((if (refused) REFUSED_MS else spacing) - ageMs).coerceAtLeast(0)
+}
 
 /**
  * The native calls that start a node. They cannot be interrupted, and until one has ended it can still
@@ -215,7 +226,10 @@ class Tunnel : VpnService() {
         /** Completes once a network is on the interface, or fails when none can be. */
         private val started = CompletableDeferred<Unit>()
         private var handle = 0L
-        private var applied = ""
+        /** The description of the interface that was read last. */
+        private var described = ""
+        /** The user changed something, which does not wait for what the networks did before. */
+        private val asked = AtomicBoolean()
         private var exiting = false
         private var ended: Ended? = null
         private val notified = AtomicInteger(R.string.notify)
@@ -260,16 +274,15 @@ class Tunnel : VpnService() {
                     Connection.applyExit = { choice ->
                         applyExitSelection(
                             choice = choice,
-                            currentlyExiting = synchronized(lock) { exiting },
                             applyNative = ::applyExit,
                             persist = { writeExitChoice(prefs, it) },
-                            reload = ::reload,
-                            refresh = ::publish,
+                            reload = ::reloadNow,
                         )
                     }
                     Connection.leave = ::leave
-                    var data = JSONObject()
+                    var applied: VpnInterface? = null
                     var builtAt = 0L
+                    var repeats = 0
                     var refused = false
                     var again: Boolean
                     do {
@@ -277,14 +290,20 @@ class Tunnel : VpnService() {
                         // Traffic is held back when the choice cannot be followed.
                         if (!applyExit(choice)) check(Packet.chooseExit(opened, dir(FORGOTTEN_NETWORK).path, null))
                         val wanted = choice.selection.enabled
+                        if (asked.getAndSet(false)) {
+                            repeats = 0
+                            refused = false
+                        }
+                        val data = JSONObject(Packet.describe(opened).also { synchronized(lock) { described = it } })
+                        val planned = vpnInterface(data, wanted)
                         val urgent = tun == null || wanted != synchronized(lock) { exiting } && !refused
-                        var wait = if (urgent) 0 else rebuildWait(SystemClock.elapsedRealtime() - builtAt, refused)
-                        val config = if (wait == 0L) Packet.describe(opened) else null
-                        if (config != null && (urgent || config != synchronized(lock) { applied })) {
-                            val planned = JSONObject(config)
+                        val age = SystemClock.elapsedRealtime() - builtAt
+                        var wait = if (urgent || planned == applied) 0 else rebuildWait(age, refused, repeats)
+                        if (planned != applied && wait == 0L) {
                             currentCoroutineContext().ensureActive()
+                            if (!urgent) repeats = if (age > CALM_MS) 1 else repeats + 1
                             val next = try {
-                                builder(planned, wanted).establish()
+                                builder(planned).establish()
                             } catch (_: RuntimeException) {
                                 null
                             }
@@ -298,20 +317,17 @@ class Tunnel : VpnService() {
                                 // The new interface takes over before the old one closes, so nothing leaves in between.
                                 val previous = tun
                                 tun = next
-                                data = planned
-                                synchronized(lock) {
-                                    applied = config
-                                    exiting = wanted
-                                }
-                                Packet.setTarget(opened, next.fd, InetAddress.getByName(data.getString("dns")).address)
+                                applied = planned
+                                synchronized(lock) { exiting = wanted }
+                                Packet.setTarget(opened, next.fd, InetAddress.getByName(planned.dns).address)
                                 previous?.close()
                             }
                         }
-                        read(data)
+                        read(data, inForce = planned == applied)
                         publish()
                         // The exit choice can change while the interface is being set up.
                         again = readExitChoice(prefs) != choice || pump(checkNotNull(tun).fileDescriptor, replies.fileDescriptor,
-                            stop.fileDescriptor, opened, data.getInt("mtu"), wait.takeIf { it > 0 })
+                            stop.fileDescriptor, opened, checkNotNull(applied).mtu, wait.takeIf { it > 0 })
                         synchronized(lock) { ended }?.let { throw it }
                     } while (again)
                 } finally {
@@ -390,7 +406,7 @@ class Tunnel : VpnService() {
                     update(member, first)
                     applyExit(readExitChoice(prefs))
                     started.complete(Unit)
-                    reload()
+                    if (key != null) reloadNow() else reload()
                     coroutineScope {
                         val power = launch {
                             powerModes.collect { next ->
@@ -412,7 +428,7 @@ class Tunnel : VpnService() {
                                 if (phase(status.state) == Phase.ERROR) throw Ended(status.code)
                                 currentCoroutineContext().ensureActive()
                                 if (version != status.mapVersion) {
-                                    if (synchronized(lock) { applied } != Packet.describe(handle)) reload()
+                                    if (synchronized(lock) { described } != Packet.describe(handle)) reload()
                                     version = status.mapVersion
                                 }
                                 save(member, status)
@@ -469,7 +485,10 @@ class Tunnel : VpnService() {
                 }
                 if (members.all(Member::failed)) end(members.firstOrNull()?.code ?: code)
                 // Its server ended the membership, so what it had is free for the others.
-                if (code == "node_removed" || code == "node_expired") Packet.release(handle, dir(member.id).path)
+                if (code == "node_removed" || code == "node_expired") {
+                    Packet.release(handle, dir(member.id).path)
+                    reload()
+                }
             }
             // The key in it was refused, so nothing on a server belongs to this directory.
             if (!saved && rejected) dir(member.id).deleteRecursively()
@@ -495,7 +514,14 @@ class Tunnel : VpnService() {
                 if (handle != 0L) Packet.release(handle, dir(id).path)
                 if (members.all(Member::failed)) end(members.firstOrNull()?.code)
             }
+            reloadNow()
             publish()
+        }
+
+        /** For what the user did: the interface follows at once, however often the networks changed it. */
+        private fun reloadNow() {
+            asked.set(true)
+            reload()
         }
 
         /**
@@ -507,21 +533,17 @@ class Tunnel : VpnService() {
             handle != 0L && Packet.chooseExit(handle, network?.let { dir(it).path }, choice.selection.pinnedKey)
         }
 
-        /** Takes over what the interface says about each network. */
-        private fun read(data: JSONObject) = synchronized(lock) {
+        /** Takes over what the description of the interface says about each network. */
+        private fun read(data: JSONObject, inForce: Boolean) = synchronized(lock) {
             val networks = data.getJSONArray("networks")
             for (index in 0 until networks.length()) {
                 val network = networks.getJSONObject(index)
                 val member = members.firstOrNull { it.network == network.getString("id") } ?: continue
                 // One whose node is not there yet has its place, but no suffix.
-                member.carried = !network.isNull("suffix")
+                if (inForce) member.carried = !network.isNull("suffix")
                 member.exits = network.optJSONObject("exit")?.getJSONArray("via")
                     ?.let { via -> List(via.length()) { via.getString(it) } }.orEmpty()
-                val refused = network.getJSONArray("refused")
-                member.refused = List(refused.length()) { refused.getJSONObject(it) }.map { item ->
-                    val owner = members.firstOrNull { it.network == item.optString("owner") }
-                    Refused(item.getString("value"), owner?.label?.ifEmpty { null })
-                }
+                member.refused = refusals(network) { id -> members.firstOrNull { it.network == id }?.label?.ifEmpty { null } }
             }
         }
 
@@ -602,23 +624,13 @@ class Tunnel : VpnService() {
         }
     }
 
-    private fun builder(data: JSONObject, exiting: Boolean): Builder {
-        val dns = data.getString("dns")
-        val routes = data.getJSONArray("routes")
-        val networks = data.getJSONArray("networks").let { all -> List(all.length()) { all.getJSONObject(it) } }
-        val plan = vpnPlan(
-            addressV4 = data.getString("address"),
-            routesV4 = List(routes.length()) { routes.getString(it) },
-            overlaysV6 = networks.filter { !it.isNull("address_v6") && !it.isNull("overlay_v6") }
-                .map { it.getString("address_v6") to it.getString("overlay_v6") },
-            exiting = exiting,
-        )
-        val builder = Builder().setSession("Latchet").setMtu(data.getInt("mtu"))
+    private fun builder(planned: VpnInterface): Builder {
+        val plan = planned.plan
+        val builder = Builder().setSession("Latchet").setMtu(planned.mtu)
             .setBlocking(false)
-            .addDnsServer(dns)
+            .addDnsServer(planned.dns)
             .addDisallowedApplication(packageName)
-        networks.filter { !it.isNull("suffix") }.map { it.getString("suffix") }.filter(String::isNotBlank)
-            .forEach(builder::addSearchDomain)
+        planned.search?.let(builder::addSearchDomain)
         plan.addresses.forEach { (ip, prefix) -> builder.addAddress(InetAddress.getByName(ip), prefix) }
         plan.routes.forEach { (ip, prefix) -> builder.addRoute(InetAddress.getByName(ip), prefix) }
         // An exit node carries IPv4 only. Left alone, IPv6 would go around it;

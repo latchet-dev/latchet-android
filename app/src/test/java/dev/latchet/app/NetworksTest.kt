@@ -143,9 +143,12 @@ class NetworksTest {
     }
 
     @Test fun theInterfaceIsNotRebuiltForEveryMap() {
-        assertEquals(0, rebuildWait(ageMs = 3_000, refused = false))
-        assertEquals(2_500, rebuildWait(ageMs = 500, refused = false))
-        assertEquals(27_000, rebuildWait(ageMs = 3_000, refused = true))
+        assertEquals(0, rebuildWait(ageMs = 3_000, refused = false, repeats = 0))
+        assertEquals(2_500, rebuildWait(ageMs = 500, refused = false, repeats = 3))
+        assertEquals(27_000, rebuildWait(ageMs = 3_000, refused = true, repeats = 9))
+        // A network that goes on changing gets fewer and fewer.
+        assertEquals(listOf(6_000L, 12_000L, 24_000L, 48_000L, 60_000L, 60_000L),
+            listOf(4, 5, 6, 7, 8, 1000).map { rebuildWait(0, false, it) })
     }
 
     @Test fun aDirectoryIsInUseUntilTheNativeCallEnded() = runBlocking {
@@ -197,6 +200,12 @@ class NetworksTest {
             listOf(Cidr("100.127.0.0", 16), Cidr("10.20.0.0", 24), Cidr("fd88::", 48), Cidr("fd99::", 48)),
             plan.routes,
         )
+    }
+
+    @Test fun theInterfaceKeepsTheIpv6RouteOfANetworkThatIsAway() {
+        val plan = vpnPlan("100.127.0.1", listOf("100.127.0.0/16"), listOf(null to "fd88::/48"), exiting = false)
+        assertEquals(listOf(Cidr("100.127.0.1", 32)), plan.addresses)
+        assertEquals(listOf(Cidr("100.127.0.0", 16), Cidr("fd88::", 48)), plan.routes)
     }
 
     @Test fun theInterfaceHoldsBackTrafficWithoutAnyNetwork() {

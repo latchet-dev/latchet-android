@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -18,6 +19,7 @@ import java.io.File
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.ByteArrayOutputStream
+import java.net.InetAddress
 
 // The first test needs both keys and puts them back for the others.
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
@@ -230,6 +232,42 @@ class VpnTest {
         state.writeText(text.replace(from, to))
     }
 
+    /** The IPv6 route of the network that [ip6] is in, as the system lists it. */
+    private fun route(ip6: String) =
+        InetAddress.getByAddress(InetAddress.getByName(ip6).address.copyOf(6).copyOf(16)).hostAddress + "/48 -> "
+
+    /** Waits until the system has what [done] looks for in the description of the VPN. */
+    private fun waitForSystem(what: String, done: (String) -> Boolean) = runBlocking {
+        val shell = InstrumentationRegistry.getInstrumentation().uiAutomation
+        checkNotNull(withTimeoutOrNull(20000) {
+            while (true) {
+                val vpn = ParcelFileDescriptor.AutoCloseInputStream(shell.executeShellCommand("dumpsys connectivity"))
+                    .bufferedReader().useLines { lines -> lines.firstOrNull { "VPN CONNECTED" in it }.orEmpty() }
+                if (vpn.isNotEmpty() && done(vpn)) break
+                delay(250)
+            }
+        }) { what }
+    }
+
+    @Test fun oddItemsInTheDescriptionAreLeftOut() {
+        val network = JSONObject("""{"id":"b","suffix":"beta","overlay_v6":"fd99::/48","address_v6":"fd99::1","refused":[
+            {"kind":"ipv6","owner":"a"}, {"kind":"route","value":"10.1.0.0/16","owner":null}, {"kind":"new"}, 7, null]}""")
+        val refused = refusals(network) { if (it == "a") "Alpha" else null }
+        assertEquals(listOf(Refused(null, "Alpha"), Refused("10.1.0.0/16", null)), refused)
+        assertEquals(emptyList<Refused>(), refusals(JSONObject()) { null })
+
+        // Only the network joined first has short names, and nobody has them while its suffix is not known.
+        fun planned(first: String) = vpnInterface(
+            JSONObject("""{"address":"100.127.0.1","dns":"100.127.255.53","mtu":1500,"routes":["100.127.0.0/16"]}""")
+                .put("networks", JSONArray(listOf(JSONObject(first), network))), exiting = false)
+        val known = """"id":"a","overlay_v6":"fd88::/48","suffix":"alpha""""
+        assertEquals("alpha", planned("{$known}").search)
+        assertNull(planned("""{"id":"a","overlay_v6":"fd88::/48","suffix":null}""").search)
+        assertNull(planned("""{$known,"refused":[{"kind":"suffix","value":"alpha","owner":"b"}]}""").search)
+        assertEquals(planned("{$known}"), planned("""{$known,"refused":[7],"exit":{"via":["gw"]}}"""))
+        assertTrue(Cidr("fd88::", 48) in planned("{$known}").plan.routes)
+    }
+
     private fun config(handle: Long) = JSONObject(Packet.describe(handle))
 
     /** What the interface of the VPN does with a network whose server does not answer. Needs both lab keys. */
@@ -281,13 +319,18 @@ class VpnTest {
                 scratch.deleteRecursively()
             }
 
-            // The first network cannot be reached, and the other one is the exit.
-            writeExitChoice(prefs, ExitChoice("3", ExitSelection.Auto))
+            // The first network cannot be reached. What is sent to it still goes to the interface.
             startVpn(context)
             // Both ask for some of the same things in a prepared pair of networks, and the first one keeps them.
             waitFor("the other one") { connected(it) == listOf("3") && it.networks[1].refused == both[1].refused }
             assertEquals(listOf(FIRST_NETWORK, "3"), Connection.vpn.value.networks.map { it.id })
             assertNotEquals("hello", echo("rustecho." + both[0].suffix, "hello"))
+            waitForSystem("both routes") { vpn -> both.all { route(it.ip6) in vpn } }
+            waitForSystem("no short names") { vpn -> both.none { "Domains: ${it.suffix}" in vpn } }
+
+            // The other one is the exit.
+            assertTrue(checkNotNull(Connection.applyExit)(ExitChoice("3", ExitSelection.Auto)))
+            waitFor("exit") { it.networks[1].exiting }
 
             // The last network that is connected goes. The VPN stays and holds back what the exit node carried.
             runBlocking { checkNotNull(Connection.leave)("3") }
@@ -351,6 +394,7 @@ class VpnTest {
             assertNotEquals(both[0].suffix, both[1].suffix)
             assertNotEquals(both[0].ip6, both[1].ip6)
             both.forEach { eventuallyEcho(name(it)) }
+            waitForSystem("both routes") { vpn -> both.all { route(it.ip6) in vpn } }
             assertSame(node, Connection.nodes.getValue(first.id))
 
             // Joining the same network again changes nothing.
@@ -372,6 +416,7 @@ class VpnTest {
             assertEquals(first.suffix, waitFor(1).single().suffix)
             eventuallyEcho(name(first))
             assertNotEquals("hello", echo(name(both[1]), "hello"))
+            waitForSystem("one route") { vpn -> route(both[0].ip6) in vpn && route(both[1].ip6) !in vpn }
         } finally {
             stopVpn(context)
         }

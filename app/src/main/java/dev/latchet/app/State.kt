@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
@@ -292,14 +293,15 @@ internal data class VpnPlan(
  * Computes the VPN interface addresses, routes, and IPv6 bypass flag from packet config.
  *
  * - Normal mode adds the `/128` overlay IPv6 address and `/48` overlay route of every network,
- *   allowing public IPv6 to keep using the physical network.
+ *   allowing public IPv6 to keep using the physical network. A network that is away has no address,
+ *   but its route stays, so that nothing sent to it goes another way.
  * - Exit-node mode adds no IPv6 address or route and withholds `AF_INET6` bypass, so Android
  *   blocks IPv6 and apps fall back to IPv4 through the exit node.
  */
 internal fun vpnPlan(
     addressV4: String,
     routesV4: List<String>,
-    overlaysV6: List<Pair<String, String>>,
+    overlaysV6: List<Pair<String?, String>>,
     exiting: Boolean,
 ): VpnPlan {
     val addresses = mutableListOf(Cidr(addressV4, 32))
@@ -317,11 +319,48 @@ internal fun vpnPlan(
     } else {
         for ((address, overlay) in overlaysV6) {
             val (ip, bits) = overlay.split('/')
-            addresses += Cidr(address, 128)
+            if (address != null) addresses += Cidr(address, 128)
             routes += Cidr(ip, bits.toInt())
         }
     }
     return VpnPlan(addresses = addresses, routes = routes, allowIpv6 = !exiting)
+}
+
+/**
+ * What the VPN interface is made of. Building another one interrupts the traffic of every network, which
+ * refused items or the names of exit routers are no reason for.
+ */
+internal data class VpnInterface(
+    val plan: VpnPlan,
+    val dns: String,
+    val mtu: Int,
+    /** The domain that completes short names. */
+    val search: String?,
+)
+
+/** Takes what the interface is made of from the library's description [data]. */
+internal fun vpnInterface(data: JSONObject, exiting: Boolean): VpnInterface {
+    val routes = data.getJSONArray("routes")
+    val networks = data.getJSONArray("networks").let { all -> List(all.length()) { all.getJSONObject(it) } }
+    fun JSONObject.text(key: String) = if (isNull(key)) null else getString(key)
+    return VpnInterface(
+        plan = vpnPlan(
+            addressV4 = data.getString("address"),
+            routesV4 = List(routes.length()) { routes.getString(it) },
+            overlaysV6 = networks.mapNotNull { network -> network.text("overlay_v6")?.let { network.text("address_v6") to it } },
+            exiting = exiting,
+        ),
+        dns = data.getString("dns"),
+        mtu = data.getInt("mtu"),
+        // Only the network joined first has short names. While its suffix is not known nobody has them:
+        // the system would find the same name in another network.
+        search = networks.firstOrNull()?.takeUnless(::suffixRefused)?.text("suffix")?.ifBlank { null },
+    )
+}
+
+private fun suffixRefused(network: JSONObject): Boolean {
+    val items = network.optJSONArray("refused") ?: return false
+    return (0 until items.length()).any { items.optJSONObject(it)?.optString("kind") == "suffix" }
 }
 
 internal const val PREF_NETWORK_STORE = "network"
@@ -393,22 +432,21 @@ internal fun writeExitSelection(prefs: SharedPreferences, selection: ExitSelecti
     }.apply()
 }
 
-/** Applies a new exit selection to a running tunnel; persists and reloads only if native setExit succeeds. */
+/**
+ * Applies a new exit selection to a running tunnel; persists and reloads only if native setExit succeeds.
+ *
+ * The reload is always needed: between the first two steps the tunnel can have read the old choice and
+ * put it back.
+ */
 internal fun applyExitSelection(
     choice: ExitChoice,
-    currentlyExiting: Boolean,
     applyNative: (ExitChoice) -> Boolean,
     persist: (ExitChoice) -> Unit,
     reload: () -> Unit,
-    refresh: () -> Unit,
 ): Boolean {
     if (!applyNative(choice)) return false
     persist(choice)
-    if (choice.selection.enabled != currentlyExiting) {
-        reload()
-    } else {
-        refresh()
-    }
+    reload()
     return true
 }
 

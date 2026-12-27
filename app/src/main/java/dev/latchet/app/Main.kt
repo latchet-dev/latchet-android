@@ -661,7 +661,8 @@ class Main : ComponentActivity() {
                 }
                 item(key = "device") { ThisDevice(screen, snack) }
                 if (screen.refused.isNotEmpty()) item(key = "refused") {
-                    val refused = screen.refused.joinToString("\n") { it.value }
+                    val ipv6 = stringResource(R.string.refused_ipv6)
+                    val refused = screen.refused.joinToString("\n") { it.value ?: ipv6 }
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.refused)) },
                         supportingContent = { Text(refused + "\n\n" + stringResource(R.string.refused_hint)) },

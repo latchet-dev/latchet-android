@@ -815,49 +815,21 @@ class StateTest {
     @Test fun applyExitSelectionPassesNodeKeyAndDoesNotPersistOrReloadOnFailure() {
         val euKey = "bb".repeat(32)
         val pinnedEu = ExitChoice("2", ExitSelection.Pinned(euKey, "eu-central-1"))
-        val persisted = mutableListOf<ExitChoice>()
-        var reloads = 0
-        var refreshes = 0
-
-        val failed = applyExitSelection(
-            choice = pinnedEu,
-            currentlyExiting = true,
-            applyNative = { false },
-            persist = { persisted += it },
-            reload = { reloads++ },
-            refresh = { refreshes++ },
-        )
-        assertFalse(failed)
-        assertTrue(persisted.isEmpty())
-        assertEquals(0, reloads)
-        assertEquals(0, refreshes)
-
-        // Succeeding while already exiting passes the node key (not the name) and refreshes without rebuilding TUN.
-        val switched = applyExitSelection(
-            choice = pinnedEu,
-            currentlyExiting = true,
-            applyNative = { it.network == "2" && it.selection.pinnedKey == euKey },
-            persist = { persisted += it },
-            reload = { reloads++ },
-            refresh = { refreshes++ },
-        )
-        assertTrue(switched)
-        assertEquals(listOf(pinnedEu), persisted)
-        assertEquals(0, reloads)
-        assertEquals(1, refreshes)
-
-        // Turning exit off persists before triggering reload.
         val order = mutableListOf<String>()
-        val turnedOff = applyExitSelection(
-            choice = ExitChoice(),
-            currentlyExiting = true,
-            applyNative = { order += "native:${it.selection}"; true },
-            persist = { order += "persist:${it.selection}" },
+        fun apply(choice: ExitChoice, native: (ExitChoice) -> Boolean) = applyExitSelection(
+            choice = choice,
+            applyNative = { order += "native"; native(it) },
+            persist = { order += "persist:$it" },
             reload = { order += "reload" },
-            refresh = { order += "refresh" },
         )
-        assertTrue(turnedOff)
-        assertEquals(listOf("native:None", "persist:None", "reload"), order)
+        assertFalse(apply(pinnedEu) { false })
+        assertEquals(listOf("native"), order)
+
+        // The node key is passed, not the name. The tunnel reads the saved choice again in every case:
+        // it can have put the old one back in the meantime.
+        order.clear()
+        assertTrue(apply(pinnedEu) { it.network == "2" && it.selection.pinnedKey == euKey })
+        assertEquals(listOf("native", "persist:$pinnedEu", "reload"), order)
     }
 
     @Test fun exitPickerOpensOnlyWhenSeveralExitsExistOrPinnedWasWithdrawn() {
