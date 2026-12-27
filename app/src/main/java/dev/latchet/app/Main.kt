@@ -900,7 +900,7 @@ class Main : ComponentActivity() {
     private fun PeerPage(screen: Screen, key: String, hasSavedNetwork: Boolean, snack: SnackbarHostState) {
         val livePeer = screen.peers.firstOrNull { it.peer.key == key }
         LaunchedEffect(key, livePeer) {
-            if (livePeer != null) model.syncPeerSnapshot(screen.peers)
+            model.syncPeerSnapshot(screen.peers)
         }
         val pageState = resolvePeerPageState(
             key = key,
@@ -948,16 +948,16 @@ class Main : ComponentActivity() {
                                     if (reconnectCause(screen.code) != null) R.string.reconnecting else R.string.connecting
                                 PeerFallbackKind.UNAVAILABLE -> R.string.peer_unavailable_title
                             }
+                            val fallbackError = peerFallbackError(pageState.kind, screen, model.problem)
                             val noticeBody = when (pageState.kind) {
                                 PeerFallbackKind.DISCONNECTED ->
-                                    if (screen.phase == Phase.ERROR) stringResource(failure(screen.code))
-                                    else stringResource(R.string.peer_disconnected_notice)
+                                    stringResource(fallbackError ?: R.string.peer_disconnected_notice)
                                 PeerFallbackKind.RECONNECTING ->
                                     stringResource(reconnectCause(screen.code) ?: R.string.peer_reconnecting_notice)
                                 PeerFallbackKind.UNAVAILABLE ->
                                     stringResource(R.string.peer_unavailable_notice)
                             }
-                            val showErrorColor = pageState.kind == PeerFallbackKind.DISCONNECTED && screen.phase == Phase.ERROR
+                            val showErrorColor = fallbackError != null
                             val busy = pageState.kind == PeerFallbackKind.RECONNECTING || screen.phase == Phase.STOPPING
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -1007,10 +1007,15 @@ class Main : ComponentActivity() {
                         }
                         val snapshot = pageState.snapshot
                         if (snapshot != null) {
-                            if (snapshot.peer.ip6.isNotEmpty()) {
+                            val hasAddress = snapshot.peer.ip6.isNotEmpty()
+                            val hasTags = snapshot.peer.tags.isNotEmpty()
+                            if (pageState.kind == PeerFallbackKind.UNAVAILABLE && (hasAddress || hasTags)) {
+                                item { Subheader(R.string.last_seen) }
+                            }
+                            if (hasAddress) {
                                 item { Detail(R.string.address, snapshot.peer.ip6, R.string.copy_address) { copy(snapshot.peer.ip6) } }
                             }
-                            if (snapshot.peer.tags.isNotEmpty()) {
+                            if (hasTags) {
                                 item { Detail(R.string.tags, snapshot.peer.tags.joinToString(", ")) }
                             }
                         }

@@ -151,4 +151,5 @@
     <string name="peer_reconnecting_notice">Reconnecting to the VPN. Live details will return once connected.</string>
     <string name="peer_unavailable_title">Device unavailable</string>
     <string name="peer_unavailable_notice">This device is no longer visible in this network. It may have been removed or hidden by access rules.</string>
+    <string name="last_seen">Last seen</string>
 </resources>

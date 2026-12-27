@@ -607,8 +607,108 @@ class MainViewModelTest {
             })
             assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.outcome)
             assertEquals(peer, model.peerSnapshot)
+
+            // Reconnecting clears stale dial_off once the peer is live again.
+            model.syncPeerSnapshot(listOf(peer))
+            assertNull(model.peerProbe.outcome)
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun probeOutcomeClearsWhenPeerStopsBeingLiveAndStaysClearedAfterReconnect() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var clock = 100L
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { clock },
+        )
+        val peer = PeerStatus(
+            peer = Peer(key = "peer-1", name = "studio-mac", ip6 = "fd00::1", tags = listOf("ssh")),
+            online = true,
+            path = "direct",
+            rttMs = 10L,
+        )
+        val otherPeer = PeerStatus(
+            peer = Peer(key = "peer-2", name = "build-box", ip6 = "fd00::2"),
+            online = true,
+            path = "relay",
+            rttMs = 25L,
+        )
+        try {
+            model.openPeer(peer)
+            model.updatePort("peer-1", "22")
+            assertTrue(model.startProbeWith("peer-1") { _, _ -> clock += 15L })
+            assertEquals(ProbeOutcome.Reachable(22, 15L), model.peerProbe.outcome)
+
+            // Turning VPN off clears the previous green outcome while preserving port and snapshot.
+            model.syncPeerSnapshot(emptyList())
+            assertNull(model.peerProbe.outcome)
+            assertFalse(model.peerProbe.testing)
+            assertEquals("22", model.peerProbe.port)
+            assertEquals(peer, model.peerSnapshot)
+
+            // Reconnecting does not resurrect the old outcome.
+            model.syncPeerSnapshot(listOf(peer))
+            assertNull(model.peerProbe.outcome)
+
+            // Run a fresh probe while live, then remove the peer while VPN remains connected.
+            assertTrue(model.startProbeWith("peer-1") { _, _ -> clock += 20L })
+            assertEquals(ProbeOutcome.Reachable(22, 20L), model.peerProbe.outcome)
+            model.syncPeerSnapshot(listOf(otherPeer))
+            assertNull(model.peerProbe.outcome)
+            assertFalse(model.peerProbe.testing)
+            assertEquals(peer, model.peerSnapshot)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun probeFinishingAfterPeerStopsBeingLiveIsIgnored() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var clock = 500L
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { clock },
+        )
+        val peer = PeerStatus(
+            peer = Peer(key = "peer-1", name = "studio-mac", ip6 = "fd00::1"),
+            online = true,
+            path = "direct",
+            rttMs = 10L,
+        )
+        try {
+            model.openPeer(peer)
+            model.updatePort("peer-1", "443")
+
+            // Simulate a blocking dial whose result returns after the peer stops being live.
+            assertTrue(model.startProbeWith("peer-1") { _, _ ->
+                clock += 30L
+                model.syncPeerSnapshot(emptyList())
+            })
+            assertFalse(model.peerProbe.testing)
+            assertNull(model.peerProbe.outcome)
+            assertEquals("443", model.peerProbe.port)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun peerFallbackErrorShowsDeclinedPermissionAndScreenErrors() {
+        val offline = Screen(phase = Phase.OFFLINE)
+        val timeout = Screen(phase = Phase.ERROR, code = "timeout")
+        val connecting = Screen(phase = Phase.CONNECTING)
+        val connected = Screen(phase = Phase.CONNECTED)
+
+        assertEquals(R.string.denied, peerFallbackError(PeerFallbackKind.DISCONNECTED, offline, R.string.denied))
+        assertEquals(R.string.denied, peerFallbackError(PeerFallbackKind.DISCONNECTED, timeout, R.string.denied))
+        assertEquals(R.string.failure, peerFallbackError(PeerFallbackKind.DISCONNECTED, timeout, null))
+        assertNull(peerFallbackError(PeerFallbackKind.DISCONNECTED, offline, null))
+        assertNull(peerFallbackError(PeerFallbackKind.RECONNECTING, connecting, R.string.denied))
+        assertNull(peerFallbackError(PeerFallbackKind.UNAVAILABLE, connected, R.string.denied))
     }
 }

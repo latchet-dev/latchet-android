@@ -109,6 +109,10 @@ internal fun resolvePeerPageState(
     return PeerPageState.Fallback(snapshot = cached, kind = kind, canReconnect = canReconnect)
 }
 
+internal fun peerFallbackError(kind: PeerFallbackKind, screen: Screen, problem: Int?): Int? =
+    if (kind != PeerFallbackKind.DISCONNECTED) null
+    else problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
+
 internal fun peerTitle(state: PeerPageState, fallbackTitle: String): String =
     state.snapshot?.peer?.name?.takeIf { it.isNotBlank() } ?: fallbackTitle
 
@@ -174,6 +178,7 @@ internal class MainViewModel internal constructor(
     private var loginSeq = 0L
     private var probeJob: Job? = null
     private var probeSeq = 0L
+    private var peerLive = false
 
     private val scope: CoroutineScope
         get() = testScope ?: viewModelScope
@@ -193,6 +198,7 @@ internal class MainViewModel internal constructor(
             probeJob = null
             peerProbe = if (next is Route.Peer) PeerProbeState(key = next.key) else PeerProbeState()
             peerSnapshot = null
+            peerLive = false
         }
         route = next
     }
@@ -200,12 +206,31 @@ internal class MainViewModel internal constructor(
     fun openPeer(peer: PeerStatus) {
         go(Route.Peer(peer.peer.key))
         peerSnapshot = peer
+        peerLive = true
     }
 
     fun syncPeerSnapshot(peers: List<PeerStatus>) {
         val active = route as? Route.Peer ?: return
-        val live = peers.firstOrNull { it.peer.key == active.key } ?: return
-        if (peerSnapshot != live) peerSnapshot = live
+        val live = peers.firstOrNull { it.peer.key == active.key }
+        if (live != null) {
+            if (!peerLive && peerProbe.outcome == ProbeOutcome.Message(R.string.dial_off)) {
+                peerProbe = peerProbe.copy(outcome = null)
+            }
+            peerLive = true
+            if (peerSnapshot != live) peerSnapshot = live
+        } else if (peerLive) {
+            peerLive = false
+            clearPeerProbe()
+        }
+    }
+
+    private fun clearPeerProbe() {
+        probeSeq++
+        probeJob?.cancel()
+        probeJob = null
+        if (peerProbe.testing || peerProbe.outcome != null) {
+            peerProbe = peerProbe.copy(testing = false, outcome = null)
+        }
     }
 
     fun startSignIn() {
