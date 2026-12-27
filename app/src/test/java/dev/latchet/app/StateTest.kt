@@ -1369,4 +1369,371 @@ class StateTest {
             assertFalse("report must not contain IP address: $line", line.contains(secretIp))
         }
     }
+
+    @Test fun connectedRttAndPathUpdatesRunZeroProbesAndSingleTileUpdate() = runBlocking {
+        val emissions = 100
+        fun connectedScreen(index: Int) = Screen(
+            phase = Phase.CONNECTED,
+            network = "Studio",
+            suffix = "studio-2",
+            exits = listOf("gw1"),
+            exiting = false,
+            peers = listOf(
+                PeerStatus(
+                    peer = Peer(name = "gw1", key = "k1", ip6 = "fd7a:115c::1", tags = emptyList()),
+                    online = true,
+                    path = if (index % 2 == 0) "direct" else "relay",
+                    rttMs = 10L + index,
+                ),
+            ),
+        )
+
+        var enrollmentProbes = 0
+        var consentProbes = 0
+        var exitProbes = 0
+        var tileUpdates = 0
+        val updater = TileUpdater()
+
+        val screens = flow {
+            repeat(emissions) { i -> emit(connectedScreen(i)) }
+        }
+        screens
+            .tileSnapshots(
+                exitSelection = { ExitSelection.None },
+                isBlocked = { screen, selection ->
+                    exitProbes++
+                    isExitBlocked(screen, selection)
+                },
+            )
+            .collect { snapshot ->
+                val presentation = tilePresentation(
+                    snapshot = snapshot,
+                    savedName = "Studio",
+                    savedSuffix = "studio-2",
+                    isEnrolled = { enrollmentProbes++; true },
+                    isVpnConsented = { consentProbes++; true },
+                )
+                updater.applyIfChanged(presentation) { tileUpdates++ }
+            }
+
+        assertEquals(0, enrollmentProbes)
+        assertEquals(0, consentProbes)
+        assertEquals(0, exitProbes)
+        assertEquals(1, tileUpdates)
+
+        // Even with exit routing active, RTT/path-only changes still run 0 enrollment/consent probes and 1 tile update.
+        var autoTileUpdates = 0
+        val autoUpdater = TileUpdater()
+        val exitingScreens = flow {
+            repeat(emissions) { i -> emit(connectedScreen(i).copy(exiting = true)) }
+        }
+        exitingScreens
+            .tileSnapshots(exitSelection = { ExitSelection.Auto })
+            .collect { snapshot ->
+                val presentation = tilePresentation(
+                    snapshot = snapshot,
+                    savedName = "Studio",
+                    savedSuffix = "studio-2",
+                    isEnrolled = { enrollmentProbes++; true },
+                    isVpnConsented = { consentProbes++; true },
+                )
+                autoUpdater.applyIfChanged(presentation) { autoTileUpdates++ }
+            }
+
+        assertEquals(0, enrollmentProbes)
+        assertEquals(0, consentProbes)
+        assertEquals(1, autoTileUpdates)
+    }
+
+    @Test fun tileClickActionGatesEnrollmentAndConsentChecksLazily() {
+        fun check(
+            screen: Screen,
+            enrolled: Boolean,
+            consented: Boolean,
+            expectedAction: TileAction,
+            expectedEnrollCalls: Int,
+            expectedConsentCalls: Int,
+        ) {
+            var enrollCalls = 0
+            var consentCalls = 0
+            val action = tileClickAction(
+                screen = screen,
+                isEnrolled = { enrollCalls++; enrolled },
+                isVpnConsented = { consentCalls++; consented },
+            )
+            assertEquals(expectedAction, action)
+            assertEquals(expectedEnrollCalls, enrollCalls)
+            assertEquals(expectedConsentCalls, consentCalls)
+        }
+
+        // Active, stopping, and terminal error states perform zero disk or Binder probes.
+        check(Screen(phase = Phase.CONNECTED), enrolled = true, consented = true, TileAction.STOP, 0, 0)
+        check(Screen(phase = Phase.CONNECTING), enrolled = true, consented = false, TileAction.STOP, 0, 0)
+        check(Screen(phase = Phase.STOPPING), enrolled = true, consented = true, TileAction.NONE, 0, 0)
+        check(Screen(phase = Phase.ERROR, code = "node_removed"), enrolled = true, consented = true, TileAction.OPEN_APP, 0, 0)
+        check(Screen(phase = Phase.ERROR, code = "node_expired"), enrolled = true, consented = true, TileAction.OPEN_APP, 0, 0)
+
+        // Unenrolled idle states skip VPN consent check.
+        check(Screen(phase = Phase.OFFLINE), enrolled = false, consented = true, TileAction.OPEN_APP, 1, 0)
+        check(Screen(phase = Phase.ERROR, code = "timeout"), enrolled = false, consented = true, TileAction.OPEN_APP, 1, 0)
+
+        // Enrolled idle states check both enrollment and VPN consent.
+        check(Screen(phase = Phase.OFFLINE), enrolled = true, consented = true, TileAction.START, 1, 1)
+        check(Screen(phase = Phase.OFFLINE), enrolled = true, consented = false, TileAction.OPEN_APP, 1, 1)
+        check(Screen(phase = Phase.ERROR, code = "timeout"), enrolled = true, consented = true, TileAction.START, 1, 1)
+        check(Screen(phase = Phase.ERROR, code = "timeout"), enrolled = true, consented = false, TileAction.OPEN_APP, 1, 1)
+    }
+
+    @Test fun tilePresentationGatesChecksLazilyAndSkipsExitScanUnlessConnectedAndEnabled() {
+        fun checkPresentation(
+            screen: Screen,
+            exitSelection: ExitSelection,
+            enrolled: Boolean,
+            consented: Boolean,
+            expected: TilePresentation,
+            expectedEnrollCalls: Int,
+            expectedConsentCalls: Int,
+            expectedExitCalls: Int,
+        ) {
+            var enrollCalls = 0
+            var consentCalls = 0
+            var exitCalls = 0
+            val snapshot = tileSnapshot(screen, exitSelection) { s, sel ->
+                exitCalls++
+                isExitBlocked(s, sel)
+            }
+            val presentation = tilePresentation(
+                snapshot = snapshot,
+                savedName = "Studio",
+                savedSuffix = "studio-2",
+                isEnrolled = { enrollCalls++; enrolled },
+                isVpnConsented = { consentCalls++; consented },
+            )
+            assertEquals(expected, presentation)
+            assertEquals(expectedEnrollCalls, enrollCalls)
+            assertEquals(expectedConsentCalls, consentCalls)
+            assertEquals(expectedExitCalls, exitCalls)
+        }
+
+        // Non-offline phases never probe enrollment or VPN consent.
+        checkPresentation(
+            screen = Screen(phase = Phase.CONNECTED, network = "Studio"),
+            exitSelection = ExitSelection.None,
+            enrolled = true,
+            consented = true,
+            expected = TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
+            expectedEnrollCalls = 0,
+            expectedConsentCalls = 0,
+            expectedExitCalls = 0,
+        )
+        checkPresentation(
+            screen = Screen(phase = Phase.CONNECTING),
+            exitSelection = ExitSelection.Auto,
+            enrolled = true,
+            consented = true,
+            expected = TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connecting),
+            expectedEnrollCalls = 0,
+            expectedConsentCalls = 0,
+            expectedExitCalls = 0,
+        )
+        checkPresentation(
+            screen = Screen(phase = Phase.STOPPING),
+            exitSelection = ExitSelection.Auto,
+            enrolled = true,
+            consented = true,
+            expected = TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_stopping),
+            expectedEnrollCalls = 0,
+            expectedConsentCalls = 0,
+            expectedExitCalls = 0,
+        )
+        checkPresentation(
+            screen = Screen(phase = Phase.ERROR, code = "timeout"),
+            exitSelection = ExitSelection.Auto,
+            enrolled = true,
+            consented = true,
+            expected = TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_error),
+            expectedEnrollCalls = 0,
+            expectedConsentCalls = 0,
+            expectedExitCalls = 0,
+        )
+
+        // Offline skips VPN consent when unenrolled, and probes both when enrolled.
+        checkPresentation(
+            screen = Screen(phase = Phase.OFFLINE),
+            exitSelection = ExitSelection.Auto,
+            enrolled = false,
+            consented = false,
+            expected = TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_setup),
+            expectedEnrollCalls = 1,
+            expectedConsentCalls = 0,
+            expectedExitCalls = 0,
+        )
+        checkPresentation(
+            screen = Screen(phase = Phase.OFFLINE),
+            exitSelection = ExitSelection.Auto,
+            enrolled = true,
+            consented = false,
+            expected = TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_permission),
+            expectedEnrollCalls = 1,
+            expectedConsentCalls = 1,
+            expectedExitCalls = 0,
+        )
+        checkPresentation(
+            screen = Screen(phase = Phase.OFFLINE),
+            exitSelection = ExitSelection.Auto,
+            enrolled = true,
+            consented = true,
+            expected = TilePresentation(TileStatus.INACTIVE, subtitleRes = R.string.tile_offline),
+            expectedEnrollCalls = 1,
+            expectedConsentCalls = 1,
+            expectedExitCalls = 0,
+        )
+    }
+
+    @Test fun connectedChangesToExitReachabilityNameSuffixOrExitSelectionTriggerTileUpdate() = runBlocking {
+        fun peer(online: Boolean) =
+            PeerStatus(Peer(name = "gw1", key = "k1", ip6 = "fd7a:115c::1", tags = emptyList()), online, "direct", 12)
+
+        val updater = TileUpdater()
+        val applied = mutableListOf<TilePresentation>()
+        var savedName: String? = null
+        var savedSuffix: String? = null
+        var selection: ExitSelection = ExitSelection.Auto
+
+        fun sync(screen: Screen) {
+            val snapshot = tileSnapshot(screen, selection)
+            val presentation = tilePresentation(
+                snapshot = snapshot,
+                savedName = savedName,
+                savedSuffix = savedSuffix,
+                isEnrolled = { fail("connected sync must not probe enrollment"); false },
+                isVpnConsented = { fail("connected sync must not probe VPN consent"); false },
+            )
+            updater.applyIfChanged(presentation) { applied += it }
+        }
+
+        val onlineExit = Screen(
+            phase = Phase.CONNECTED,
+            network = "",
+            suffix = "",
+            exits = listOf("gw1"),
+            exiting = true,
+            peers = listOf(peer(online = true)),
+        )
+
+        // 1. Initial connected render (no name/suffix -> default connected subtitle).
+        sync(onlineExit)
+        assertEquals(listOf(TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connected)), applied)
+
+        // 2. Saved suffix changes -> triggers updateTile().
+        savedSuffix = "studio-2"
+        sync(onlineExit)
+        assertEquals(TilePresentation(TileStatus.ACTIVE, subtitleText = "studio-2"), applied.last())
+        assertEquals(2, applied.size)
+
+        // 3. Saved displayName changes -> triggers updateTile().
+        savedName = "Studio"
+        sync(onlineExit)
+        assertEquals(TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"), applied.last())
+        assertEquals(3, applied.size)
+
+        // 4. Exit becomes unreachable -> triggers updateTile() with exit blocked subtitle.
+        val offlineExit = onlineExit.copy(peers = listOf(peer(online = false)))
+        sync(offlineExit)
+        assertEquals(TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked), applied.last())
+        assertEquals(4, applied.size)
+
+        // 5. ExitSelection changes to None while exit peer is still offline -> restores network subtitle.
+        selection = ExitSelection.None
+        sync(offlineExit)
+        assertEquals(TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"), applied.last())
+        assertEquals(5, applied.size)
+
+        // 6. Resetting updater (as in onStartListening/onTileAdded) forces an initial render even when unchanged.
+        updater.reset()
+        sync(offlineExit)
+        assertEquals(6, applied.size)
+        assertEquals(TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"), applied.last())
+    }
+
+    @Test fun benchmarkConnectedEmissionsEliminatesRedundantProbesExitScansAndTileUpdates() = runBlocking {
+        val emissions = 100
+        val peers = (1..20).map { i ->
+            PeerStatus(
+                peer = Peer(name = "peer-$i", key = "k$i", ip6 = "fd7a:115c::$i", tags = emptyList()),
+                online = true,
+                path = "direct",
+                rttMs = 15,
+            )
+        }
+        val screens = (0 until emissions).map { tick ->
+            Screen(
+                phase = Phase.CONNECTED,
+                network = "Studio",
+                suffix = "studio-2",
+                exits = listOf("peer-1", "peer-2"),
+                exiting = false,
+                peers = peers.mapIndexed { idx, status ->
+                    if (idx == 0) status.copy(rttMs = 15L + tick, path = if (tick % 2 == 0) "direct" else "relay")
+                    else status
+                },
+            )
+        }
+
+        // Baseline: eager enrollment + VPN consent + exitState() scan + unconditional updateTile() on every emission.
+        var baselineEnroll = 0
+        var baselineConsent = 0
+        var baselineExitScans = 0
+        var baselineTileUpdates = 0
+        for (screen in screens) {
+            val enrolled = run { baselineEnroll++; true }
+            val consented = run { baselineConsent++; true }
+            baselineExitScans++
+            exitState(screen, ExitSelection.None)
+            tilePresentation(
+                screen = screen,
+                enrolled = enrolled,
+                savedName = "Studio",
+                savedSuffix = "studio-2",
+                vpnConsented = consented,
+                exitSelection = ExitSelection.None,
+            )
+            baselineTileUpdates++
+        }
+
+        // Post-fix: narrowed flow + lazy enrollment/consent + gated exit check + presentation diffing.
+        var postFixEnroll = 0
+        var postFixConsent = 0
+        var postFixExitScans = 0
+        var postFixTileUpdates = 0
+        val updater = TileUpdater()
+        flow { screens.forEach { emit(it) } }
+            .tileSnapshots(
+                exitSelection = { ExitSelection.None },
+                isBlocked = { screen, selection ->
+                    postFixExitScans++
+                    isExitBlocked(screen, selection)
+                },
+            )
+            .collect { snapshot ->
+                val presentation = tilePresentation(
+                    snapshot = snapshot,
+                    savedName = "Studio",
+                    savedSuffix = "studio-2",
+                    isEnrolled = { postFixEnroll++; true },
+                    isVpnConsented = { postFixConsent++; true },
+                )
+                updater.applyIfChanged(presentation) { postFixTileUpdates++ }
+            }
+
+        assertEquals(emissions, baselineEnroll)
+        assertEquals(emissions, baselineConsent)
+        assertEquals(emissions, baselineExitScans)
+        assertEquals(emissions, baselineTileUpdates)
+
+        assertEquals(0, postFixEnroll)
+        assertEquals(0, postFixConsent)
+        assertEquals(0, postFixExitScans)
+        assertEquals(1, postFixTileUpdates)
+    }
 }

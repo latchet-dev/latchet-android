@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
 import java.io.File
@@ -505,7 +506,7 @@ internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
 }
 
 internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
-    when (exitState(screen, selection)) {
+    screen.phase == Phase.CONNECTED && selection.enabled && when (exitState(screen, selection)) {
         ExitState.Missing, is ExitState.Unreachable, is ExitState.Withdrawn -> true
         else -> false
     }
@@ -674,19 +675,60 @@ internal data class TilePresentation(
 
 internal enum class TileAction { START, STOP, OPEN_APP, NONE }
 
-internal fun tilePresentation(
+internal data class TileSnapshot(
+    val phase: Phase,
+    val network: String,
+    val suffix: String,
+    val exitBlocked: Boolean,
+)
+
+internal fun tileSnapshot(
     screen: Screen,
-    enrolled: Boolean,
+    exitSelection: ExitSelection = ExitSelection.None,
+    isBlocked: (Screen, ExitSelection) -> Boolean = ::isExitBlocked,
+): TileSnapshot = TileSnapshot(
+    phase = screen.phase,
+    network = screen.network,
+    suffix = screen.suffix,
+    exitBlocked = screen.phase == Phase.CONNECTED && exitSelection.enabled && isBlocked(screen, exitSelection),
+)
+
+internal fun Flow<Screen>.tileSnapshots(
+    exitSelection: () -> ExitSelection,
+    isBlocked: (Screen, ExitSelection) -> Boolean = ::isExitBlocked,
+): Flow<TileSnapshot> = map { screen ->
+    tileSnapshot(screen, exitSelection(), isBlocked)
+}.distinctUntilChanged()
+
+internal class TileUpdater {
+    private var lastPresentation: TilePresentation? = null
+
+    fun reset() {
+        lastPresentation = null
+    }
+
+    fun applyIfChanged(presentation: TilePresentation, apply: (TilePresentation) -> Unit): Boolean {
+        if (presentation == lastPresentation) return false
+        lastPresentation = presentation
+        apply(presentation)
+        return true
+    }
+}
+
+internal fun tilePresentation(
+    snapshot: TileSnapshot,
     savedName: String?,
     savedSuffix: String?,
-    vpnConsented: Boolean = true,
-    exitSelection: ExitSelection = ExitSelection.None,
-): TilePresentation = when (screen.phase) {
+    isEnrolled: () -> Boolean,
+    isVpnConsented: () -> Boolean,
+): TilePresentation = when (snapshot.phase) {
     Phase.CONNECTED -> {
-        if (isExitBlocked(screen, exitSelection)) {
+        if (snapshot.exitBlocked) {
             TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked)
         } else {
-            val label = networkLabel(screen, savedName, savedSuffix)
+            val label = listOf(snapshot.network, savedName, snapshot.suffix, savedSuffix)
+                .firstOrNull { !it.isNullOrBlank() }
+                .orEmpty()
             if (label.isNotBlank()) TilePresentation(TileStatus.ACTIVE, subtitleText = label)
             else TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_connected)
         }
@@ -697,24 +739,49 @@ internal fun tilePresentation(
     Phase.OFFLINE -> TilePresentation(
         TileStatus.INACTIVE,
         subtitleRes = when {
-            !enrolled -> R.string.tile_setup
-            !vpnConsented -> R.string.tile_permission
+            !isEnrolled() -> R.string.tile_setup
+            !isVpnConsented() -> R.string.tile_permission
             else -> R.string.tile_offline
         },
     )
+}
+
+internal fun tilePresentation(
+    screen: Screen,
+    enrolled: Boolean,
+    savedName: String?,
+    savedSuffix: String?,
+    vpnConsented: Boolean = true,
+    exitSelection: ExitSelection = ExitSelection.None,
+): TilePresentation = tilePresentation(
+    snapshot = tileSnapshot(screen, exitSelection),
+    savedName = savedName,
+    savedSuffix = savedSuffix,
+    isEnrolled = { enrolled },
+    isVpnConsented = { vpnConsented },
+)
+
+internal fun tileClickAction(
+    screen: Screen,
+    isEnrolled: () -> Boolean,
+    isVpnConsented: () -> Boolean,
+): TileAction = when {
+    screen.phase == Phase.STOPPING -> TileAction.NONE
+    screen.active -> TileAction.STOP
+    requiresForget(screen) -> TileAction.OPEN_APP
+    isEnrolled() && isVpnConsented() -> TileAction.START
+    else -> TileAction.OPEN_APP
 }
 
 internal fun tileClickAction(
     screen: Screen,
     enrolled: Boolean,
     vpnConsented: Boolean,
-): TileAction = when {
-    screen.phase == Phase.STOPPING -> TileAction.NONE
-    screen.active -> TileAction.STOP
-    requiresForget(screen) -> TileAction.OPEN_APP
-    enrolled && vpnConsented -> TileAction.START
-    else -> TileAction.OPEN_APP
-}
+): TileAction = tileClickAction(
+    screen = screen,
+    isEnrolled = { enrolled },
+    isVpnConsented = { vpnConsented },
+)
 
 internal data class ObservedNetwork(
     val kind: String,

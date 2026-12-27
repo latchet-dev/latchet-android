@@ -13,30 +13,35 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.io.File
 
 class QuickTile : TileService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collector: Job? = null
+    private val tileUpdater = TileUpdater()
+    private val tileIcon: Icon by lazy(LazyThreadSafetyMode.NONE) {
+        Icon.createWithResource(this, R.drawable.notify)
+    }
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        syncTile()
+        if (collector?.isActive == true) {
+            startCollector()
+        } else {
+            syncTile()
+        }
     }
 
     override fun onTileAdded() {
         super.onTileAdded()
+        tileUpdater.reset()
         syncTile()
     }
 
     override fun onStartListening() {
         super.onStartListening()
+        tileUpdater.reset()
         networkPrefs().registerOnSharedPreferenceChangeListener(prefsListener)
-        syncTile()
-        collector?.cancel()
-        collector = scope.launch {
-            Connection.screen.drop(1).collect { syncTile() }
-        }
+        startCollector()
         Connection.requestRefresh()
     }
 
@@ -62,9 +67,12 @@ class QuickTile : TileService() {
     }
 
     private fun handleClick() {
-        val enrolled = hasEnrolledNode(File(noBackupFilesDir, "node"))
-        val consented = VpnService.prepare(this) == null
-        when (tileClickAction(Connection.screen.value, enrolled, consented)) {
+        val action = tileClickAction(
+            screen = Connection.screen.value,
+            isEnrolled = { hasEnrolledNode(File(noBackupFilesDir, "node")) },
+            isVpnConsented = { VpnService.prepare(this) == null },
+        )
+        when (action) {
             TileAction.STOP -> startService(Intent(this, Tunnel::class.java).setAction("stop"))
             TileAction.START -> startForegroundService(Intent(this, Tunnel::class.java))
             TileAction.OPEN_APP -> openApp()
@@ -88,24 +96,36 @@ class QuickTile : TileService() {
         }
     }
 
-    private fun syncTile() {
+    private fun startCollector() {
+        collector?.cancel()
+        collector = scope.launch {
+            Connection.screen
+                .tileSnapshots(exitSelection = { readExitSelection(networkPrefs()) })
+                .collect(::syncTile)
+        }
+    }
+
+    private fun syncTile(
+        snapshot: TileSnapshot = tileSnapshot(Connection.screen.value, readExitSelection(networkPrefs())),
+    ) {
         val tile = qsTile ?: return
         val prefs = networkPrefs()
         val presentation = tilePresentation(
-            screen = Connection.screen.value,
-            enrolled = hasEnrolledNode(File(noBackupFilesDir, "node")),
+            snapshot = snapshot,
             savedName = prefs.getString(PREF_DISPLAY_NAME, null),
             savedSuffix = prefs.getString(PREF_SUFFIX, null),
-            vpnConsented = VpnService.prepare(this) == null,
-            exitSelection = readExitSelection(prefs),
+            isEnrolled = { hasEnrolledNode(File(noBackupFilesDir, "node")) },
+            isVpnConsented = { VpnService.prepare(this) == null },
         )
-        tile.icon = Icon.createWithResource(this, R.drawable.notify)
-        tile.label = getString(R.string.tile_label)
-        tile.subtitle = presentation.subtitleText ?: presentation.subtitleRes?.let(::getString)
-        tile.state = when (presentation.status) {
-            TileStatus.ACTIVE -> Tile.STATE_ACTIVE
-            TileStatus.INACTIVE -> Tile.STATE_INACTIVE
+        tileUpdater.applyIfChanged(presentation) { next ->
+            tile.icon = tileIcon
+            tile.label = getString(R.string.tile_label)
+            tile.subtitle = next.subtitleText ?: next.subtitleRes?.let(::getString)
+            tile.state = when (next.status) {
+                TileStatus.ACTIVE -> Tile.STATE_ACTIVE
+                TileStatus.INACTIVE -> Tile.STATE_INACTIVE
+            }
+            tile.updateTile()
         }
-        tile.updateTile()
     }
 }
