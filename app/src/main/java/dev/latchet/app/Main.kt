@@ -127,6 +127,10 @@ class Main : ComponentActivity() {
         if (it) go(Route.Scan) else model.problem = R.string.camera
     }
 
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) Connection.repostNotification?.invoke()
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         enableEdgeToEdge()
@@ -256,8 +260,26 @@ class Main : ComponentActivity() {
     @Composable
     private fun App() {
         val screen by Connection.screen.collectAsState()
+        val visible by Connection.uiVisible.collectAsState()
         val saved by savedNetwork()
         val snack = remember { SnackbarHostState() }
+        LaunchedEffect(screen.phase, visible) {
+            if (!visible) return@LaunchedEffect
+            val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            if (shouldRequestNotificationPermission(
+                    sdkInt = Build.VERSION.SDK_INT,
+                    phase = screen.phase,
+                    alreadyGranted = granted,
+                    alreadyAsked = prefs.getBoolean(PREF_NOTIFICATIONS_ASKED, false),
+                )
+            ) {
+                prefs.edit().putBoolean(PREF_NOTIFICATIONS_ASKED, true).apply()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
         BackHandler(model.route != Route.Home) { go(Route.Home) }
         AnimatedContent(
             targetState = model.route,

@@ -320,6 +320,7 @@ internal const val PREF_EXIT_LEGACY = "exit"
 internal const val PREF_EXIT_MODE = "exit_mode"
 internal const val PREF_EXIT_KEY = "exit_key"
 internal const val PREF_EXIT_NAME = "exit_name"
+internal const val PREF_NOTIFICATIONS_ASKED = "notifications_asked"
 
 internal fun Context.networkPrefs(): SharedPreferences =
     getSharedPreferences(PREF_NETWORK_STORE, Context.MODE_PRIVATE)
@@ -510,24 +511,57 @@ internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
         else -> false
     }
 
+internal fun shouldRequestNotificationPermission(
+    sdkInt: Int,
+    phase: Phase,
+    alreadyGranted: Boolean,
+    alreadyAsked: Boolean,
+): Boolean = sdkInt >= 33 && phase == Phase.CONNECTED && !alreadyGranted && !alreadyAsked
+
 internal data class NotificationState(
     val textRes: Int,
     val textArg: String? = null,
-    val exitBlocked: Boolean = false,
+    val showDisconnect: Boolean = true,
+    val showDisableExit: Boolean = false,
 )
 
-internal fun notificationState(screen: Screen, selection: ExitSelection): NotificationState = when (screen.phase) {
-    Phase.CONNECTING -> NotificationState(
-        if (reconnectCause(screen.code) != null) R.string.reconnecting else R.string.connecting,
-    )
-    Phase.CONNECTED -> when (val exit = exitState(screen, selection)) {
-        ExitState.Missing, is ExitState.Unreachable, is ExitState.Withdrawn ->
-            NotificationState(R.string.notify_exit_blocked, exitBlocked = true)
-        is ExitState.Through -> NotificationState(R.string.exit_on, textArg = exit.name)
-        else -> NotificationState(R.string.notify)
+internal fun notificationState(
+    screen: Screen,
+    selection: ExitSelection,
+    alwaysOn: Boolean = false,
+    sdkInt: Int = 31,
+): NotificationState {
+    val showDisconnect = !alwaysOn
+    return when (screen.phase) {
+        Phase.CONNECTING -> NotificationState(
+            textRes = if (reconnectCause(screen.code) != null) R.string.reconnecting else R.string.connecting,
+            showDisconnect = showDisconnect,
+        )
+        Phase.CONNECTED -> when (val exit = exitState(screen, selection)) {
+            ExitState.Missing, is ExitState.Unreachable, is ExitState.Withdrawn -> NotificationState(
+                textRes = R.string.notify_exit_blocked,
+                showDisconnect = showDisconnect,
+                showDisableExit = sdkInt >= 31,
+            )
+            is ExitState.Through -> NotificationState(
+                textRes = R.string.exit_on,
+                textArg = exit.name,
+                showDisconnect = showDisconnect,
+            )
+            else -> NotificationState(
+                textRes = R.string.notify,
+                showDisconnect = showDisconnect,
+            )
+        }
+        Phase.STOPPING -> NotificationState(
+            textRes = R.string.stopping,
+            showDisconnect = showDisconnect,
+        )
+        else -> NotificationState(
+            textRes = R.string.notify,
+            showDisconnect = showDisconnect,
+        )
     }
-    Phase.STOPPING -> NotificationState(R.string.stopping)
-    else -> NotificationState(R.string.notify)
 }
 
 internal enum class CheckLevel { PASS, WARN, FAIL, IDLE }

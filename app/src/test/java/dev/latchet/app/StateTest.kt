@@ -140,11 +140,11 @@ class StateTest {
             notificationState(through, ExitSelection.Auto),
         )
         assertEquals(
-            NotificationState(R.string.notify_exit_blocked, exitBlocked = true),
+            NotificationState(R.string.notify_exit_blocked, showDisableExit = true),
             notificationState(missing, ExitSelection.Auto),
         )
         assertEquals(
-            NotificationState(R.string.notify_exit_blocked, exitBlocked = true),
+            NotificationState(R.string.notify_exit_blocked, showDisableExit = true),
             notificationState(unreachable, ExitSelection.Auto),
         )
         // Exit recovery returns to the active exit notification without the blocked-exit action.
@@ -161,6 +161,71 @@ class StateTest {
             NotificationState(R.string.notify),
             notificationState(unreachable.copy(exiting = false), ExitSelection.None),
         )
+    }
+
+    @Test fun notificationHidesDisconnectWhenAlwaysOnAndHidesExitActionBelowApi31() {
+        fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
+        val through = Screen(Phase.CONNECTED, exits = listOf("gw1"), exiting = true, peers = listOf(peer("gw1", true)))
+        val unreachable = through.copy(peers = listOf(peer("gw1", false)))
+
+        // Always-on VPN hides Disconnect across all phases.
+        assertEquals(
+            NotificationState(R.string.connecting, showDisconnect = false),
+            notificationState(Screen(Phase.CONNECTING), ExitSelection.None, alwaysOn = true, sdkInt = 34),
+        )
+        assertEquals(
+            NotificationState(R.string.notify, showDisconnect = false),
+            notificationState(Screen(Phase.CONNECTED), ExitSelection.None, alwaysOn = true, sdkInt = 34),
+        )
+        assertEquals(
+            NotificationState(R.string.exit_on, textArg = "gw1", showDisconnect = false),
+            notificationState(through, ExitSelection.Auto, alwaysOn = true, sdkInt = 34),
+        )
+        assertEquals(
+            NotificationState(R.string.stopping, showDisconnect = false),
+            notificationState(Screen(Phase.STOPPING), ExitSelection.None, alwaysOn = true, sdkInt = 34),
+        )
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisconnect = false, showDisableExit = true),
+            notificationState(unreachable, ExitSelection.Auto, alwaysOn = true, sdkInt = 34),
+        )
+
+        // Below API 31 (no setAuthenticationRequired), leave the exit action out even when blocked.
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisconnect = true, showDisableExit = false),
+            notificationState(unreachable, ExitSelection.Auto, alwaysOn = false, sdkInt = 29),
+        )
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisconnect = true, showDisableExit = false),
+            notificationState(unreachable, ExitSelection.Auto, alwaysOn = false, sdkInt = 30),
+        )
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisconnect = true, showDisableExit = true),
+            notificationState(unreachable, ExitSelection.Auto, alwaysOn = false, sdkInt = 31),
+        )
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisconnect = false, showDisableExit = false),
+            notificationState(unreachable, ExitSelection.Auto, alwaysOn = true, sdkInt = 30),
+        )
+    }
+
+    @Test fun notificationPermissionRequestedOnceAfterFirstConnectionOnAndroid13Plus() {
+        assertTrue(shouldRequestNotificationPermission(sdkInt = 33, phase = Phase.CONNECTED, alreadyGranted = false, alreadyAsked = false))
+        assertTrue(shouldRequestNotificationPermission(sdkInt = 34, phase = Phase.CONNECTED, alreadyGranted = false, alreadyAsked = false))
+
+        // Not needed below Android 13.
+        assertFalse(shouldRequestNotificationPermission(sdkInt = 32, phase = Phase.CONNECTED, alreadyGranted = false, alreadyAsked = false))
+        assertFalse(shouldRequestNotificationPermission(sdkInt = 29, phase = Phase.CONNECTED, alreadyGranted = false, alreadyAsked = false))
+
+        // Wait until the VPN actually connects.
+        assertFalse(shouldRequestNotificationPermission(sdkInt = 34, phase = Phase.OFFLINE, alreadyGranted = false, alreadyAsked = false))
+        assertFalse(shouldRequestNotificationPermission(sdkInt = 34, phase = Phase.CONNECTING, alreadyGranted = false, alreadyAsked = false))
+        assertFalse(shouldRequestNotificationPermission(sdkInt = 34, phase = Phase.STOPPING, alreadyGranted = false, alreadyAsked = false))
+        assertFalse(shouldRequestNotificationPermission(sdkInt = 34, phase = Phase.ERROR, alreadyGranted = false, alreadyAsked = false))
+
+        // Do not prompt if already granted or already asked.
+        assertFalse(shouldRequestNotificationPermission(sdkInt = 34, phase = Phase.CONNECTED, alreadyGranted = true, alreadyAsked = false))
+        assertFalse(shouldRequestNotificationPermission(sdkInt = 34, phase = Phase.CONNECTED, alreadyGranted = false, alreadyAsked = true))
     }
 
     @Test fun powerModeIsForegroundOnlyWhenUiIsVisibleAndScreenIsOn() {
@@ -812,7 +877,7 @@ class StateTest {
         )
         assertEquals(ExitState.Unreachable("eu-central-1"), exitState(euOffline, pinnedEu))
         assertTrue(isExitBlocked(euOffline, pinnedEu))
-        assertEquals(NotificationState(R.string.notify_exit_blocked, exitBlocked = true), notificationState(euOffline, pinnedEu))
+        assertEquals(NotificationState(R.string.notify_exit_blocked, showDisableExit = true), notificationState(euOffline, pinnedEu))
         assertEquals(
             TilePresentation(TileStatus.ACTIVE, subtitleRes = R.string.tile_exit_blocked),
             tilePresentation(euOffline, enrolled = true, savedName = null, savedSuffix = null, exitSelection = pinnedEu),
@@ -826,7 +891,7 @@ class StateTest {
         val euWithdrawn = screen.copy(exits = listOf("us-west-1"))
         assertEquals(ExitState.Withdrawn("eu-central-1"), exitState(euWithdrawn, pinnedEu))
         assertTrue(isExitBlocked(euWithdrawn, pinnedEu))
-        assertEquals(NotificationState(R.string.notify_exit_blocked, exitBlocked = true), notificationState(euWithdrawn, pinnedEu))
+        assertEquals(NotificationState(R.string.notify_exit_blocked, showDisableExit = true), notificationState(euWithdrawn, pinnedEu))
         val withdrawnRows = exitRows(euWithdrawn, pinnedEu)
         assertEquals(2, withdrawnRows.size)
         assertTrue(withdrawnRows[1].selected)
@@ -837,7 +902,7 @@ class StateTest {
         val noExits = screen.copy(exits = emptyList())
         assertEquals(ExitState.Missing, exitState(noExits, pinnedEu))
         assertTrue(isExitBlocked(noExits, pinnedEu))
-        assertEquals(NotificationState(R.string.notify_exit_blocked, exitBlocked = true), notificationState(noExits, pinnedEu))
+        assertEquals(NotificationState(R.string.notify_exit_blocked, showDisableExit = true), notificationState(noExits, pinnedEu))
     }
 
     @Test fun applyExitSelectionPassesNodeKeyAndDoesNotPersistOrReloadOnFailure() {
