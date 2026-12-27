@@ -88,6 +88,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
+private val VERSION_REGEX = Regex("""\d+\.\d+\.\d+\S*""")
+
 private fun stopTunnel(context: Context) {
     context.startService(Intent(context, Tunnel::class.java).setAction("stop"))
 }
@@ -255,7 +257,6 @@ class Main : ComponentActivity() {
 
     @Composable
     private fun App() {
-        val screen by Connection.screen.collectAsState()
         val saved by savedNetwork()
         val snack = remember { SnackbarHostState() }
         BackHandler(model.route != Route.Home) { go(Route.Home) }
@@ -271,19 +272,23 @@ class Main : ComponentActivity() {
             label = "route",
         ) { current ->
             when (current) {
-                Route.Home -> {
-                    val name = screen.name.ifEmpty { saved.name }
-                    if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
-                    else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.exit, snack)
-                }
-                is Route.Peer -> PeerPage(screen, current.key, saved.name.isNotEmpty(), snack)
-                Route.ExitNode -> ExitNodePage(screen, saved.exit, snack)
-                Route.Diagnose -> Diagnose(screen, saved.exit, snack)
+                Route.Home -> Home(saved, snack)
+                is Route.Peer -> PeerPage(current.key, saved.name.isNotEmpty(), snack)
+                Route.ExitNode -> ExitNodePage(saved.exit, snack)
+                Route.Diagnose -> Diagnose(saved.exit, snack)
                 Route.Sign -> Sign()
                 Route.Scan -> Scan()
             }
         }
         join.form?.let { JoinDialog(it) }
+    }
+
+    @Composable
+    private fun Home(saved: SavedNetwork, snack: SnackbarHostState) {
+        val screen by Connection.screen.collectAsState()
+        val name = screen.name.ifEmpty { saved.name }
+        if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
+        else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.exit, snack)
     }
 
     @Composable
@@ -422,6 +427,9 @@ class Main : ComponentActivity() {
         var confirming by rememberSaveable { mutableStateOf(false) }
         val idle = screen.idle
         val error = model.problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
+        val filteredPeers = if (screen.phase == Phase.CONNECTED) {
+            remember(screen.peers, model.peerFilter) { filterPeers(screen.peers, model.peerFilter) }
+        } else null
         Scaffold(
             modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
             snackbarHost = { SnackbarHost(snack) },
@@ -467,7 +475,7 @@ class Main : ComponentActivity() {
                     )
                 }
                 item { ExitNode(screen, exitSelection, snack) }
-                if (screen.phase == Phase.CONNECTED) devices(screen.peers, model.peerFilter)
+                if (filteredPeers != null) devices(filteredPeers, model.peerFilter)
                 item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
                 item {
                     ListItem(
@@ -514,9 +522,12 @@ class Main : ComponentActivity() {
     @Composable
     private fun ExitNode(screen: Screen, selection: ExitSelection, snack: SnackbarHostState) {
         val connected = screen.phase == Phase.CONNECTED
-        val picker = useExitPicker(screen, selection)
+        val picker = remember(screen.exits, screen.peers, selection) { useExitPicker(screen, selection) }
+        val exit = remember(screen.phase, screen.exiting, screen.exits, screen.peers, selection) {
+            exitState(screen, selection)
+        }
         val chooseExit = exitSetter(snack)
-        val (text, lost) = when (val exit = exitState(screen, selection)) {
+        val (text, lost) = when (exit) {
             is ExitState.Through -> stringResource(
                 if (picker && selection == ExitSelection.Auto) R.string.exit_on_auto else R.string.exit_on,
                 exit.name,
@@ -533,10 +544,10 @@ class Main : ComponentActivity() {
             ExitState.Waiting -> when {
                 !picker -> stringResource(R.string.exit_waiting)
                 selection == ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto)
-                selection is ExitSelection.Pinned -> stringResource(
-                    R.string.exit_waiting_pinned,
-                    pinnedDisplayName(screen, selection),
-                )
+                selection is ExitSelection.Pinned -> {
+                    val pinnedName = remember(screen.peers, selection) { pinnedDisplayName(screen, selection) }
+                    stringResource(R.string.exit_waiting_pinned, pinnedName)
+                }
                 else -> stringResource(R.string.exit_waiting)
             } to false
             null -> (if (picker) stringResource(R.string.exit_mode_off) else "") to false
@@ -569,10 +580,11 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun ExitNodePage(screen: Screen, selection: ExitSelection, snack: SnackbarHostState) {
+    private fun ExitNodePage(selection: ExitSelection, snack: SnackbarHostState) {
+        val screen by Connection.screen.collectAsState()
         val chooseExit = exitSetter(snack)
-        val firstOnline = screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true }
-        val rows = exitRows(screen, selection)
+        val rows = remember(screen.exits, screen.peers, selection) { exitRows(screen, selection) }
+        val firstOnline = remember(rows) { rows.firstOrNull { it.offered && it.peer?.online == true }?.name }
         Scaffold(
             topBar = { Bar(stringResource(R.string.exit_node), { go(Route.Home) }) },
             snackbarHost = { SnackbarHost(snack) },
@@ -769,8 +781,7 @@ class Main : ComponentActivity() {
         else -> R.string.online
     })
 
-    private fun LazyListScope.devices(peers: List<PeerStatus>, filter: PeerFilter) {
-        val filtered = filterPeers(peers, filter)
+    private fun LazyListScope.devices(filtered: FilteredPeers, filter: PeerFilter) {
         item(key = "devices_header") {
             Row(
                 modifier = Modifier
@@ -798,7 +809,7 @@ class Main : ComponentActivity() {
                 }
             }
         }
-        if (peers.isEmpty()) {
+        if (filtered.totalCount == 0) {
             item(key = "devices_none") {
                 ListItem(headlineContent = { Text(stringResource(R.string.no_devices), color = MaterialTheme.colorScheme.onSurfaceVariant) })
             }
@@ -898,17 +909,21 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun PeerPage(screen: Screen, key: String, hasSavedNetwork: Boolean, snack: SnackbarHostState) {
-        val livePeer = screen.peers.firstOrNull { it.peer.key == key }
+    private fun PeerPage(key: String, hasSavedNetwork: Boolean, snack: SnackbarHostState) {
+        val screen by Connection.screen.collectAsState()
+        val livePeer = remember(screen.peers, key) { screen.peers.firstOrNull { it.peer.key == key } }
         LaunchedEffect(key, livePeer) {
-            model.syncPeerSnapshot(screen.peers)
+            model.syncPeerSnapshot(livePeer)
         }
-        val pageState = resolvePeerPageState(
-            key = key,
-            screen = screen,
-            snapshot = model.peerSnapshot,
-            hasSavedNetwork = hasSavedNetwork,
-        )
+        val pageState = remember(key, livePeer, screen.phase, screen.code, model.peerSnapshot, hasSavedNetwork) {
+            resolvePeerPageState(
+                key = key,
+                screen = screen,
+                snapshot = model.peerSnapshot,
+                hasSavedNetwork = hasSavedNetwork,
+                live = livePeer,
+            )
+        }
         val title = peerTitle(pageState, stringResource(R.string.node))
         val copy = Copier(snack)
         val probeState = model.peerProbe
@@ -1212,15 +1227,19 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Diagnose(screen: Screen, exitSelection: ExitSelection, snack: SnackbarHostState) {
+    private fun Diagnose(exitSelection: ExitSelection, snack: SnackbarHostState) {
+        val screen by Connection.screen.collectAsState()
         val copy = Copier(snack)
         val chooseExit = exitSetter(snack)
         val networkState = rememberNetworkSnapshot()
         val network = networkState.value
-        val online = screen.peers.count { it.online }
-        val direct = screen.peers.count { it.online && it.path == "direct" }
-        val exitCheck = exitDiagnostic(screen, exitSelection)
-        val version = Regex("""\d+\.\d+\.\d+\S*""").find(Latchet.version)?.value ?: Latchet.version
+        val summary = remember(screen.phase, screen.exiting, screen.exits, screen.peers, exitSelection) {
+            diagnoseSummary(screen, exitSelection)
+        }
+        val online = summary.online
+        val direct = summary.direct
+        val exitCheck = summary.exitCheck
+        val version = remember { VERSION_REGEX.find(Latchet.version)?.value ?: Latchet.version }
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(stringResource(R.string.diagnose), { go(Route.Home) }) }) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
                 item {

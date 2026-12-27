@@ -711,4 +711,81 @@ class MainViewModelTest {
         assertNull(peerFallbackError(PeerFallbackKind.RECONNECTING, connecting, R.string.denied))
         assertNull(peerFallbackError(PeerFallbackKind.UNAVAILABLE, connected, R.string.denied))
     }
+
+    @Test fun preResolvedLivePeerAvoidsReScanningPeersInResolveAndSync() {
+        var peerReads = 0
+        val peer1 = PeerStatus(
+            peer = Peer(key = "peer-1", name = "studio-mac", ip6 = "fd00::1", tags = listOf("ssh")),
+            online = true,
+            path = "direct",
+            rttMs = 12L,
+        )
+        val peer1Updated = peer1.copy(rttMs = 7L)
+        val countingPeers = object : AbstractList<PeerStatus>() {
+            private val backing = listOf(peer1, peer1Updated)
+            override val size: Int get() = backing.size
+            override fun get(index: Int): PeerStatus {
+                peerReads++
+                return backing[index]
+            }
+        }
+        val screen = Screen(phase = Phase.CONNECTED, peers = countingPeers)
+
+        // Passing a pre-resolved non-null live peer must not touch screen.peers.
+        assertEquals(
+            PeerPageState.Live(peer1),
+            resolvePeerPageState(
+                key = "peer-1",
+                screen = screen,
+                snapshot = null,
+                hasSavedNetwork = true,
+                live = peer1,
+            ),
+        )
+        assertEquals(0, peerReads)
+
+        // Passing a pre-resolved null live peer must also not fall back to scanning screen.peers.
+        assertEquals(
+            PeerPageState.Fallback(snapshot = peer1, kind = PeerFallbackKind.UNAVAILABLE, canReconnect = false),
+            resolvePeerPageState(
+                key = "peer-1",
+                screen = screen,
+                snapshot = peer1,
+                hasSavedNetwork = true,
+                live = null,
+            ),
+        )
+        assertEquals(0, peerReads)
+
+        // MainViewModel.syncPeerSnapshot(live: PeerStatus?) updates snapshot and probe state without scanning peers.
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { 0L },
+        )
+        try {
+            model.openPeer(peer1)
+            model.updatePort("peer-1", "22")
+            model.syncPeerSnapshot(peer1Updated)
+            assertEquals(peer1Updated, model.peerSnapshot)
+
+            // Null live peer clears active probe outcome while keeping cached snapshot.
+            assertTrue(model.startProbeWith("peer-1") { _, _ -> })
+            assertNotNull(model.peerProbe.outcome)
+            model.syncPeerSnapshot(null as PeerStatus?)
+            assertNull(model.peerProbe.outcome)
+            assertEquals(peer1Updated, model.peerSnapshot)
+
+            // Re-appearing live peer clears stale dial_off outcome.
+            assertFalse(model.startProbeWith("peer-1", null))
+            assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.outcome)
+            model.syncPeerSnapshot(peer1Updated)
+            assertNull(model.peerProbe.outcome)
+            assertEquals(0, peerReads)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

@@ -1369,4 +1369,196 @@ class StateTest {
             assertFalse("report must not contain IP address: $line", line.contains(secretIp))
         }
     }
+
+    @Test fun exitProjectionBenchmark500Peers20Exits() {
+        val peerCount = 500
+        val exitCount = 20
+        val exitStart = peerCount - exitCount
+        val peers = (0 until peerCount).map { i ->
+            val isLastExit = i == peerCount - 1
+            val isExit = i >= exitStart
+            PeerStatus(
+                peer = Peer(
+                    key = "key-%04d".format(i),
+                    name = if (isExit) "exit-%02d".format(i - exitStart) else "peer-%04d".format(i),
+                    ip6 = "fd7a:115c::%x".format(i + 1),
+                    tags = emptyList(),
+                ),
+                online = if (isExit) isLastExit else i % 2 == 0,
+                path = if (isLastExit) "direct" else null,
+                rttMs = if (isLastExit) 15L else null,
+            )
+        }
+        val exits = (0 until exitCount).map { "exit-%02d".format(it) }
+        val screen = Screen(
+            phase = Phase.CONNECTED,
+            network = "Bench",
+            exits = exits,
+            exiting = true,
+            peers = peers,
+        )
+        val pinned = ExitSelection.Pinned("key-%04d".format(peerCount - 1), "exit-19")
+
+        fun measureMedianUs(warmup: Int = 1_000, trials: Int = 25, batch: Int = 100, block: () -> Any?): Double {
+            var sink: Any? = null
+            repeat(warmup) { sink = block() }
+            val samples = LongArray(trials)
+            for (t in 0 until trials) {
+                val start = System.nanoTime()
+                repeat(batch) { sink = block() }
+                samples[t] = System.nanoTime() - start
+            }
+            assertNotNull(sink)
+            samples.sort()
+            return samples[trials / 2].toDouble() / batch / 1_000.0
+        }
+
+        // Warm up JIT before measuring so the first benchmark case does not pay cold-compilation cost.
+        repeat(1_000) {
+            exitRows(screen, ExitSelection.Auto)
+            exitState(screen, ExitSelection.Auto)
+            exitState(screen, pinned)
+        }
+
+        val exitRowsAutoUs = measureMedianUs { exitRows(screen, ExitSelection.Auto) }
+        val exitRowsPinnedUs = measureMedianUs { exitRows(screen, pinned) }
+        val exitStateAutoUs = measureMedianUs { exitState(screen, ExitSelection.Auto) }
+        val exitStatePinnedUs = measureMedianUs { exitState(screen, pinned) }
+        val exitDiagnosticAutoUs = measureMedianUs { exitDiagnostic(screen, ExitSelection.Auto) }
+        val exitDiagnosticPinnedUs = measureMedianUs { exitDiagnostic(screen, pinned) }
+
+        println(
+            "BENCHMARK (500 peers, 20 exits) median us/call: " +
+                "exitRows(auto)=%.2f, exitRows(pinned)=%.2f, ".format(exitRowsAutoUs, exitRowsPinnedUs) +
+                "exitState(auto)=%.2f, exitState(pinned)=%.2f, ".format(exitStateAutoUs, exitStatePinnedUs) +
+                "exitDiagnostic(auto)=%.2f, exitDiagnostic(pinned)=%.2f".format(exitDiagnosticAutoUs, exitDiagnosticPinnedUs),
+        )
+
+        assertEquals(exitCount, exitRows(screen, ExitSelection.Auto).size)
+        assertEquals(ExitState.Through("exit-19"), exitState(screen, ExitSelection.Auto))
+        assertEquals(ExitState.Through("exit-19"), exitState(screen, pinned))
+        assertEquals(CheckLevel.PASS, exitDiagnostic(screen, ExitSelection.Auto)?.level)
+        assertEquals(CheckLevel.PASS, exitDiagnostic(screen, pinned)?.level)
+    }
+
+    private class CountingList<T>(private val delegate: List<T>) : AbstractList<T>() {
+        var reads: Int = 0
+            private set
+
+        override val size: Int get() = delegate.size
+
+        override fun get(index: Int): T {
+            reads++
+            return delegate[index]
+        }
+
+        fun reset() {
+            reads = 0
+        }
+    }
+
+    @Test fun exitProjectionsScanPeersAtMostOnce() {
+        val peerCount = 500
+        val exitCount = 20
+        val exitStart = peerCount - exitCount
+        val rawPeers = (0 until peerCount).map { i ->
+            val isExit = i >= exitStart
+            val isLastExit = i == peerCount - 1
+            PeerStatus(
+                peer = Peer(
+                    key = "key-%04d".format(i),
+                    name = if (isExit) "exit-%02d".format(i - exitStart) else "peer-%04d".format(i),
+                    ip6 = "fd7a:115c::%x".format(i + 1),
+                    tags = emptyList(),
+                ),
+                online = if (isExit) isLastExit else i % 2 == 0,
+                path = if (isLastExit || (!isExit && i % 4 == 0)) "direct" else "relay",
+                rttMs = if (isLastExit) 10L else null,
+            )
+        }
+        val peers = CountingList(rawPeers)
+        val exits = (0 until exitCount).map { "exit-%02d".format(it) }
+        val screen = Screen(
+            phase = Phase.CONNECTED,
+            network = "IndexTest",
+            exits = exits,
+            exiting = true,
+            peers = peers,
+        )
+        val pinnedOffered = ExitSelection.Pinned("key-%04d".format(peerCount - 1), "exit-19")
+        val pinnedWithdrawn = ExitSelection.Pinned("key-0001", "peer-0001")
+
+        peers.reset()
+        assertEquals(exitCount, exitRows(screen, ExitSelection.Auto).size)
+        assertTrue("exitRows(auto) scanned peers more than once: ${peers.reads}", peers.reads <= peerCount)
+
+        peers.reset()
+        assertEquals(exitCount + 1, exitRows(screen, pinnedWithdrawn).size)
+        assertTrue("exitRows(withdrawn) scanned peers more than once: ${peers.reads}", peers.reads <= peerCount)
+
+        peers.reset()
+        assertEquals(ExitState.Through("exit-19"), exitState(screen, ExitSelection.Auto))
+        assertTrue("exitState(auto) scanned peers more than once: ${peers.reads}", peers.reads <= peerCount)
+
+        peers.reset()
+        assertEquals(ExitState.Through("exit-19"), exitState(screen, pinnedOffered))
+        assertTrue("exitState(pinned) scanned peers more than once: ${peers.reads}", peers.reads <= peerCount)
+
+        peers.reset()
+        assertEquals(ExitState.Withdrawn("peer-0001"), exitState(screen, pinnedWithdrawn))
+        assertTrue("exitState(withdrawn) scanned peers more than once: ${peers.reads}", peers.reads <= peerCount)
+
+        peers.reset()
+        assertEquals(ExitState.Offered("exit-19"), exitState(screen, ExitSelection.None))
+        assertTrue("exitState(none) scanned peers more than once: ${peers.reads}", peers.reads <= peerCount)
+
+        peers.reset()
+        assertNotNull(offeredExitPeer(screen, pinnedOffered.key))
+        assertTrue("offeredExitPeer scanned peers more than once: ${peers.reads}", peers.reads <= peerCount)
+
+        peers.reset()
+        assertEquals(CheckLevel.PASS, exitDiagnostic(screen, pinnedOffered)?.level)
+        assertTrue("exitDiagnostic scanned peers more than once: ${peers.reads}", peers.reads <= peerCount)
+
+        peers.reset()
+        val summary = diagnoseSummary(screen, pinnedOffered)
+        assertTrue("diagnoseSummary scanned peers more than once: ${peers.reads}", peers.reads <= peerCount)
+        assertEquals(rawPeers.count { it.online }, summary.online)
+        assertEquals(rawPeers.count { it.online && it.path == "direct" }, summary.direct)
+        assertEquals(exitDiagnostic(screen, pinnedOffered), summary.exitCheck)
+    }
+
+    @Test fun exitStateInPinnedModeSkipsFirstOnlineScan() {
+        val pinnedKey = "key-pinned"
+        val rawPeers = buildList {
+            add(PeerStatus(Peer(key = pinnedKey, name = "exit-00", ip6 = "", tags = emptyList()), online = false, path = null, rttMs = null))
+            for (i in 1 until 19) {
+                add(PeerStatus(Peer(key = "key-$i", name = "exit-%02d".format(i), ip6 = "", tags = emptyList()), online = false, path = null, rttMs = null))
+            }
+            add(PeerStatus(Peer(key = "key-19", name = "exit-19", ip6 = "", tags = emptyList()), online = true, path = "direct", rttMs = 5L))
+        }
+        val peers = CountingList(rawPeers)
+        val exits = CountingList((0 until 20).map { "exit-%02d".format(it) })
+        val pinned = ExitSelection.Pinned(pinnedKey, "exit-00")
+
+        // When pinned exit is first in screen.exits and offline while exit-19 is online,
+        // exitState(Pinned) must not scan all 20 exits a second time to compute firstOnline.
+        val connected = Screen(phase = Phase.CONNECTED, exits = exits, exiting = true, peers = peers)
+        assertEquals(ExitState.Unreachable("exit-00"), exitState(connected, pinned))
+        assertTrue("Pinned mode must not scan remaining exits for firstOnline: ${exits.reads}", exits.reads <= exits.size + 1)
+        assertTrue("Pinned mode must scan peers at most once: ${peers.reads}", peers.reads <= rawPeers.size)
+
+        // When not connected or not exiting, exitState must not scan peers or exits at all.
+        peers.reset()
+        exits.reset()
+        assertEquals(ExitState.Waiting, exitState(connected.copy(phase = Phase.CONNECTING), pinned))
+        assertEquals(0, peers.reads)
+        assertEquals(0, exits.reads)
+
+        peers.reset()
+        exits.reset()
+        assertEquals(ExitState.Waiting, exitState(connected.copy(exiting = false), pinned))
+        assertEquals(0, peers.reads)
+        assertEquals(0, exits.reads)
+    }
 }

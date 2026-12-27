@@ -399,15 +399,66 @@ internal fun applyExitSelection(
     return true
 }
 
+/**
+ * Single-pass O(N + E) index of local-network (non-shared) peers matching [exits] by name
+ * and an optional [pinnedKey] by key, preserving first-match order without O(N) map allocations.
+ */
+private class LocalPeerIndex(
+    private val byName: Map<String, PeerStatus?>,
+    private val pinnedPeer: PeerStatus?,
+) {
+    fun exitPeer(name: String): PeerStatus? = byName[name]
+
+    fun peerByKey(key: String): PeerStatus? = pinnedPeer?.takeIf { it.peer.key == key }
+
+    fun offeredExitPeer(exits: List<String>, key: String): PeerStatus? =
+        exits.firstNotNullOfOrNull { name -> byName[name]?.takeIf { it.peer.key == key } }
+
+    fun firstOnlineExit(exits: List<String>): String? =
+        exits.firstOrNull { name -> byName[name]?.online == true }
+
+    fun pinnedDisplayName(selection: ExitSelection.Pinned): String =
+        peerByKey(selection.key)?.peer?.name?.takeIf { it.isNotBlank() } ?: selection.name
+
+    companion object {
+        fun build(
+            peers: List<PeerStatus>,
+            exits: List<String>,
+            pinnedKey: String? = null,
+        ): LocalPeerIndex {
+            val byName = if (exits.isEmpty()) null else HashMap<String, PeerStatus?>(exits.size * 2).apply {
+                for (name in exits) put(name, null)
+            }
+            var pinned: PeerStatus? = null
+            var remainingNames = byName?.size ?: 0
+            for (status in peers) {
+                if (status.peer.shared) continue
+                if (remainingNames > 0 && byName != null) {
+                    val name = status.peer.name
+                    if (byName.containsKey(name) && byName[name] == null) {
+                        byName[name] = status
+                        remainingNames--
+                    }
+                }
+                if (pinnedKey != null && pinned == null && status.peer.key == pinnedKey) {
+                    pinned = status
+                }
+                if (remainingNames == 0 && (pinnedKey == null || pinned != null)) break
+            }
+            return LocalPeerIndex(byName ?: emptyMap(), pinned)
+        }
+    }
+}
+
 /** Finds the local-network peer in [screen.peers] matching an offered exit name. */
 internal fun exitPeer(screen: Screen, name: String): PeerStatus? =
     screen.peers.firstOrNull { !it.peer.shared && it.peer.name == name }
 
 /** Finds the local-network peer for [key] if it is currently offered in [screen.exits]. */
-internal fun offeredExitPeer(screen: Screen, key: String): PeerStatus? =
-    screen.exits.firstNotNullOfOrNull { name ->
-        exitPeer(screen, name)?.takeIf { it.peer.key == key }
-    }
+internal fun offeredExitPeer(screen: Screen, key: String): PeerStatus? {
+    if (screen.exits.isEmpty()) return null
+    return LocalPeerIndex.build(screen.peers, screen.exits, pinnedKey = key).offeredExitPeer(screen.exits, key)
+}
 
 /** Best display name for a pinned exit: current peer name if known, otherwise last saved name. */
 internal fun pinnedDisplayName(screen: Screen, selection: ExitSelection.Pinned): String =
@@ -431,18 +482,20 @@ internal data class ExitRow(
 
 /** Builds picker rows for all offered exits plus any withdrawn pinned exit, matching selection by node key. */
 internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> = buildList {
+    if (screen.exits.isEmpty() && selection !is ExitSelection.Pinned) return@buildList
+    val index = LocalPeerIndex.build(screen.peers, screen.exits, selection.pinnedKey)
     for (name in screen.exits) {
-        val peer = exitPeer(screen, name)
+        val peer = index.exitPeer(name)
         val key = peer?.peer?.key?.takeIf { it.isNotBlank() }
         val selected = selection is ExitSelection.Pinned && key != null && selection.key == key
         add(ExitRow(key = key, name = name, peer = peer, offered = true, selected = selected))
     }
     if (selection is ExitSelection.Pinned && none { it.selected }) {
-        val peer = screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key }
+        val peer = index.peerByKey(selection.key)
         add(
             ExitRow(
                 key = selection.key,
-                name = pinnedDisplayName(screen, selection),
+                name = index.pinnedDisplayName(selection),
                 peer = peer,
                 offered = false,
                 selected = true,
@@ -477,25 +530,41 @@ internal sealed interface ExitState {
     data object Waiting : ExitState
 }
 
-internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
-    val firstOnline = screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true }
-    val firstOffered = firstOnline ?: screen.exits.firstOrNull()
-    return when (selection) {
-        ExitSelection.None -> firstOffered?.let { ExitState.Offered(it) }
-        ExitSelection.Auto -> when {
-            screen.phase != Phase.CONNECTED -> ExitState.Waiting
-            firstOffered == null -> ExitState.Missing
-            !screen.exiting -> ExitState.Waiting
-            firstOnline == null -> ExitState.Unreachable(firstOffered)
-            else -> ExitState.Through(firstOnline)
+private fun needsExitPeerIndex(screen: Screen, selection: ExitSelection): Boolean = when (selection) {
+    ExitSelection.None -> screen.exits.isNotEmpty()
+    ExitSelection.Auto, is ExitSelection.Pinned ->
+        screen.phase == Phase.CONNECTED && screen.exits.isNotEmpty() && screen.exiting
+}
+
+internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? =
+    exitState(screen, selection, index = null)
+
+private fun exitState(screen: Screen, selection: ExitSelection, index: LocalPeerIndex?): ExitState? = when (selection) {
+    ExitSelection.None -> {
+        val fallback = screen.exits.firstOrNull() ?: return null
+        val resolved = index ?: LocalPeerIndex.build(screen.peers, screen.exits)
+        ExitState.Offered(resolved.firstOnlineExit(screen.exits) ?: fallback)
+    }
+    ExitSelection.Auto -> when {
+        screen.phase != Phase.CONNECTED -> ExitState.Waiting
+        screen.exits.isEmpty() -> ExitState.Missing
+        !screen.exiting -> ExitState.Waiting
+        else -> {
+            val resolved = index ?: LocalPeerIndex.build(screen.peers, screen.exits)
+            val firstOnline = resolved.firstOnlineExit(screen.exits)
+            if (firstOnline == null) ExitState.Unreachable(screen.exits.first())
+            else ExitState.Through(firstOnline)
         }
-        is ExitSelection.Pinned -> {
-            val offered = offeredExitPeer(screen, selection.key)
-            val displayName = offered?.peer?.name?.takeIf { it.isNotBlank() } ?: pinnedDisplayName(screen, selection)
+    }
+    is ExitSelection.Pinned -> when {
+        screen.phase != Phase.CONNECTED -> ExitState.Waiting
+        screen.exits.isEmpty() -> ExitState.Missing
+        !screen.exiting -> ExitState.Waiting
+        else -> {
+            val resolved = index ?: LocalPeerIndex.build(screen.peers, screen.exits, selection.key)
+            val offered = resolved.offeredExitPeer(screen.exits, selection.key)
+            val displayName = offered?.peer?.name?.takeIf { it.isNotBlank() } ?: resolved.pinnedDisplayName(selection)
             when {
-                screen.phase != Phase.CONNECTED -> ExitState.Waiting
-                screen.exits.isEmpty() -> ExitState.Missing
-                !screen.exiting -> ExitState.Waiting
                 offered == null -> ExitState.Withdrawn(displayName)
                 !offered.online -> ExitState.Unreachable(displayName)
                 else -> ExitState.Through(displayName)
@@ -505,10 +574,12 @@ internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
 }
 
 internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
-    when (exitState(screen, selection)) {
-        ExitState.Missing, is ExitState.Unreachable, is ExitState.Withdrawn -> true
-        else -> false
-    }
+    isExitBlocked(exitState(screen, selection))
+
+private fun isExitBlocked(state: ExitState?): Boolean = when (state) {
+    ExitState.Missing, is ExitState.Unreachable, is ExitState.Withdrawn -> true
+    else -> false
+}
 
 internal fun notificationText(screen: Screen, selection: ExitSelection): Int =
     if (isExitBlocked(screen, selection)) R.string.notify_exit_blocked else R.string.notify
@@ -524,8 +595,11 @@ internal data class ExitDiagnostic(
     val canTurnOff: Boolean = false,
 )
 
-internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagnostic? {
-    val state = exitState(screen, selection) ?: return null
+internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagnostic? =
+    exitDiagnostic(screen, selection, index = null)
+
+private fun exitDiagnostic(screen: Screen, selection: ExitSelection, index: LocalPeerIndex?): ExitDiagnostic? {
+    val state = exitState(screen, selection, index) ?: return null
     return when (state) {
         is ExitState.Unreachable -> ExitDiagnostic(
             level = CheckLevel.FAIL,
@@ -567,9 +641,55 @@ internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagn
     }
 }
 
+internal data class DiagnoseSummary(
+    val online: Int,
+    val direct: Int,
+    val exitCheck: ExitDiagnostic?,
+)
+
+/** Computes peer counts and exit diagnostic for the Diagnose screen in a single pass over [screen.peers]. */
+internal fun diagnoseSummary(screen: Screen, selection: ExitSelection): DiagnoseSummary {
+    var online = 0
+    var direct = 0
+    val buildIndex = needsExitPeerIndex(screen, selection)
+    val byName = if (buildIndex && screen.exits.isNotEmpty()) {
+        HashMap<String, PeerStatus?>(screen.exits.size * 2).apply {
+            for (name in screen.exits) put(name, null)
+        }
+    } else null
+    val pinnedKey = if (buildIndex) selection.pinnedKey else null
+    var pinnedPeer: PeerStatus? = null
+    var remainingNames = byName?.size ?: 0
+    for (status in screen.peers) {
+        if (status.online) {
+            online++
+            if (status.path == "direct") direct++
+        }
+        if (buildIndex && !status.peer.shared) {
+            if (remainingNames > 0 && byName != null) {
+                val name = status.peer.name
+                if (byName.containsKey(name) && byName[name] == null) {
+                    byName[name] = status
+                    remainingNames--
+                }
+            }
+            if (pinnedKey != null && pinnedPeer == null && status.peer.key == pinnedKey) {
+                pinnedPeer = status
+            }
+        }
+    }
+    val index = if (buildIndex) LocalPeerIndex(byName ?: emptyMap(), pinnedPeer) else null
+    return DiagnoseSummary(
+        online = online,
+        direct = direct,
+        exitCheck = exitDiagnostic(screen, selection, index),
+    )
+}
+
 /** Sanitized diagnostics report line for exit routing, omitting all device names, keys, and addresses. */
 internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
-    val state = when (exitState(screen, selection)) {
+    val exit = exitState(screen, selection)
+    val state = when (exit) {
         null -> "off"
         is ExitState.Offered -> "offered"
         ExitState.Waiting -> "waiting"
@@ -583,7 +703,7 @@ internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
         ExitSelection.Auto -> "auto"
         is ExitSelection.Pinned -> "pinned"
     }
-    return "exit: wanted=${selection.enabled}, mode=$mode, active=${screen.exiting}, blocked=${isExitBlocked(screen, selection)}, state=$state, offered=${screen.exits.size}"
+    return "exit: wanted=${selection.enabled}, mode=$mode, active=${screen.exiting}, blocked=${isExitBlocked(exit)}, state=$state, offered=${screen.exits.size}"
 }
 
 internal const val FOREGROUND_POLL_MS = 3_000L

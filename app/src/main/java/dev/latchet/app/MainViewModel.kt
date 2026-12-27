@@ -93,8 +93,8 @@ internal fun resolvePeerPageState(
     screen: Screen,
     snapshot: PeerStatus?,
     hasSavedNetwork: Boolean,
+    live: PeerStatus? = screen.peers.firstOrNull { it.peer.key == key },
 ): PeerPageState {
-    val live = screen.peers.firstOrNull { it.peer.key == key }
     if (live != null) return PeerPageState.Live(live)
     val cached = snapshot?.takeIf { it.peer.key == key }
     val kind = when (screen.phase) {
@@ -211,13 +211,18 @@ internal class MainViewModel internal constructor(
 
     fun syncPeerSnapshot(peers: List<PeerStatus>) {
         val active = route as? Route.Peer ?: return
-        val live = peers.firstOrNull { it.peer.key == active.key }
-        if (live != null) {
+        syncPeerSnapshot(peers.firstOrNull { it.peer.key == active.key })
+    }
+
+    fun syncPeerSnapshot(live: PeerStatus?) {
+        val active = route as? Route.Peer ?: return
+        val matched = live?.takeIf { it.peer.key == active.key }
+        if (matched != null) {
             if (!peerLive && peerProbe.outcome == ProbeOutcome.Message(R.string.dial_off)) {
                 peerProbe = peerProbe.copy(outcome = null)
             }
             peerLive = true
-            if (peerSnapshot != live) peerSnapshot = live
+            if (peerSnapshot != matched) peerSnapshot = matched
         } else if (peerLive) {
             peerLive = false
             clearPeerProbe()
