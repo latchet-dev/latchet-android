@@ -95,10 +95,19 @@ private fun stopTunnel(context: Context) {
 /** Removes the node's identity and settings. The tunnel must no longer be running. */
 private fun deleteNetwork(context: Context): Boolean {
     if (!File(context.noBackupFilesDir, "node").deleteRecursively()) return false
-    clearNetworkPrefs(context.networkPrefs())
+    val prefs = context.networkPrefs()
+    // Before Android 11, clear() does not tell listeners about the change.
+    prefs.edit().apply { prefs.all.keys.forEach(::remove) }.apply()
     Connection.screen.value = Screen()
     return true
 }
+
+private data class SavedNetwork(
+    val name: String,
+    val displayName: String?,
+    val suffix: String?,
+    val exit: ExitSelection,
+)
 
 class Main : ComponentActivity() {
     private val prefs by lazy { networkPrefs() }
@@ -111,7 +120,7 @@ class Main : ComponentActivity() {
             model.problem = R.string.denied
         }
         // If the process died while Android asked, the key went with it and there is nothing to connect.
-        else if (join.pending != null || hasSavedNetwork(prefs)) connect()
+        else if (join.pending != null || prefs.contains(PREF_NAME)) connect()
     }
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -228,7 +237,12 @@ class Main : ComponentActivity() {
         }
     }
 
-    private fun readSaved() = readSavedNetwork(prefs)
+    private fun readSaved() = SavedNetwork(
+        prefs.getString(PREF_NAME, "").orEmpty(),
+        prefs.getString(PREF_DISPLAY_NAME, null),
+        prefs.getString(PREF_SUFFIX, null),
+        readExitSelection(prefs),
+    )
 
     /** While disconnected, the saved network is all that changes when it is forgotten, so the pages must observe it. */
     @Composable
@@ -463,10 +477,10 @@ class Main : ComponentActivity() {
                     )
                 }
                 item {
-                    var on by remember { mutableStateOf(readAutostart(prefs)) }
+                    var on by remember { mutableStateOf(prefs.getBoolean(PREF_AUTOSTART, false)) }
                     val set = { value: Boolean ->
                         on = value
-                        writeAutostart(prefs, value)
+                        prefs.edit().putBoolean(PREF_AUTOSTART, value).apply()
                     }
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.autostart)) },
@@ -1300,7 +1314,7 @@ class Main : ComponentActivity() {
                                 "node: ${screen.phase.name.lowercase()}, code=${screen.code ?: "-"}",
                                 "peers: ${screen.peers.size} visible, $online online, $direct direct, ${screen.peers.count { it.online && it.path == "relay" }} relay",
                                 "private_dns: ${if (current.privateDnsServer != null) "strict" else "off_or_automatic"}",
-                                "autostart: ${readAutostart(prefs)}",
+                                "autostart: ${prefs.getBoolean(PREF_AUTOSTART, false)}",
                                 exitReportLine(screen, exitSelection),
                             ).joinToString("\n")
                             copy(report)

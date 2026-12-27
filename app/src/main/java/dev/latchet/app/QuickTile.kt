@@ -90,14 +90,14 @@ class QuickTile : TileService() {
 
     private fun syncTile() {
         val tile = qsTile ?: return
-        val saved = readSavedNetwork(networkPrefs())
+        val prefs = networkPrefs()
         val presentation = tilePresentation(
             screen = Connection.screen.value,
             enrolled = hasEnrolledNode(File(noBackupFilesDir, "node")),
-            savedName = saved.displayName,
-            savedSuffix = saved.suffix,
+            savedName = prefs.getString(PREF_DISPLAY_NAME, null),
+            savedSuffix = prefs.getString(PREF_SUFFIX, null),
             vpnConsented = VpnService.prepare(this) == null,
-            exitSelection = saved.exit,
+            exitSelection = readExitSelection(prefs),
         )
         tile.icon = Icon.createWithResource(this, R.drawable.notify)
         tile.label = getString(R.string.tile_label)

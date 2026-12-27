@@ -20,7 +20,7 @@ class ForgetTest {
 
     @Test fun forgettingWhileDisconnectedReturnsToTheStartPage() {
         val prefs = context.networkPrefs()
-        assumeFalse("a real network is saved on this device", hasSavedNetwork(prefs))
+        assumeFalse("a real network is saved on this device", prefs.contains(PREF_NAME))
         val node = File(context.noBackupFilesDir, "node")
         node.mkdirs()
         prefs.edit().putString(PREF_NAME, "forget-test").putString(PREF_DISPLAY_NAME, "forget-net").commit()
@@ -33,7 +33,7 @@ class ForgetTest {
             assertNotNull(device.wait(Until.findObject(By.text(context.getString(R.string.forget_title))), 15000))
             click(R.string.forget)
             assertNotNull(device.wait(Until.findObject(By.text(context.getString(R.string.scan))), 15000))
-            assertFalse(hasSavedNetwork(prefs))
+            assertFalse(prefs.contains(PREF_NAME))
             assertFalse(node.exists())
         } finally {
             instrumentation.runOnMainSync { activity.finish() }

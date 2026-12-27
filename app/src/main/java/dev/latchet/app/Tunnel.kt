@@ -90,8 +90,11 @@ class Tunnel : VpnService() {
                         val prefs = networkPrefs()
                         // A server that keeps no panel name leaves the one browser approval gave, if any.
                         val displayName = status.network?.name
-                            ?: if (key == null) readDisplayName(prefs) else network
-                        writeNetworkMetadata(prefs, status.name, displayName, status.network?.suffix)
+                            ?: if (key == null) prefs.getString(PREF_DISPLAY_NAME, null) else network
+                        prefs.edit()
+                            .putString(PREF_NAME, status.name)
+                            .putString(PREF_DISPLAY_NAME, displayName)
+                            .putString(PREF_SUFFIX, status.network?.suffix).apply()
                         serve(node, pipe[0], displayName.orEmpty(), initialMode) { code = it }
                     }
                 }
@@ -222,7 +225,7 @@ class Tunnel : VpnService() {
                                 currentCoroutineContext().ensureActive()
                                 status.network?.name?.takeIf { it != label }?.let {
                                     label = it
-                                    writeDisplayName(networkPrefs(), it)
+                                    networkPrefs().edit().putString(PREF_DISPLAY_NAME, it).apply()
                                 }
                                 val screen = Screen(phase, status.name, label, suffix, status.ip6,
                                     status.peers, status.code, exits, wanted)
@@ -231,7 +234,8 @@ class Tunnel : VpnService() {
                                 if (activeExit is ExitSelection.Pinned) {
                                     val refreshedName = pinnedDisplayName(screen, activeExit)
                                     if (refreshedName != activeExit.name) {
-                                        writePinnedExitName(networkPrefs(), refreshedName)
+                                        networkPrefs().edit()
+                                            .putString(PREF_EXIT_NAME, refreshedName).apply()
                                     }
                                 }
                                 updateNotification(screen, activeExit)
