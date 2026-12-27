@@ -1374,7 +1374,7 @@ class Main : ComponentActivity() {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(24.dp))
                             .background(Color(0xFF8C1D18))
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
@@ -1389,8 +1389,6 @@ class Main : ComponentActivity() {
                             color = Color.White,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 } else {

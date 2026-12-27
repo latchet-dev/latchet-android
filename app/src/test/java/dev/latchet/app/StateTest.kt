@@ -518,14 +518,6 @@ class StateTest {
         assertEquals(1, deleted)
     }
 
-    @Test fun scannerFailureUsesUnavailableMessageInsteadOfPermissionMessage() {
-        assertEquals(R.string.camera_unavailable, scanProblem(ScanResult.Unavailable))
-        assertNotEquals(R.string.camera, scanProblem(ScanResult.Unavailable))
-        assertEquals(R.string.invalid, scanProblem(ScanResult.Decoded("not-a-key")))
-        assertNull(scanProblem(ScanResult.Decoded("  latchet1.payload  ")))
-        assertNull(scanProblem(ScanResult.Decoded("latchet1_token")))
-    }
-
     @Test fun openSettingsActionOnlyAppearsForCameraPermissionDenial() {
         assertTrue(showCameraSettings(R.string.camera))
         assertFalse(showCameraSettings(R.string.camera_unavailable))
@@ -1160,14 +1152,15 @@ class StateTest {
             PreviewSize(3840, 2160),
         )
 
-        // Portrait 9:16 phone (1080x1920) at 90 degrees prefers 1920x1080 over 4:3 and 4K sizes.
-        assertEquals(PreviewSize(1920, 1080), choosePreviewSize(supported, 1080, 1920, 90))
+        // Portrait tall phone (1080x2400) and 9:16 phone (1080x1920) at 90 degrees cap at 1280x720 rather than 1920x1080 or 4K.
+        assertEquals(PreviewSize(1280, 720), choosePreviewSize(supported, 1080, 2400, 90))
+        assertEquals(PreviewSize(1280, 720), choosePreviewSize(supported, 1080, 1920, 90))
 
-        // Landscape 4:3 tablet (1600x1200) at 0 degrees picks 1600x1200 over 16:9 sizes.
-        assertEquals(PreviewSize(1600, 1200), choosePreviewSize(supported, 1600, 1200, 0))
+        // Landscape 4:3 tablet (1600x1200) at 0 degrees picks 1280x960 over 1600x1200 and 16:9 sizes.
+        assertEquals(PreviewSize(1280, 960), choosePreviewSize(supported, 1600, 1200, 0))
 
-        // Portrait 3:4 split-screen (900x1200) at 270 degrees picks 1600x1200 (oriented 1200x1600 = 3:4).
-        assertEquals(PreviewSize(1600, 1200), choosePreviewSize(supported, 900, 1200, 270))
+        // Portrait 3:4 split-screen (900x1200) at 270 degrees picks 1280x960 (oriented 960x1280 = 3:4).
+        assertEquals(PreviewSize(1280, 960), choosePreviewSize(supported, 900, 1200, 270))
 
         // Falls back to available sizes when all supported resolutions are small.
         assertEquals(

@@ -22,7 +22,6 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 
 internal sealed interface ScanResult {
     data class Decoded(val text: String) : ScanResult
@@ -150,38 +149,34 @@ internal class Scanner(context: Context, val result: (ScanResult) -> Unit) :
             val reader = QRCodeReader()
             val callback = object : Camera.PreviewCallback {
                 override fun onPreviewFrame(bytes: ByteArray, source: Camera) {
-                    if (camera !== source || executor.isShutdown) return
-                    try {
-                        executor.execute {
-                            val image = PlanarYUVLuminanceSource(
-                                bytes, activeSize.width, activeSize.height,
-                                0, 0, activeSize.width, activeSize.height, false,
-                            )
-                            val text = try {
-                                reader.decode(BinaryBitmap(HybridBinarizer(image))).text
-                            } catch (_: ReaderException) {
-                                null
-                            } finally {
-                                reader.reset()
-                            }
-                            post {
-                                if (camera !== source) return@post
-                                if (text == null) {
-                                    source.setOneShotPreviewCallback(this)
-                                } else if (validJoinKey(text.trim())) {
+                    if (camera !== source) return
+                    executor.execute {
+                        val image = PlanarYUVLuminanceSource(
+                            bytes, activeSize.width, activeSize.height,
+                            0, 0, activeSize.width, activeSize.height, false,
+                        )
+                        val text = try {
+                            reader.decode(BinaryBitmap(HybridBinarizer(image))).text
+                        } catch (_: ReaderException) {
+                            null
+                        } finally {
+                            reader.reset()
+                        }
+                        post {
+                            if (camera !== source) return@post
+                            if (text == null) {
+                                source.setOneShotPreviewCallback(this)
+                            } else if (validJoinKey(text.trim())) {
+                                result(ScanResult.Decoded(text))
+                            } else {
+                                val now = SystemClock.elapsedRealtime()
+                                if (shouldNotifyInvalidScan(now, lastInvalidAtMs)) {
+                                    lastInvalidAtMs = now
                                     result(ScanResult.Decoded(text))
-                                } else {
-                                    val now = SystemClock.elapsedRealtime()
-                                    if (shouldNotifyInvalidScan(now, lastInvalidAtMs)) {
-                                        lastInvalidAtMs = now
-                                        result(ScanResult.Decoded(text))
-                                    }
-                                    source.setOneShotPreviewCallback(this)
                                 }
+                                source.setOneShotPreviewCallback(this)
                             }
                         }
-                    } catch (_: RejectedExecutionException) {
-                        // Scanner is shutting down.
                     }
                 }
             }

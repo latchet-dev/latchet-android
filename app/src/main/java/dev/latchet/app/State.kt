@@ -35,11 +35,6 @@ internal fun validJoinKey(key: String) = key.startsWith("latchet1.") || key.star
 internal fun joinKeyClipboardInput(text: CharSequence?): String? =
     text?.toString()?.take(MAX_JOIN_KEY_INPUT)?.takeIf { it.isNotEmpty() }
 
-internal fun scanProblem(outcome: ScanResult): Int? = when (outcome) {
-    ScanResult.Unavailable -> R.string.camera_unavailable
-    is ScanResult.Decoded -> if (validJoinKey(outcome.text.trim())) null else R.string.invalid
-}
-
 internal sealed interface ScanAction {
     data class Accept(val key: String) : ScanAction
     data class Stay(val hintRes: Int) : ScanAction
@@ -92,7 +87,7 @@ internal fun choosePreviewSize(
 
     val rotated = displayOrientation % 180 != 0
     val targetRatio = viewportWidth.toDouble() / viewportHeight.toDouble()
-    val preferred = valid.filter { min(it.width, it.height) >= 480 && max(it.width, it.height) <= 1920 }
+    val preferred = valid.filter { min(it.width, it.height) >= 480 && max(it.width, it.height) <= 1280 }
     val pool = preferred.ifEmpty { valid }
 
     fun aspectError(size: PreviewSize): Double {
