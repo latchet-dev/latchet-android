@@ -133,6 +133,10 @@
     <string name="exit_waiting">Takes effect once connected</string>
     <string name="exit_waiting_auto">Auto · Takes effect once connected</string>
     <string name="exit_waiting_pinned">%s · Takes effect once connected</string>
+    <string name="exit_check_unavailable">Unavailable</string>
+    <string name="exit_check_waiting">Waiting</string>
+    <string name="exit_check_off">Off, available</string>
+    <string name="exit_turn_off">Turn off exit node</string>
     <string name="tile_label">Latchet</string>
     <string name="tile_connected">Connected</string>
     <string name="tile_connecting">Connecting…</string>

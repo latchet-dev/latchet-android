@@ -1083,4 +1083,177 @@ class StateTest {
         assertFalse(exiting.routes.any { ':' in it.address })
         assertFalse(exiting.allowIpv6)
     }
+
+    @Test fun exitDiagnosticMapsEveryExitStateVariant() {
+        val gwKey = "aa".repeat(32)
+        val pinned = ExitSelection.Pinned(gwKey, "home-gw")
+        fun peer(name: String, key: String, online: Boolean) =
+            PeerStatus(Peer(name = name, key = key, ip6 = "fd7a:115c::1", tags = emptyList()), online, null, null)
+
+        // Hidden when exit routing is off and no exits are offered.
+        assertNull(exitDiagnostic(Screen(Phase.CONNECTED), ExitSelection.None))
+        assertNull(exitDiagnostic(Screen(Phase.OFFLINE), ExitSelection.None))
+
+        // Offered when exit routing is off and at least one exit is available.
+        val offered = Screen(Phase.CONNECTED, exits = listOf("home-gw"), peers = listOf(peer("home-gw", gwKey, true)))
+        assertEquals(
+            ExitDiagnostic(level = CheckLevel.IDLE, valueRes = R.string.exit_check_off, canTurnOff = false),
+            exitDiagnostic(offered, ExitSelection.None),
+        )
+
+        // Waiting uses IDLE when the VPN is off, failed, or stopping, and WARN while connecting or activating exit mode.
+        for (phase in listOf(Phase.OFFLINE, Phase.ERROR, Phase.STOPPING)) {
+            assertEquals(
+                ExitDiagnostic(
+                    level = CheckLevel.IDLE,
+                    valueRes = R.string.exit_check_waiting,
+                    hintRes = R.string.exit_waiting,
+                    canTurnOff = true,
+                ),
+                exitDiagnostic(Screen(phase), ExitSelection.Auto),
+            )
+            assertEquals(
+                ExitDiagnostic(
+                    level = CheckLevel.IDLE,
+                    valueRes = R.string.exit_check_waiting,
+                    hintRes = R.string.exit_waiting,
+                    canTurnOff = true,
+                ),
+                exitDiagnostic(Screen(phase), pinned),
+            )
+        }
+        assertEquals(
+            ExitDiagnostic(
+                level = CheckLevel.WARN,
+                valueRes = R.string.exit_check_waiting,
+                hintRes = R.string.exit_waiting,
+                canTurnOff = true,
+            ),
+            exitDiagnostic(Screen(Phase.CONNECTING), ExitSelection.Auto),
+        )
+        assertEquals(
+            ExitDiagnostic(
+                level = CheckLevel.WARN,
+                valueRes = R.string.exit_check_waiting,
+                hintRes = R.string.exit_waiting,
+                canTurnOff = true,
+            ),
+            exitDiagnostic(offered.copy(exiting = false), ExitSelection.Auto),
+        )
+
+        // Through when routing via an online exit node.
+        val through = offered.copy(exiting = true)
+        assertEquals(
+            ExitDiagnostic(
+                level = CheckLevel.PASS,
+                valueRes = R.string.exit_on,
+                valueArg = "home-gw",
+                canTurnOff = false,
+            ),
+            exitDiagnostic(through, ExitSelection.Auto),
+        )
+
+        // Unreachable when the exit node is offline.
+        val unreachable = through.copy(peers = listOf(peer("home-gw", gwKey, false)))
+        assertEquals(
+            ExitDiagnostic(
+                level = CheckLevel.FAIL,
+                valueRes = R.string.exit_check_unavailable,
+                hintRes = R.string.exit_unreachable,
+                hintArg = "home-gw",
+                canTurnOff = true,
+            ),
+            exitDiagnostic(unreachable, ExitSelection.Auto),
+        )
+
+        // Withdrawn when a pinned exit node is no longer offered while another exit exists.
+        val withdrawn = Screen(
+            phase = Phase.CONNECTED,
+            exits = listOf("backup-gw"),
+            exiting = true,
+            peers = listOf(
+                peer("home-gw", gwKey, true),
+                peer("backup-gw", "bb".repeat(32), true),
+            ),
+        )
+        assertEquals(
+            ExitDiagnostic(
+                level = CheckLevel.FAIL,
+                valueRes = R.string.exit_check_unavailable,
+                hintRes = R.string.exit_withdrawn_status,
+                hintArg = "home-gw",
+                canTurnOff = true,
+            ),
+            exitDiagnostic(withdrawn, pinned),
+        )
+
+        // Missing when no exit nodes are offered by the network.
+        val missing = Screen(Phase.CONNECTED, exits = emptyList(), exiting = true)
+        assertEquals(
+            ExitDiagnostic(
+                level = CheckLevel.FAIL,
+                valueRes = R.string.exit_check_unavailable,
+                hintRes = R.string.exit_missing,
+                canTurnOff = true,
+            ),
+            exitDiagnostic(missing, ExitSelection.Auto),
+        )
+    }
+
+    @Test fun exitReportLineCoversEveryStateAndOmitsSensitiveIdentifiers() {
+        val secretKey = "deadbeef".repeat(8)
+        val secretName = "secret-home-gw"
+        val secretBackup = "secret-backup-gw"
+        val secretIp = "fd7a:115c::42"
+        val pinned = ExitSelection.Pinned(secretKey, secretName)
+        fun peer(name: String, key: String, online: Boolean) =
+            PeerStatus(Peer(name = name, key = key, ip6 = secretIp, tags = emptyList()), online, null, null)
+
+        val cases = listOf(
+            Triple(
+                Screen(Phase.CONNECTED),
+                ExitSelection.None,
+                "exit: wanted=false, mode=none, active=false, blocked=false, state=off, offered=0",
+            ),
+            Triple(
+                Screen(Phase.CONNECTED, exits = listOf(secretName, secretBackup), exiting = false, peers = listOf(peer(secretName, secretKey, true))),
+                ExitSelection.None,
+                "exit: wanted=false, mode=none, active=false, blocked=false, state=offered, offered=2",
+            ),
+            Triple(
+                Screen(Phase.CONNECTING, exits = listOf(secretName), exiting = false),
+                ExitSelection.Auto,
+                "exit: wanted=true, mode=auto, active=false, blocked=false, state=waiting, offered=1",
+            ),
+            Triple(
+                Screen(Phase.CONNECTED, exits = listOf(secretName), exiting = true, peers = listOf(peer(secretName, secretKey, true))),
+                ExitSelection.Auto,
+                "exit: wanted=true, mode=auto, active=true, blocked=false, state=through, offered=1",
+            ),
+            Triple(
+                Screen(Phase.CONNECTED, exits = listOf(secretName), exiting = true, peers = listOf(peer(secretName, secretKey, false))),
+                ExitSelection.Auto,
+                "exit: wanted=true, mode=auto, active=true, blocked=true, state=unreachable, offered=1",
+            ),
+            Triple(
+                Screen(Phase.CONNECTED, exits = listOf(secretBackup), exiting = true, peers = listOf(peer(secretName, secretKey, true))),
+                pinned,
+                "exit: wanted=true, mode=pinned, active=true, blocked=true, state=withdrawn, offered=1",
+            ),
+            Triple(
+                Screen(Phase.CONNECTED, exits = emptyList(), exiting = true),
+                ExitSelection.Auto,
+                "exit: wanted=true, mode=auto, active=true, blocked=true, state=missing, offered=0",
+            ),
+        )
+
+        for ((screen, selection, expected) in cases) {
+            val line = exitReportLine(screen, selection)
+            assertEquals(expected, line)
+            assertFalse("report must not contain exit name: $line", line.contains(secretName))
+            assertFalse("report must not contain backup name: $line", line.contains(secretBackup))
+            assertFalse("report must not contain node key: $line", line.contains(secretKey))
+            assertFalse("report must not contain IP address: $line", line.contains(secretIp))
+        }
+    }
 }
