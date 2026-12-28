@@ -873,7 +873,8 @@ class StateTest {
         val onlinePeer2 = PeerStatus(Peer(name = "home-gw", key = key2, ip6 = "", tags = emptyList()), true, "direct", 18)
 
         for (phase in Phase.entries) {
-            val disconnected = phase == Phase.OFFLINE || phase == Phase.STOPPING || phase == Phase.ERROR
+            val waiting = phase == Phase.OFFLINE || phase == Phase.STOPPING
+            val disconnected = waiting || phase == Phase.ERROR
 
             // With no offered exits: None/Auto have no rows, Pinned keeps its saved row.
             val emptyScreen = Screen(phase = phase, exits = emptyList())
@@ -887,7 +888,7 @@ class StateTest {
             assertEquals("office-gw", row.name)
             assertTrue(row.selected)
             assertFalse(row.offered)
-            assertEquals(disconnected, row.waiting)
+            assertEquals(waiting, row.waiting)
 
             val subtitle = exitRowSubtitle(
                 offered = row.offered,
@@ -898,7 +899,7 @@ class StateTest {
                 waiting = row.waiting,
                 waitingText = { "Takes effect once connected" },
             )
-            if (disconnected) {
+            if (waiting) {
                 assertEquals("Takes effect once connected", subtitle)
             } else {
                 assertEquals("No longer an exit node", subtitle)
@@ -914,7 +915,7 @@ class StateTest {
             val populatedRows = exitRows(populatedScreen, pinned)
             if (disconnected) {
                 assertEquals("Disconnected hides stale exits in $phase", 1, populatedRows.size)
-                assertTrue(populatedRows.single().waiting)
+                assertEquals(waiting, populatedRows.single().waiting)
                 assertFalse(populatedRows.single().offered)
             } else {
                 assertEquals("Active phase keeps offered exits in $phase", 2, populatedRows.size)

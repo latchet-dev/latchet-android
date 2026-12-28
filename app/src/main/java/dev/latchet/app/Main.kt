@@ -769,7 +769,6 @@ class Main : ComponentActivity() {
     @Composable
     private fun ExitNodePage(networks: List<Screen>, choice: ExitChoice, snack: SnackbarHostState) {
         val chooseExit = exitSetter(snack)
-        val disconnected = networks.all { it.idle || it.phase == Phase.STOPPING }
         val offering = networks.filter {
             (!(it.idle || it.phase == Phase.STOPPING) && it.exits.isNotEmpty()) || choice.on(it.id).enabled
         }
@@ -794,7 +793,7 @@ class Main : ComponentActivity() {
                         ),
                     )
                 }
-                if (offering.isEmpty() && !disconnected) {
+                if (offering.isEmpty() && networks.any { it.phase == Phase.CONNECTED }) {
                     item(key = "divider") {
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                     }
@@ -850,7 +849,7 @@ class Main : ComponentActivity() {
                 ),
             )
         }
-        if (!named && (!disconnected || rows.isNotEmpty())) {
+        if (!named && (screen.phase == Phase.CONNECTED || rows.isNotEmpty())) {
             item(key = "divider") {
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
@@ -858,7 +857,7 @@ class Main : ComponentActivity() {
                 Subheader(R.string.exit_available)
             }
         }
-        if (!disconnected && rows.isEmpty()) {
+        if (screen.phase == Phase.CONNECTED && rows.isEmpty()) {
             item(key = "empty:${screen.id}") {
                 ListItem(
                     headlineContent = {
