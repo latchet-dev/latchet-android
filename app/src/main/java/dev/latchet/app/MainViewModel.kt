@@ -24,8 +24,11 @@ internal sealed interface Route {
     val depth: Int
 
     data object Home : Route { override val depth = 0 }
-    data class Peer(val key: String) : Route { override val depth = 1 }
+    data class Peer(val key: String, val backTo: Route = Route.Home) : Route {
+        override val depth = if (backTo == Route.Routes) 2 else 1
+    }
     data object ExitNode : Route { override val depth = 1 }
+    data object Routes : Route { override val depth = 1 }
     data object Diagnose : Route { override val depth = 1 }
     data object Sign : Route { override val depth = 1 }
     data object Scan : Route { override val depth = 1 }
@@ -203,8 +206,8 @@ internal class MainViewModel internal constructor(
         route = next
     }
 
-    fun openPeer(peer: PeerStatus) {
-        go(Route.Peer(peer.peer.key))
+    fun openPeer(peer: PeerStatus, backTo: Route = Route.Home) {
+        go(Route.Peer(peer.peer.key, backTo = backTo))
         peerSnapshot = peer
         peerLive = true
     }

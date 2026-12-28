@@ -16,6 +16,7 @@ import dev.latchet.Latchet
 import dev.latchet.LatchetException
 import dev.latchet.Node
 import dev.latchet.PowerMode
+import dev.latchet.RouteInfo
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -76,7 +77,7 @@ class Tunnel : VpnService() {
         val pipe = ParcelFileDescriptor.createPipe()
         wake = pipe[1]
         val ui = Connection.screen
-        ui.value = ui.value.copy(phase = Phase.CONNECTING, code = null)
+        ui.value = ui.value.copy(phase = Phase.CONNECTING, code = null, routes = emptyList())
         registerScreenReceiver()
         job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
             var end = Phase.OFFLINE
@@ -117,6 +118,7 @@ class Tunnel : VpnService() {
                         peers = emptyList(),
                         exits = emptyList(),
                         exiting = false,
+                        routes = emptyList(),
                     )
                     // Without the ID this would also stop a connect request that just arrived.
                     stopSelf(lastStartId)
@@ -208,6 +210,8 @@ class Tunnel : VpnService() {
                         }
                         val monitor = launch {
                             var version = -1L
+                            var routes = emptyList<RouteInfo>()
+                            var routesLoaded = false
                             monitorStatus(
                                 uiVisible = Connection.uiVisible,
                                 screenInteractive = screenInteractive,
@@ -218,9 +222,23 @@ class Tunnel : VpnService() {
                                 val phase = phase(status.state)
                                 if (phase == Phase.ERROR) failed(status.code)
                                 check(phase != Phase.ERROR)
-                                if (version != status.mapVersion) {
+                                val versionChanged = version != status.mapVersion
+                                if (versionChanged) {
                                     if (config != Packet.config(node)) reload()
                                     version = status.mapVersion
+                                }
+                                currentCoroutineContext().ensureActive()
+                                if (phase != Phase.CONNECTED) {
+                                    routes = emptyList()
+                                    routesLoaded = false
+                                } else if (versionChanged || !routesLoaded) {
+                                    try {
+                                        routes = node.routes()
+                                        routesLoaded = true
+                                    } catch (_: LatchetException) {
+                                        // Keep the last known routes and retry on the next refresh.
+                                        routesLoaded = false
+                                    }
                                 }
                                 currentCoroutineContext().ensureActive()
                                 status.network?.name?.takeIf { it != label }?.let {
@@ -228,7 +246,7 @@ class Tunnel : VpnService() {
                                     networkPrefs().edit().putString(PREF_DISPLAY_NAME, it).apply()
                                 }
                                 val screen = Screen(phase, status.name, label, suffix, status.ip6,
-                                    status.peers, status.code, exits, wanted)
+                                    status.peers, status.code, exits, wanted, routes)
                                 Connection.screen.value = screen
                                 val activeExit = exitSelection()
                                 if (activeExit is ExitSelection.Pinned) {
@@ -325,12 +343,13 @@ class Tunnel : VpnService() {
                     peers = emptyList(),
                     exits = emptyList(),
                     exiting = false,
+                    routes = emptyList(),
                 )
             }
             stopSelf(lastStartId)
             return
         }
-        Connection.screen.value = Connection.screen.value.copy(phase = Phase.STOPPING)
+        Connection.screen.value = Connection.screen.value.copy(phase = Phase.STOPPING, routes = emptyList())
         job?.cancel()
         wake?.close()
     }

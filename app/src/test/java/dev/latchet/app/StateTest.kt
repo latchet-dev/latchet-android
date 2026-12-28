@@ -5,6 +5,7 @@ import dev.latchet.NativeEvent
 import dev.latchet.Peer
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
+import dev.latchet.RouteInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
@@ -1384,5 +1385,137 @@ class StateTest {
             assertFalse("report must not contain node key: $line", line.contains(secretKey))
             assertFalse("report must not contain IP address: $line", line.contains(secretIp))
         }
+    }
+
+    @Test fun routePeerMatchesByNodeKeyAndLocalNameFallback() {
+        val gwKey = "aa".repeat(32)
+        val standbyKey = "bb".repeat(32)
+        val sharedKey = "cc".repeat(32)
+        val localGw = PeerStatus(Peer(key = gwKey, name = "office-gw", ip6 = "fd00::1"), online = true, path = "direct", rttMs = 18L)
+        val standbyGw = PeerStatus(Peer(key = standbyKey, name = "office-gw-2", ip6 = "fd00::2"), online = true, path = "relay", rttMs = 45L)
+        val sharedCollision = PeerStatus(Peer(key = sharedKey, name = "office-gw", ip6 = "fd00::3", shared = true), online = true, path = "direct", rttMs = 5L)
+        val peers = listOf(sharedCollision, localGw, standbyGw)
+
+        assertEquals(localGw, routePeer(peers, gwKey))
+        assertEquals(standbyGw, routePeer(peers, standbyKey))
+        // Name fallback ignores shared peers with colliding names.
+        assertEquals(localGw, routePeer(peers, "office-gw"))
+        assertNull(routePeer(peers, "missing-router"))
+
+        val route = RouteInfo(
+            name = "office-lan",
+            via = gwKey,
+            targets = listOf("10.20.0.0/16", "192.168.10.0/24"),
+            ports = listOf("22", "443"),
+            standby = listOf(standbyKey),
+        )
+        val resolved = resolveRoute(Screen(Phase.CONNECTED, peers = peers, routes = listOf(route)), route)
+        assertEquals(localGw, resolved.router)
+        assertEquals("office-gw", resolved.routerName)
+        assertTrue(resolved.routerOnline)
+        assertTrue(resolved.hasOnlineStandby)
+        assertFalse(resolved.unreachable)
+
+        // Active and standby router role matching on PeerPage.
+        assertEquals(listOf(PeerRouteEntry(route, RouterRole.ACTIVE)), peerRoutes(listOf(route), localGw))
+        assertEquals(listOf(PeerRouteEntry(route, RouterRole.STANDBY)), peerRoutes(listOf(route), standbyGw))
+        assertTrue(peerRoutes(listOf(route), sharedCollision).isEmpty())
+    }
+
+    @Test fun routesDiagnosticDetectsOfflineRoutersWithAndWithoutStandby() {
+        val gw1Key = "11".repeat(32)
+        val gw2Key = "22".repeat(32)
+        val awsKey = "33".repeat(32)
+        fun peer(key: String, name: String, online: Boolean) =
+            PeerStatus(Peer(key = key, name = name, ip6 = "fd00::1"), online = online, path = "direct", rttMs = 12L)
+
+        val officeRoute = RouteInfo(
+            name = "office-lan",
+            via = gw1Key,
+            targets = listOf("10.20.0.0/16"),
+            ports = listOf("22", "443"),
+            standby = listOf(gw2Key),
+        )
+        val prodRoute = RouteInfo(
+            name = "prod-vpc",
+            via = awsKey,
+            targets = listOf("10.40.0.0/16"),
+            ports = emptyList(),
+            standby = emptyList(),
+        )
+
+        // Disconnected or no routes omits the diagnostic row.
+        assertNull(routesDiagnostic(Screen(Phase.OFFLINE, routes = listOf(officeRoute))))
+        assertNull(routesDiagnostic(Screen(Phase.CONNECTED, routes = emptyList())))
+
+        // All active routers online -> PASS.
+        val allOnline = Screen(
+            phase = Phase.CONNECTED,
+            peers = listOf(peer(gw1Key, "office-gw", true), peer(gw2Key, "office-gw-2", true), peer(awsKey, "aws-vpc-router", true)),
+            routes = listOf(officeRoute, prodRoute),
+        )
+        assertEquals(
+            RoutesDiagnostic(level = CheckLevel.PASS, totalRoutes = 2, onlineRouters = 2, offlineWithoutStandby = 0),
+            routesDiagnostic(allOnline),
+        )
+
+        // Active router offline WITH online standby -> PASS (standby can take over).
+        val standbyCovered = allOnline.copy(
+            peers = listOf(peer(gw1Key, "office-gw", false), peer(gw2Key, "office-gw-2", true), peer(awsKey, "aws-vpc-router", true)),
+        )
+        assertEquals(
+            RoutesDiagnostic(level = CheckLevel.PASS, totalRoutes = 2, onlineRouters = 1, offlineWithoutStandby = 0),
+            routesDiagnostic(standbyCovered),
+        )
+
+        // Active router offline WITHOUT online standby -> WARN.
+        val prodOffline = allOnline.copy(
+            peers = listOf(peer(gw1Key, "office-gw", true), peer(gw2Key, "office-gw-2", false), peer(awsKey, "aws-vpc-router", false)),
+        )
+        assertEquals(
+            RoutesDiagnostic(level = CheckLevel.WARN, totalRoutes = 2, onlineRouters = 1, offlineWithoutStandby = 1),
+            routesDiagnostic(prodOffline),
+        )
+    }
+
+    @Test fun routesReportLineOutputsCountsOnlyAndOmitsSensitiveIdentifiers() {
+        val gwKey = "ab".repeat(32)
+        val standbyKey = "cd".repeat(32)
+        val awsKey = "ef".repeat(32)
+        val routeName1 = "secret-office-lan"
+        val routeName2 = "secret-prod-vpc"
+        val cidr1 = "10.20.0.0/16"
+        val cidr2 = "192.168.10.0/24"
+        val cidr3 = "10.40.0.0/16"
+        val routerName1 = "secret-office-gw"
+        val routerName2 = "secret-aws-router"
+
+        val screen = Screen(
+            phase = Phase.CONNECTED,
+            peers = listOf(
+                PeerStatus(Peer(key = gwKey, name = routerName1, ip6 = "fd00::1"), online = false, path = null, rttMs = null),
+                PeerStatus(Peer(key = standbyKey, name = "secret-standby", ip6 = "fd00::2"), online = true, path = "direct", rttMs = 15L),
+                PeerStatus(Peer(key = awsKey, name = routerName2, ip6 = "fd00::3"), online = false, path = null, rttMs = null),
+            ),
+            routes = listOf(
+                RouteInfo(routeName1, gwKey, listOf(cidr1, cidr2), listOf("22", "443"), listOf(standbyKey)),
+                RouteInfo(routeName2, awsKey, listOf(cidr3), emptyList(), emptyList()),
+            ),
+        )
+
+        val line = routesReportLine(screen)
+        assertEquals(
+            "routes: total=2, targets=3, routers_online=0, routers_offline=2, standby_online=1",
+            line,
+        )
+        for (sensitive in listOf(routeName1, routeName2, cidr1, cidr2, cidr3, routerName1, routerName2, "secret-standby", gwKey, standbyKey, awsKey)) {
+            assertFalse("report must not contain '$sensitive': $line", line.contains(sensitive))
+        }
+
+        // Disconnected state reports zeroed counts.
+        assertEquals(
+            "routes: total=0, targets=0, routers_online=0, routers_offline=0, standby_online=0",
+            routesReportLine(screen.copy(phase = Phase.OFFLINE)),
+        )
     }
 }

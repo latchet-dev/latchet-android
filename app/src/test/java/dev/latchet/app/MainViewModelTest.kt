@@ -711,4 +711,27 @@ class MainViewModelTest {
         assertNull(peerFallbackError(PeerFallbackKind.RECONNECTING, connecting, R.string.denied))
         assertNull(peerFallbackError(PeerFallbackKind.UNAVAILABLE, connected, R.string.denied))
     }
+
+    @Test fun routesNavigationOpensRouterPeerWithReturnToRoutes() {
+        val model = MainViewModel()
+        val router = PeerStatus(
+            peer = Peer(key = "router-1", name = "office-gw", ip6 = "fd00::1"),
+            online = true,
+            path = "direct",
+            rttMs = 18L,
+        )
+
+        model.go(Route.Routes)
+        assertEquals(Route.Routes, model.route)
+        assertEquals(1, Route.Routes.depth)
+
+        model.openPeer(router, backTo = Route.Routes)
+        assertEquals(Route.Peer("router-1", backTo = Route.Routes), model.route)
+        assertEquals(2, model.route.depth)
+        assertEquals(router, model.peerSnapshot)
+
+        model.go(Route.Routes)
+        assertEquals(Route.Routes, model.route)
+        assertNull(model.peerSnapshot)
+    }
 }

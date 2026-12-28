@@ -33,6 +33,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -161,7 +162,7 @@ class Main : ComponentActivity() {
     private fun connect() {
         join.close()
         if (shouldReturnHomeOnConnect(model.route, join.pending != null)) go(Route.Home)
-        Connection.screen.value = Connection.screen.value.copy(phase = Phase.CONNECTING)
+        Connection.screen.value = Connection.screen.value.copy(phase = Phase.CONNECTING, routes = emptyList())
         Connection.key = join.pending?.key
         Connection.requestedName = join.pending?.name
         Connection.networkName = join.pending?.network
@@ -258,7 +259,7 @@ class Main : ComponentActivity() {
         val screen by Connection.screen.collectAsState()
         val saved by savedNetwork()
         val snack = remember { SnackbarHostState() }
-        BackHandler(model.route != Route.Home) { go(Route.Home) }
+        BackHandler(model.route != Route.Home) { go((model.route as? Route.Peer)?.backTo ?: Route.Home) }
         AnimatedContent(
             targetState = model.route,
             transitionSpec = {
@@ -276,8 +277,9 @@ class Main : ComponentActivity() {
                     if (name.isEmpty() && !screen.active && screen.phase != Phase.STOPPING) Start(screen)
                     else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.suffix, saved.exit, snack)
                 }
-                is Route.Peer -> PeerPage(screen, current.key, saved.name.isNotEmpty(), saved.suffix, snack)
+                is Route.Peer -> PeerPage(screen, current.key, current.backTo, saved.name.isNotEmpty(), saved.suffix, snack)
                 Route.ExitNode -> ExitNodePage(screen, saved.exit, snack)
+                Route.Routes -> RoutesPage(screen, snack)
                 Route.Diagnose -> Diagnose(screen, saved.exit, snack)
                 Route.Sign -> Sign()
                 Route.Scan -> Scan()
@@ -479,6 +481,7 @@ class Main : ComponentActivity() {
                     }
                 }
                 item { ExitNode(screen, exitSelection, snack) }
+                item { SubnetRoutesRow(screen) }
                 if (screen.phase == Phase.CONNECTED) devices(screen.peers, model.peerFilter)
                 item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
                 item {
@@ -577,6 +580,258 @@ class Main : ComponentActivity() {
                     if (picker) go(Route.ExitNode) else onToggle(!on)
                 },
             )
+        }
+    }
+
+    @Composable
+    private fun SubnetRoutesRow(screen: Screen) {
+        val visible = screen.phase == Phase.CONNECTED && screen.routes.isNotEmpty()
+        AnimatedVisibility(visible) {
+            val resolved = resolveRoutes(screen)
+            val count = resolved.size
+            val offlineCount = resolved.count { !it.routerOnline }
+            val countText = if (count == 1) {
+                stringResource(R.string.route_count_one)
+            } else {
+                stringResource(R.string.route_count_many, count)
+            }
+            val supporting = when (offlineCount) {
+                0 -> countText
+                1 -> stringResource(R.string.route_count_offline_one, countText)
+                else -> stringResource(R.string.route_count_offline_many, countText, offlineCount)
+            }
+            val warn = offlineCount > 0
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.subnet_routes)) },
+                supportingContent = {
+                    Text(
+                        supporting,
+                        color = if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                leadingContent = {
+                    Glyph(
+                        R.drawable.ic_routes,
+                        if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                trailingContent = {
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                modifier = Modifier.clickable { go(Route.Routes) },
+            )
+        }
+    }
+
+    @Composable
+    private fun RoutesPage(screen: Screen, snack: SnackbarHostState) {
+        val copy = Copier(snack)
+        val resolved = if (screen.phase == Phase.CONNECTED) resolveRoutes(screen) else emptyList()
+        Scaffold(
+            snackbarHost = { SnackbarHost(snack) },
+            topBar = { Bar(stringResource(R.string.subnet_routes), { go(Route.Home) }) },
+        ) { padding ->
+            LazyColumn(
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = padding.calculateTopPadding() + 8.dp,
+                    bottom = padding.calculateBottomPadding() + 24.dp,
+                ),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (resolved.isEmpty()) {
+                    item(key = "routes_empty") {
+                        Text(
+                            stringResource(R.string.no_subnet_routes),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 16.dp),
+                        )
+                    }
+                } else {
+                    item(key = "routes_header") {
+                        Text(
+                            stringResource(R.string.active_routes_header, resolved.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+                        )
+                    }
+                    items(resolved.size, key = { idx -> "route:${resolved[idx].route.name}:$idx" }) { index ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(vertical = 16.dp),
+                            )
+                        }
+                        RouteCard(resolved[index], copy)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun RouteCard(entry: ResolvedRoute, copy: (String) -> Unit) {
+        val route = entry.route
+        val copyCidrLabel = stringResource(R.string.copy_cidr)
+        val online = entry.routerOnline
+        val pillBg = if (online) okColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.errorContainer
+        val pillFg = if (online) okColor else MaterialTheme.colorScheme.error
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        route.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(pillFg))
+                        Text(
+                            stringResource(if (online) R.string.route_status_active else R.string.route_status_offline),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = pillFg,
+                        )
+                    }
+                }
+                if (route.targets.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column {
+                            route.targets.forEachIndexed { idx, cidr ->
+                                if (idx > 0) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(onClickLabel = copyCidrLabel) { copy(cidr) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        cidr,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Icon(
+                                        painterResource(R.drawable.ic_copy),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                val routerPeer = entry.router
+                val routerSubtitle = routerPeer?.let { summary(it, ::getString) } ?: stringResource(R.string.peer_offline)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(
+                            if (routerPeer != null) {
+                                Modifier.clickable { model.openPeer(routerPeer, backTo = Route.Routes) }
+                            } else Modifier,
+                        )
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.route_router, entry.routerName),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            routerSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (online) FontWeight.Normal else FontWeight.Medium,
+                            color = if (online) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (routerPeer != null) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val portsText = if (route.ports.isEmpty()) {
+                        stringResource(R.string.route_allowed_ports_all)
+                    } else {
+                        stringResource(R.string.route_allowed_ports, route.ports.joinToString(", "))
+                    }
+                    Text(
+                        portsText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (entry.standbys.isNotEmpty()) {
+                        val onlineLabel = stringResource(R.string.online)
+                        val offlineLabel = stringResource(R.string.peer_offline)
+                        val standbyText = entry.standbys.joinToString(", ") { (id, peer) ->
+                            val peerName = peer?.peer?.name?.takeIf { it.isNotBlank() } ?: id
+                            val status = if (peer?.online == true) onlineLabel else offlineLabel
+                            "$peerName ($status)"
+                        }
+                        Text(
+                            stringResource(
+                                if (entry.standbys.size == 1) R.string.route_standby_router else R.string.route_standby_routers,
+                                standbyText,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -910,7 +1165,14 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun PeerPage(screen: Screen, key: String, hasSavedNetwork: Boolean, savedSuffix: String?, snack: SnackbarHostState) {
+    private fun PeerPage(
+        screen: Screen,
+        key: String,
+        backTo: Route,
+        hasSavedNetwork: Boolean,
+        savedSuffix: String?,
+        snack: SnackbarHostState,
+    ) {
         val livePeer = screen.peers.firstOrNull { it.peer.key == key }
         LaunchedEffect(key, livePeer) {
             model.syncPeerSnapshot(screen.peers)
@@ -932,7 +1194,7 @@ class Main : ComponentActivity() {
         val run: () -> Unit = {
             if (model.startProbe(key, Connection.node)) keyboard?.hide()
         }
-        Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(title, { go(Route.Home) }) }) { padding ->
+        Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(title, { go(backTo) }) }) { padding ->
             LazyColumn(
                 contentPadding = padding,
                 modifier = Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
@@ -941,6 +1203,41 @@ class Main : ComponentActivity() {
                     is PeerPageState.Live -> {
                         val peer = pageState.peer
                         val dnsName = peerDnsName(peer.peer.name, screen.suffix, savedSuffix, shared = peer.peer.shared)
+                        val advertised = peerRoutes(screen.routes, peer)
+                        if (advertised.isNotEmpty()) {
+                            val badgeLabel = if (advertised.any { it.role == RouterRole.ACTIVE }) {
+                                R.string.peer_role_router
+                            } else {
+                                R.string.peer_role_standby
+                            }
+                            item(key = "peer_router_badge") {
+                                Row(
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primaryContainer)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_routes),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            stringResource(badgeLabel),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         item {
                             Detail(R.string.state, stringResource(when {
                                 peer.online -> R.string.online
@@ -953,6 +1250,72 @@ class Main : ComponentActivity() {
                         if (dnsName != null) item { Detail(R.string.dns_name, dnsName, R.string.copy_dns_name) { copy(dnsName) } }
                         if (peer.peer.ip6.isNotEmpty()) item { Detail(R.string.address, peer.peer.ip6, R.string.copy_address) { copy(peer.peer.ip6) } }
                         if (peer.peer.tags.isNotEmpty()) item { Detail(R.string.tags, peer.peer.tags.joinToString(", ")) }
+                        if (advertised.isNotEmpty()) {
+                            item(key = "peer_routes_header") { Subheader(R.string.subnet_routes) }
+                            items(advertised, key = { "peer_route:${it.route.name}:${it.role}" }) { entry ->
+                                val roleText = stringResource(
+                                    if (entry.role == RouterRole.ACTIVE) R.string.route_role_active else R.string.route_role_standby,
+                                )
+                                val portsText = if (entry.route.ports.isEmpty()) {
+                                    stringResource(R.string.route_allowed_ports_all)
+                                } else {
+                                    stringResource(R.string.route_allowed_ports, entry.route.ports.joinToString(", "))
+                                }
+                                val targets = entry.route.targets
+                                val copyCidrLabel = stringResource(R.string.copy_cidr)
+                                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            entry.route.name,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                        )
+                                        Text(
+                                            roleText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    targets.forEach { cidr ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable(onClickLabel = copyCidrLabel) { copy(cidr) }
+                                                .padding(vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                cidr,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Icon(
+                                                painterResource(R.drawable.ic_copy),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        portsText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                     is PeerPageState.Fallback -> {
                         item(key = "peer_fallback_notice") {
@@ -1239,6 +1602,7 @@ class Main : ComponentActivity() {
         val online = screen.peers.count { it.online }
         val direct = screen.peers.count { it.online && it.path == "direct" }
         val exitCheck = exitDiagnostic(screen, exitSelection)
+        val routesCheck = routesDiagnostic(screen)
         val version = Regex("""\d+\.\d+\.\d+\S*""").find(Latchet.version)?.value ?: Latchet.version
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(stringResource(R.string.diagnose), { go(Route.Home) }) }) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
@@ -1305,6 +1669,34 @@ class Main : ComponentActivity() {
                         )
                     }
                 }
+                routesCheck?.let { check ->
+                    item {
+                        val value = if (check.offlineWithoutStandby > 0) {
+                            if (check.offlineWithoutStandby == 1) {
+                                stringResource(R.string.routes_check_offline_one, check.totalRoutes)
+                            } else {
+                                stringResource(
+                                    R.string.routes_check_offline_many,
+                                    check.offlineWithoutStandby,
+                                    check.totalRoutes,
+                                )
+                            }
+                        } else if (check.totalRoutes == 1) {
+                            stringResource(R.string.routes_check_ok_one)
+                        } else {
+                            stringResource(R.string.routes_check_ok_many, check.totalRoutes)
+                        }
+                        val hint = if (check.offlineWithoutStandby > 0) {
+                            stringResource(R.string.routes_check_offline_hint)
+                        } else null
+                        Check(
+                            level = check.level,
+                            label = R.string.subnet_routes,
+                            value = value,
+                            hint = hint,
+                        )
+                    }
+                }
                 network.privateDnsServer?.let { privateDns ->
                     item {
                         Check(
@@ -1335,6 +1727,7 @@ class Main : ComponentActivity() {
                                 "private_dns: ${if (current.privateDnsServer != null) "strict" else "off_or_automatic"}",
                                 "autostart: ${prefs.getBoolean(PREF_AUTOSTART, false)}",
                                 exitReportLine(screen, exitSelection),
+                                routesReportLine(screen),
                             ).joinToString("\n")
                             copy(report)
                         },

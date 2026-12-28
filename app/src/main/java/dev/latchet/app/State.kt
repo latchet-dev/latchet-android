@@ -6,6 +6,7 @@ import android.view.Surface
 import dev.latchet.NativeEvent
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
+import dev.latchet.RouteInfo
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -182,6 +183,8 @@ internal data class Screen(
     val exits: List<String> = emptyList(),
     /** Whether the running VPN sends all traffic to them. */
     val exiting: Boolean = false,
+    /** Approved subnet routes visible to this device. */
+    val routes: List<RouteInfo> = emptyList(),
 ) {
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
     val idle get() = !active && phase != Phase.STOPPING
@@ -600,6 +603,83 @@ internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
         is ExitSelection.Pinned -> "pinned"
     }
     return "exit: wanted=${selection.enabled}, mode=$mode, active=${screen.exiting}, blocked=${isExitBlocked(screen, selection)}, state=$state, offered=${screen.exits.size}"
+}
+
+private fun peerMatchesRouter(peer: PeerStatus, router: String): Boolean =
+    peer.peer.key == router || (!peer.peer.shared && peer.peer.name == router)
+
+/** Resolves a route's router identifier (hex node key, or local peer name fallback) against [peers]. */
+internal fun routePeer(peers: List<PeerStatus>, router: String): PeerStatus? =
+    peers.firstOrNull { it.peer.key == router }
+        ?: peers.firstOrNull { !it.peer.shared && it.peer.name == router }
+
+internal data class ResolvedRoute(
+    val route: RouteInfo,
+    val router: PeerStatus?,
+    val standbys: List<Pair<String, PeerStatus?>>,
+) {
+    val routerOnline: Boolean get() = router?.online == true
+    val hasOnlineStandby: Boolean get() = standbys.any { (_, peer) -> peer?.online == true }
+    /** True when the active router is offline and no standby router is online to take over. */
+    val unreachable: Boolean get() = !routerOnline && !hasOnlineStandby
+    val routerName: String get() = router?.peer?.name?.takeIf { it.isNotBlank() } ?: route.via
+}
+
+internal fun resolveRoute(screen: Screen, route: RouteInfo): ResolvedRoute = ResolvedRoute(
+    route = route,
+    router = routePeer(screen.peers, route.via),
+    standbys = route.standby.map { id -> id to routePeer(screen.peers, id) },
+)
+
+internal fun resolveRoutes(screen: Screen): List<ResolvedRoute> =
+    screen.routes.map { resolveRoute(screen, it) }
+
+internal enum class RouterRole { ACTIVE, STANDBY }
+
+internal data class PeerRouteEntry(
+    val route: RouteInfo,
+    val role: RouterRole,
+)
+
+/** Returns the active routes for which [peer] serves as primary or standby router. */
+internal fun peerRoutes(routes: List<RouteInfo>, peer: PeerStatus): List<PeerRouteEntry> =
+    routes.mapNotNull { route ->
+        when {
+            peerMatchesRouter(peer, route.via) -> PeerRouteEntry(route, RouterRole.ACTIVE)
+            route.standby.any { peerMatchesRouter(peer, it) } -> PeerRouteEntry(route, RouterRole.STANDBY)
+            else -> null
+        }
+    }
+
+internal data class RoutesDiagnostic(
+    val level: CheckLevel,
+    val totalRoutes: Int,
+    val onlineRouters: Int,
+    val offlineWithoutStandby: Int,
+)
+
+internal fun routesDiagnostic(screen: Screen): RoutesDiagnostic? {
+    if (screen.phase != Phase.CONNECTED || screen.routes.isEmpty()) return null
+    val resolved = resolveRoutes(screen)
+    val onlineRouters = resolved.count { it.routerOnline }
+    val offlineWithoutStandby = resolved.count { it.unreachable }
+    val level = if (offlineWithoutStandby > 0) CheckLevel.WARN else CheckLevel.PASS
+    return RoutesDiagnostic(
+        level = level,
+        totalRoutes = resolved.size,
+        onlineRouters = onlineRouters,
+        offlineWithoutStandby = offlineWithoutStandby,
+    )
+}
+
+/** Sanitized diagnostics report line for subnet routes, omitting all route names, CIDRs, and peer names. */
+internal fun routesReportLine(screen: Screen): String {
+    val resolved = if (screen.phase == Phase.CONNECTED) resolveRoutes(screen) else emptyList()
+    val targets = resolved.sumOf { it.route.targets.size }
+    val routersOnline = resolved.count { it.routerOnline }
+    val routersOffline = resolved.size - routersOnline
+    val standbyOnline = resolved.count { !it.routerOnline && it.hasOnlineStandby }
+    return "routes: total=${resolved.size}, targets=$targets, routers_online=$routersOnline, routers_offline=$routersOffline, standby_online=$standbyOnline"
 }
 
 internal const val FOREGROUND_POLL_MS = 3_000L
