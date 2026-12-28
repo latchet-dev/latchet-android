@@ -301,6 +301,8 @@ class Tunnel : VpnService() {
                     if (synchronized(lock) { members.any { it.network != null || held && it.pending == null } }) started.complete(Unit)
                     synchronized(lock) { members.toList() }.forEach { start(nodes, it) }
                     nodes.launch { for (pending in joins) add(nodes, pending) }
+                    // Forgetting another network must not stop the VPN, also before the first one is ready.
+                    Connection.leave = ::leave
                     started.await()
                     Connection.applyExit = { choice ->
                         applyExitSelection(
@@ -310,7 +312,6 @@ class Tunnel : VpnService() {
                             reload = ::reloadNow,
                         )
                     }
-                    Connection.leave = ::leave
                     var applied: VpnInterface? = null
                     var builtAt = 0L
                     var repeats = 0
