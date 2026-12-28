@@ -14,6 +14,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -33,7 +35,7 @@ internal sealed interface Route {
 
 internal sealed interface SignIn {
     data object Preparing : SignIn
-    data class Code(val code: String) : SignIn
+    data class Code(val code: String, val expiresInSeconds: Long = 600L) : SignIn
     data class Ready(val key: String, val name: String, val network: String) : SignIn
     data class Failed(val messageRes: Int) : SignIn
 }
@@ -152,8 +154,8 @@ internal class MainViewModel internal constructor(
     private val testScope: CoroutineScope? = null,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val runLogin: suspend (show: (String) -> Unit) -> SignIn.Ready = { show ->
-        val grant = login(show)
+    private val runLogin: suspend (show: (String, Long) -> Unit, wake: ReceiveChannel<Unit>) -> SignIn.Ready = { show, wake ->
+        val grant = login(show, wake)
         SignIn.Ready(grant.getString("join_key"), grant.getString("node_name"), grant.getString("network"))
     },
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
@@ -175,6 +177,8 @@ internal class MainViewModel internal constructor(
         private set
 
     private var loginJob: Job? = null
+    private var loginWake: Channel<Unit>? = null
+    private var lastSignInWakeMs: Long? = null
     private var loginSeq = 0L
     private var probeJob: Job? = null
     private var probeSeq = 0L
@@ -190,6 +194,9 @@ internal class MainViewModel internal constructor(
             loginSeq++
             loginJob?.cancel()
             loginJob = null
+            loginWake?.close()
+            loginWake = null
+            lastSignInWakeMs = null
             signIn = SignIn.Preparing
         }
         if (next !is Route.Peer || next.key != peerProbe.key) {
@@ -238,31 +245,49 @@ internal class MainViewModel internal constructor(
         signIn = SignIn.Preparing
         go(Route.Sign)
         loginJob?.cancel()
+        loginWake?.close()
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        loginWake = wake
+        lastSignInWakeMs = null
         val seq = ++loginSeq
         loginJob = scope.launch(mainDispatcher) {
             try {
                 val ready = withContext(ioDispatcher) {
-                    runLogin { code ->
+                    runLogin({ code, expiresInSeconds ->
                         scope.launch(mainDispatcher) {
                             if (loginSeq == seq && signIn is SignIn.Preparing) {
-                                signIn = SignIn.Code(code)
+                                signIn = SignIn.Code(code, expiresInSeconds)
                             }
                         }
-                    }
+                    }, wake)
                 }
                 if (loginSeq == seq) {
                     signIn = ready
-                    loginJob = null
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (loginSeq == seq) {
                     signIn = SignIn.Failed(loginFailureMessage(e))
+                }
+            } finally {
+                wake.close()
+                if (loginSeq == seq) {
+                    if (loginWake === wake) loginWake = null
                     loginJob = null
                 }
             }
         }
+    }
+
+    fun onSignInResume(): Boolean {
+        if (route != Route.Sign || signIn !is SignIn.Code) return false
+        val wake = loginWake ?: return false
+        val now = nowMs()
+        val last = lastSignInWakeMs
+        if (last != null && now - last < RESUME_WAKE_DEBOUNCE_MS) return false
+        lastSignInWakeMs = now
+        return wake.trySend(Unit).isSuccess
     }
 
     fun forgetNetwork(screens: StateFlow<Screen>, stop: () -> Unit, delete: () -> Boolean) {

@@ -46,8 +46,8 @@ class MainViewModelTest {
             testScope = scope,
             mainDispatcher = Dispatchers.Unconfined,
             ioDispatcher = Dispatchers.Default,
-            runLogin = { show ->
-                show("ABCD-1234")
+            runLogin = { show, _ ->
+                show("ABCD-1234", 540L)
                 codeShown.complete(Unit)
                 approve.await()
             },
@@ -59,7 +59,7 @@ class MainViewModelTest {
             assertEquals(Route.Sign, model.route)
             assertNull(model.problem)
             withTimeout(2000) { codeShown.await() }
-            assertEquals(SignIn.Code("ABCD-1234"), model.signIn)
+            assertEquals(SignIn.Code("ABCD-1234", 540L), model.signIn)
 
             val grant = SignIn.Ready("latchet1.secret", "pixel-9", "Studio")
             approve.complete(grant)
@@ -91,9 +91,9 @@ class MainViewModelTest {
                 testScope = scope,
                 mainDispatcher = Dispatchers.Unconfined,
                 ioDispatcher = Dispatchers.Unconfined,
-                runLogin = { show ->
+                runLogin = { show, _ ->
                     if (++attempt == 1) throw error
-                    show("ABCD-1234")
+                    show("ABCD-1234", 600L)
                     grant
                 },
             )
@@ -129,8 +129,8 @@ class MainViewModelTest {
             testScope = scope,
             mainDispatcher = Dispatchers.Unconfined,
             ioDispatcher = Dispatchers.Default,
-            runLogin = { show ->
-                show("WXYZ-9876")
+            runLogin = { show, _ ->
+                show("WXYZ-9876", 600L)
                 started.complete(Unit)
                 try {
                     CompletableDeferred<SignIn.Ready>().await()
@@ -143,13 +143,76 @@ class MainViewModelTest {
         try {
             model.startSignIn()
             withTimeout(2000) { started.await() }
-            assertEquals(SignIn.Code("WXYZ-9876"), model.signIn)
+            assertEquals(SignIn.Code("WXYZ-9876", 600L), model.signIn)
 
             model.go(Route.Home)
             withTimeout(2000) { cancelled.await() }
             assertEquals(Route.Home, model.route)
             assertEquals(SignIn.Preparing, model.signIn)
             assertNull(model.problem)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun signInResumeWakesActiveCodePollWithDebounceAndIgnoresOtherStates() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var clock = 10_000L
+        val showCode = CompletableDeferred<Unit>()
+        val codeShown = CompletableDeferred<Unit>()
+        val firstWakeReceived = CompletableDeferred<Long>()
+        val secondWakeReceived = CompletableDeferred<Long>()
+        val finish = CompletableDeferred<SignIn.Ready>()
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Default,
+            runLogin = { show, wake ->
+                showCode.await()
+                show("K7M4-9P2Q", 600L)
+                codeShown.complete(Unit)
+                wake.receive()
+                firstWakeReceived.complete(clock)
+                wake.receive()
+                secondWakeReceived.complete(clock)
+                finish.await()
+            },
+            nowMs = { clock },
+        )
+        try {
+            // Outside Route.Sign, resume is ignored.
+            assertFalse(model.onSignInResume())
+
+            model.startSignIn()
+            // While still SignIn.Preparing, resume is ignored.
+            assertFalse(model.onSignInResume())
+
+            showCode.complete(Unit)
+            withTimeout(2000) { codeShown.await() }
+            assertEquals(SignIn.Code("K7M4-9P2Q", 600L), model.signIn)
+
+            // First resume triggers wake.
+            assertTrue(model.onSignInResume())
+            assertEquals(10_000L, withTimeout(2000) { firstWakeReceived.await() })
+
+            // Rapid resume within 1s debounce window is ignored.
+            clock += 999L
+            assertFalse(model.onSignInResume())
+
+            // Once >= 1s has elapsed, resume triggers wake again.
+            clock += 1L
+            assertTrue(model.onSignInResume())
+            assertEquals(11_000L, withTimeout(2000) { secondWakeReceived.await() })
+
+            val grant = SignIn.Ready("latchet1.secret", "pixel-9", "Studio")
+            finish.complete(grant)
+            withTimeout(2000) {
+                while (model.signIn != grant) kotlinx.coroutines.delay(5)
+            }
+
+            // After transitioning to Ready, resume is ignored.
+            clock += 5_000L
+            assertFalse(model.onSignInResume())
         } finally {
             scope.cancel()
         }
@@ -182,7 +245,7 @@ class MainViewModelTest {
             testScope = scope,
             mainDispatcher = Dispatchers.Unconfined,
             ioDispatcher = Dispatchers.Unconfined,
-            runLogin = { SignIn.Ready("latchet1.secret", "pixel-9", "Studio") },
+            runLogin = { _, _ -> SignIn.Ready("latchet1.secret", "pixel-9", "Studio") },
         )
         try {
             model.startSignIn()

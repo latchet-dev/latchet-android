@@ -68,6 +68,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -279,7 +280,7 @@ class Main : ComponentActivity() {
                 is Route.Peer -> PeerPage(screen, current.key, saved.name.isNotEmpty(), saved.suffix, snack)
                 Route.ExitNode -> ExitNodePage(screen, saved.exit, snack)
                 Route.Diagnose -> Diagnose(screen, saved.exit, snack)
-                Route.Sign -> Sign()
+                Route.Sign -> Sign(snack)
                 Route.Scan -> Scan()
             }
         }
@@ -1354,14 +1355,28 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Sign() {
-        Scaffold(topBar = {
-            @OptIn(ExperimentalMaterial3Api::class)
-            TopAppBar(
-                title = { Text(stringResource(R.string.sign_title)) },
-                navigationIcon = { IconButton(onClick = { go(Route.Home) }) { Icon(Icons.Default.Close, stringResource(R.string.cancel)) } },
-            )
-        }) { padding ->
+    private fun Sign(snack: SnackbarHostState) {
+        val copy = Copier(snack)
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) model.onSignInResume()
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+        Scaffold(
+            snackbarHost = { SnackbarHost(snack) },
+            topBar = {
+                @OptIn(ExperimentalMaterial3Api::class)
+                TopAppBar(
+                    title = { Text(stringResource(R.string.sign_title)) },
+                    navigationIcon = { IconButton(onClick = { go(Route.Home) }) { Icon(Icons.Default.Close, stringResource(R.string.cancel)) } },
+                )
+            },
+        ) { padding ->
             AnimatedContent(model.signIn, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "sign",
                 modifier = Modifier.padding(padding)) { step ->
                 BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -1377,14 +1392,53 @@ class Main : ComponentActivity() {
                             }
                             is SignIn.Code -> {
                                 var noBrowser by rememberSaveable(step.code) { mutableStateOf(false) }
+                                var copied by remember(step.code) { mutableStateOf(false) }
+                                var copyToken by remember(step.code) { mutableIntStateOf(0) }
+                                val minutes = expiryMinutes(step.expiresInSeconds)
+                                LaunchedEffect(step.code, copyToken) {
+                                    if (copyToken > 0) {
+                                        copied = true
+                                        delay(2000L)
+                                        copied = false
+                                    }
+                                }
                                 Column {
                                     Text(stringResource(R.string.code), style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp, bottom = 12.dp))
                                     OutlinedCard(Modifier.fillMaxWidth()) {
-                                        SelectionContainer {
-                                            Text(step.code, style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace,
-                                                fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                        Column(
+                                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            SelectionContainer {
+                                                Text(
+                                                    step.code,
+                                                    style = MaterialTheme.typography.displaySmall,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                )
+                                            }
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(vertical = 16.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant,
+                                            )
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    copy(step.code)
+                                                    copied = true
+                                                    copyToken++
+                                                },
+                                            ) {
+                                                if (copied) {
+                                                    Icon(Icons.Default.Check, null, Modifier.size(18.dp))
+                                                } else {
+                                                    Icon(painterResource(R.drawable.ic_copy), null, Modifier.size(18.dp))
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(stringResource(if (copied) R.string.copied else R.string.copy_code))
+                                            }
                                         }
                                     }
                                     Text(stringResource(R.string.approve), style = MaterialTheme.typography.bodyMedium,
@@ -1396,6 +1450,28 @@ class Main : ComponentActivity() {
                                             color = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.padding(top = 12.dp),
                                         )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.padding(top = 2.dp).size(20.dp),
+                                            strokeWidth = 2.5.dp,
+                                        )
+                                        Spacer(Modifier.width(16.dp))
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                stringResource(R.string.login_waiting),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                pluralStringResource(R.plurals.login_expires_minutes, minutes, minutes),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                 }
                                 Column(Modifier.padding(top = 16.dp)) {

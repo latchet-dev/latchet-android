@@ -39,6 +39,12 @@
     <string name="sign_title">Sign in</string>
     <string name="preparing">Getting a confirmation code…</string>
     <string name="code">Confirmation code</string>
+    <string name="copy_code">Copy code</string>
+    <string name="login_waiting">Waiting for browser approval…</string>
+    <plurals name="login_expires_minutes">
+        <item quantity="one">Code expires in %d minute</item>
+        <item quantity="other">Code expires in %d minutes</item>
+    </plurals>
     <string name="dns_name">DNS name</string>
     <string name="address">Address</string>
     <string name="copied">Copied</string>

@@ -39,6 +39,11 @@
     <string name="sign_title">登录</string>
     <string name="preparing">正在获取确认码…</string>
     <string name="code">确认码</string>
+    <string name="copy_code">复制确认码</string>
+    <string name="login_waiting">正在等待浏览器批准…</string>
+    <plurals name="login_expires_minutes">
+        <item quantity="other">确认码将在 %d 分钟后过期</item>
+    </plurals>
     <string name="dns_name">DNS 名称</string>
     <string name="address">地址</string>
     <string name="copied">已复制</string>
