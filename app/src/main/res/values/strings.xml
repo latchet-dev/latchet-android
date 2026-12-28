@@ -159,4 +159,15 @@
     <string name="peer_unavailable_title">Device unavailable</string>
     <string name="peer_unavailable_notice">This device is no longer visible in this network. It may have been removed or hidden by access rules.</string>
     <string name="last_seen">Last seen</string>
+    <string name="already_joined">This device is already in that network.</string>
+    <string name="join_failed">Couldn’t join that network. Check your internet connection and try again.</string>
+    <string name="networks">Networks</string>
+    <string name="join_another">Join another network</string>
+    <string name="join_another_hint">This device stays in the networks it is in now. All of them are connected at the same time.</string>
+    <string name="forget_title_named">Forget %s?</string>
+    <string name="refused">In use by another network</string>
+    <string name="refused_ipv6">IPv6 addresses</string>
+    <string name="refused_hint">Another network on this device already uses these names or addresses, so they lead there.</string>
+    <string name="exit_lost">The network of this exit node can’t be reached, so nothing reaches the internet. Choose another exit node or turn this off.</string>
+    <string name="exit_forgotten">You forgot the network of this exit node, so nothing reaches the internet. Choose another exit node or turn this off.</string>
 </resources>

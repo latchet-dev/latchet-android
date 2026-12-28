@@ -2,17 +2,35 @@ package dev.latchet.app
 
 import android.net.DnsResolver
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.system.*
+import dev.latchet.Latchet
 import dev.latchet.Node
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
 import java.util.concurrent.Semaphore
 
 internal object Packet {
-    external fun attach(node: Node, fd: Int): Long
+    init {
+        // The SDK loads the library these functions are in.
+        Latchet.version
+    }
+
+    /** Opens an interface without any network; it keeps its addresses in [dir]. Zero when it fails. */
+    external fun open(dir: String, fd: Int): Long
+    external fun add(handle: Long, node: Node): Boolean
+    /** A network that is reserved waits in its place for its next node. */
+    external fun remove(handle: Long, node: Node)
+    /** Keeps the names and routes of the network saved in [dir] for it while its node is not there. */
+    external fun reserve(handle: Long, dir: String): Boolean
+    /** Frees what a network had. Only for one this device is no longer in. */
+    external fun release(handle: Long, dir: String)
     external fun setTarget(handle: Long, tunFd: Int, dns: ByteArray?)
-    external fun setExit(handle: Long, key: String?): Boolean
-    external fun config(node: Node): String
+    /** [dir] is where the network of the exit node is saved, or null while none is on. One that is not there holds the traffic. */
+    external fun chooseExit(handle: Long, dir: String?, key: String?): Boolean
+    external fun describe(handle: Long): String
+    /** Whether no network owns the name [question] asks for. */
+    external fun mayForward(handle: Long, question: ByteArray): Boolean
     /** False while the queue is full; offer the same packet again. */
     external fun input(handle: Long, bytes: ByteBuffer, length: Int): Boolean
     external fun detach(handle: Long)
@@ -28,17 +46,18 @@ internal fun udpAnswer(question: ByteArray, answer: ByteArray): ByteArray {
     }
 }
 
-private class Forwarder(private val tun: FileDescriptor) {
+/** Asks the system for the names no network has. One serves an interface for as long as its [tun] is open. */
+internal class Forwarder(private val tun: FileDescriptor, private val handle: Long) {
     private val slots = Semaphore(32)
     private var closed = false
 
     @Synchronized fun close() { closed = true }
 
     fun resolve(reply: ByteArray) {
-        if (!slots.tryAcquire()) return
         val query = reply.copyOfRange(28, reply.size)
         query[2] = 1
         query[3] = 0
+        if (!Packet.mayForward(handle, query) || !slots.tryAcquire()) return
         // This app is excluded from the VPN. Android uses the phone's current
         // resolver, including its Private DNS configuration.
         DnsResolver.getInstance().rawQuery(null, query, DnsResolver.FLAG_EMPTY, Runnable::run, null,
@@ -59,7 +78,8 @@ private class Forwarder(private val tun: FileDescriptor) {
                     while (sum > 65535) sum = (sum and 65535) + (sum ushr 16)
                     ip.putShort(10, sum.inv().toShort())
                     synchronized(this@Forwarder) {
-                        if (!closed) writePacket(tun, out, out.size)
+                        // The system can take the interface away at any time, and then nobody waits for this.
+                        if (!closed) runCatching { writePacket(tun, out, out.size) }
                     }
                 }
             })
@@ -74,36 +94,37 @@ private fun writePacket(fd: FileDescriptor, data: ByteArray, length: Int) {
     }
 }
 
-/** Carries packets until [wake] is closed or written to. True when it was written to. */
+/**
+ * Carries packets until [wake] is closed or written to, or for [limitMs] when that is not null.
+ * False when it was closed.
+ */
 internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescriptor,
-                  handle: Long, mtu: Int): Boolean {
+                  handle: Long, forwarder: Forwarder, mtu: Int, limitMs: Long? = null): Boolean {
+    val end = limitMs?.let { SystemClock.elapsedRealtime() + it }
     val poll = arrayOf(tun, replies, wake).map {
         StructPollfd().apply { fd = it; events = OsConstants.POLLIN.toShort() }
     }.toTypedArray()
     val outbound = ByteBuffer.allocateDirect(mtu)
     val inbound = ByteArray(mtu)
-    val forwarder = Forwarder(tun)
     // A packet the library had no room for. The tun is not read again until
     // it is taken, so the system holds the rest instead of losing it.
     var waiting = 0
-    try {
-        while (true) {
-            poll[0].events = if (waiting == 0) OsConstants.POLLIN.toShort() else 0
-            Os.poll(poll, if (waiting == 0) -1 else 1)
-            if (poll[2].revents.toInt() != 0) return Os.read(wake, ByteArray(16), 0, 16) > 0
-            if (poll[1].revents.toInt() != 0) {
-                val count = Os.read(replies, inbound, 0, mtu)
-                check(count > 0)
-                forwarder.resolve(inbound.copyOf(count))
-            }
-            if (waiting == 0 && poll[0].revents.toInt() != 0) {
-                outbound.clear()
-                waiting = Os.read(tun, outbound)
-                check(waiting > 0)
-            }
-            if (waiting > 0 && Packet.input(handle, outbound, waiting)) waiting = 0
+    while (true) {
+        poll[0].events = if (waiting == 0) OsConstants.POLLIN.toShort() else 0
+        val left = end?.let { it - SystemClock.elapsedRealtime() }
+        if (left != null && left <= 0) return true
+        Os.poll(poll, if (waiting == 0) left?.toInt() ?: -1 else 1)
+        if (poll[2].revents.toInt() != 0) return Os.read(wake, ByteArray(16), 0, 16) > 0
+        if (poll[1].revents.toInt() != 0) {
+            val count = Os.read(replies, inbound, 0, mtu)
+            check(count > 0)
+            forwarder.resolve(inbound.copyOf(count))
         }
-    } finally {
-        forwarder.close()
+        if (waiting == 0 && poll[0].revents.toInt() != 0) {
+            outbound.clear()
+            waiting = Os.read(tun, outbound)
+            check(waiting > 0)
+        }
+        if (waiting > 0 && Packet.input(handle, outbound, waiting)) waiting = 0
     }
 }

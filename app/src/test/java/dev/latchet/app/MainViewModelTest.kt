@@ -56,7 +56,7 @@ class MainViewModelTest {
             model.problem = R.string.failure
             model.startSignIn()
 
-            assertEquals(Route.Sign, model.route)
+            assertEquals(Route.Sign(), model.route)
             assertNull(model.problem)
             withTimeout(2000) { codeShown.await() }
             assertEquals(SignIn.Code("ABCD-1234"), model.signIn)
@@ -66,7 +66,7 @@ class MainViewModelTest {
             withTimeout(2000) {
                 while (model.signIn != grant) kotlinx.coroutines.delay(5)
             }
-            assertEquals(Route.Sign, model.route)
+            assertEquals(Route.Sign(), model.route)
             assertEquals(grant, model.signIn)
             assertNull(model.problem)
         } finally {
@@ -99,13 +99,13 @@ class MainViewModelTest {
             )
             try {
                 model.startSignIn()
-                assertEquals(Route.Sign, model.route)
+                assertEquals(Route.Sign(), model.route)
                 assertNull(model.problem)
                 assertEquals(SignIn.Failed(expectedRes), model.signIn)
 
-                // Retrying from SignIn.Failed stays on Route.Sign and can succeed.
+                // Retrying from SignIn.Failed stays on Route.Sign() and can succeed.
                 model.startSignIn()
-                assertEquals(Route.Sign, model.route)
+                assertEquals(Route.Sign(), model.route)
                 assertNull(model.problem)
                 assertEquals(grant, model.signIn)
             } finally {
@@ -167,8 +167,8 @@ class MainViewModelTest {
         assertEquals(1, Route.ExitNode.depth)
         assertEquals(R.string.denied, model.problem)
 
-        model.go(Route.Scan)
-        assertEquals(Route.Scan, model.route)
+        model.go(Route.Scan())
+        assertEquals(Route.Scan(), model.route)
         assertEquals(R.string.denied, model.problem)
 
         model.go(Route.Home)
@@ -280,7 +280,7 @@ class MainViewModelTest {
     @Test fun forgetKeepsRunningInTheModelUntilTheTunnelIsIdle() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val model = MainViewModel(testScope = scope, mainDispatcher = Dispatchers.Unconfined)
-        val screens = MutableStateFlow(Screen(phase = Phase.CONNECTED))
+        val screens = MutableStateFlow(Vpn(phase = Phase.CONNECTED))
         var stopped = 0
         var deleted = 0
         try {
@@ -290,7 +290,7 @@ class MainViewModelTest {
             assertTrue(model.forgetting)
             assertEquals(1, stopped)
             assertEquals(0, deleted)
-            screens.value = Screen()
+            screens.value = Vpn()
             assertEquals(1, deleted)
             assertFalse(model.forgetting)
             assertEquals(R.string.forget_failed, model.problem)
@@ -357,10 +357,58 @@ class MainViewModelTest {
         assertEquals(PeerFilter(), model.peerFilter)
     }
 
+    @Test fun forgettingOneOfSeveralNetworksLeavesTheVpnOn() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(testScope = scope, mainDispatcher = Dispatchers.Unconfined)
+        val vpn = MutableStateFlow(Vpn(phase = Phase.CONNECTED))
+        val order = mutableListOf<String>()
+        try {
+            model.forgetNetwork(vpn, { order += "stop" }, { order += "leave" }) { order += "delete"; true }
+            assertEquals(listOf("leave", "delete"), order)
+
+            // Without a running VPN there is no network to take off it.
+            order.clear()
+            vpn.value = Vpn()
+            model.forgetNetwork(vpn, { order += "stop" }, { order += "leave" }) { order += "delete"; true }
+            assertEquals(listOf("delete"), order)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun backLeadsToThePageADeviceOrAScanWasOpenedFrom() {
+        val model = MainViewModel()
+        val peer = PeerStatus(Peer(name = "db", key = "db-key", ip6 = "", tags = emptyList()), true, null, null)
+
+        model.go(Route.Network("2"))
+        model.updatePeerQuery("db")
+        model.openPeer(peer, "2")
+        assertEquals(Route.Peer("db-key", "2", Route.Network("2")), model.route)
+        model.back()
+        assertEquals(Route.Network("2"), model.route)
+        assertEquals("db", model.peerFilter.query)
+
+        // What was typed for one network means nothing in another.
+        model.go(Route.Network(FIRST_NETWORK))
+        assertEquals("", model.peerFilter.query)
+        model.back()
+        assertEquals(Route.Home, model.route)
+
+        model.openPeer(peer)
+        model.back()
+        assertEquals(Route.Home, model.route)
+
+        model.go(Route.Scan(Route.Add))
+        model.back()
+        assertEquals(Route.Add, model.route)
+        model.back()
+        assertEquals(Route.Home, model.route)
+    }
+
     @Test fun forgetNetworkResetsPeerFilterOnSuccessOnly() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val model = MainViewModel(testScope = scope, mainDispatcher = Dispatchers.Unconfined)
-        val screens = MutableStateFlow(Screen(phase = Phase.OFFLINE))
+        val screens = MutableStateFlow(Vpn(phase = Phase.OFFLINE))
         try {
             model.updatePeerQuery("api")
             model.toggleOnlineOnly()
@@ -561,8 +609,8 @@ class MainViewModelTest {
         assertTrue(shouldReturnHomeOnConnect(Route.ExitNode, hasPendingJoin = true))
         assertTrue(shouldReturnHomeOnConnect(Route.Home, hasPendingJoin = false))
         assertTrue(shouldReturnHomeOnConnect(Route.Diagnose, hasPendingJoin = false))
-        assertTrue(shouldReturnHomeOnConnect(Route.Sign, hasPendingJoin = true))
-        assertTrue(shouldReturnHomeOnConnect(Route.Scan, hasPendingJoin = false))
+        assertTrue(shouldReturnHomeOnConnect(Route.Sign(), hasPendingJoin = true))
+        assertTrue(shouldReturnHomeOnConnect(Route.Scan(), hasPendingJoin = false))
     }
 
     @Test fun offlineProbeProducesDialOffWhileSnapshotIsPreserved() = runBlocking {

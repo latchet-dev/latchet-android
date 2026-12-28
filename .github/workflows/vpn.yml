@@ -50,10 +50,13 @@ jobs:
         run: |
           latchet/bindings/kotlin/build.sh --android-packet "$PWD/app"
           gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
-      - name: Start the control plane, relay and Rust echo node
+      - name: Start two networks, each with a control plane, relay and Rust echo node
         env:
           LATCHET_NETWORK_LAN: "1"
-        run: latchet/scripts/apple-network.sh start "$RUNNER_TEMP/network"
+        run: |
+          latchet/scripts/apple-network.sh start "$RUNNER_TEMP/network"
+          LATCHET_NETWORK_PORT=17310 LATCHET_NETWORK_SUFFIX=second.internal \
+            latchet/scripts/apple-network.sh start "$RUNNER_TEMP/network2"
       - name: Boot the emulator
         run: |
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd" ANDROID_EMULATOR_HOME="$RUNNER_TEMP/emu"
@@ -84,15 +87,18 @@ jobs:
           adb shell am instrument -w -e class dev.latchet.app.ScannerTest dev.latchet.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/scan.log"
           grep -F 'OK (1 test)' "$RUNNER_TEMP/scan.log"
           adb shell am instrument -w -e class dev.latchet.app.ForgetTest dev.latchet.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/forget.log"
-          grep -F 'OK (1 test)' "$RUNNER_TEMP/forget.log"
+          grep -F 'OK (2 tests)' "$RUNNER_TEMP/forget.log"
           adb shell appops set dev.latchet.app ACTIVATE_VPN allow
           adb shell run-as dev.latchet.app mkdir -p no_backup
           adb shell -T run-as dev.latchet.app sh -c "'cat > no_backup/lab-key'" < "$RUNNER_TEMP/network/join.token"
+          adb shell -T run-as dev.latchet.app sh -c "'cat > no_backup/lab-key-2'" < "$RUNNER_TEMP/network2/join.token"
           adb shell am instrument -w -e class dev.latchet.app.VpnTest dev.latchet.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/vpn.log"
-          grep -F 'OK (3 tests)' "$RUNNER_TEMP/vpn.log"
-      - name: Stop the network
+          grep -F 'OK (6 tests)' "$RUNNER_TEMP/vpn.log"
+      - name: Stop the networks
         if: always()
-        run: latchet/scripts/apple-network.sh stop "$RUNNER_TEMP/network"
+        run: |
+          latchet/scripts/apple-network.sh stop "$RUNNER_TEMP/network"
+          latchet/scripts/apple-network.sh stop "$RUNNER_TEMP/network2"
       - name: Remove the emulator and its virtual device
         if: always()
         run: |

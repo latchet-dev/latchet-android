@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -22,19 +23,28 @@ import kotlin.time.Duration.Companion.seconds
 
 internal sealed interface Route {
     val depth: Int
+    val parent: Route get() = Home
 
     data object Home : Route { override val depth = 0 }
-    data class Peer(val key: String) : Route { override val depth = 1 }
+    /** One of several networks; a single one is the home page itself. */
+    data class Network(val id: String) : Route { override val depth = 1 }
+    data class Peer(
+        val key: String,
+        val network: String = FIRST_NETWORK,
+        override val parent: Route = Home,
+    ) : Route { override val depth = 2 }
     data object ExitNode : Route { override val depth = 1 }
     data object Diagnose : Route { override val depth = 1 }
-    data object Sign : Route { override val depth = 1 }
-    data object Scan : Route { override val depth = 1 }
+    /** The ways to join a further network. */
+    data object Add : Route { override val depth = 1 }
+    data class Sign(override val parent: Route = Home) : Route { override val depth = 2 }
+    data class Scan(override val parent: Route = Home) : Route { override val depth = 2 }
 }
 
 internal sealed interface SignIn {
     data object Preparing : SignIn
     data class Code(val code: String) : SignIn
-    data class Ready(val key: String, val name: String, val network: String) : SignIn
+    data class Ready(val key: String, val name: String, val network: String, val suffix: String? = null) : SignIn
     data class Failed(val messageRes: Int) : SignIn
 }
 
@@ -154,7 +164,8 @@ internal class MainViewModel internal constructor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val runLogin: suspend (show: (String) -> Unit) -> SignIn.Ready = { show ->
         val grant = login(show)
-        SignIn.Ready(grant.getString("join_key"), grant.getString("node_name"), grant.getString("network"))
+        val key = grant.getString("join_key")
+        SignIn.Ready(key, grant.getString("node_name"), grant.getString("network"), suffixOf(key))
     },
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
 ) : ViewModel() {
@@ -179,14 +190,16 @@ internal class MainViewModel internal constructor(
     private var probeJob: Job? = null
     private var probeSeq = 0L
     private var peerLive = false
+    /** The network whose page the filter was typed on. */
+    private var filtered: String? = null
 
     private val scope: CoroutineScope
         get() = testScope ?: viewModelScope
 
     fun go(next: Route) {
         // A sign-in error belongs to that page; other errors follow the user home.
-        if (route == Route.Sign && next != Route.Sign) problem = null
-        if (next != Route.Sign) {
+        if (route is Route.Sign && next !is Route.Sign) problem = null
+        if (next !is Route.Sign) {
             loginSeq++
             loginJob?.cancel()
             loginJob = null
@@ -200,11 +213,15 @@ internal class MainViewModel internal constructor(
             peerSnapshot = null
             peerLive = false
         }
+        if (next is Route.Network && next.id != filtered) clearPeerFilter()
+        if (next is Route.Network) filtered = next.id
         route = next
     }
 
-    fun openPeer(peer: PeerStatus) {
-        go(Route.Peer(peer.peer.key))
+    fun back() = go(route.parent)
+
+    fun openPeer(peer: PeerStatus, network: String = FIRST_NETWORK) {
+        go(Route.Peer(peer.peer.key, network, route.takeIf { it is Route.Network } ?: Route.Home))
         peerSnapshot = peer
         peerLive = true
     }
@@ -236,7 +253,7 @@ internal class MainViewModel internal constructor(
     fun startSignIn() {
         problem = null
         signIn = SignIn.Preparing
-        go(Route.Sign)
+        go(Route.Sign(if (route is Route.Sign) route.parent else route))
         loginJob?.cancel()
         val seq = ++loginSeq
         loginJob = scope.launch(mainDispatcher) {
@@ -265,16 +282,33 @@ internal class MainViewModel internal constructor(
         }
     }
 
-    fun forgetNetwork(screens: StateFlow<Screen>, stop: () -> Unit, delete: () -> Boolean) {
+    /** With [leave], only that network goes and the VPN carries on with the others. */
+    fun forgetNetwork(
+        vpn: StateFlow<Vpn>,
+        stop: () -> Unit,
+        leave: (suspend () -> Unit)? = null,
+        done: () -> Unit = {},
+        delete: suspend () -> Boolean,
+    ) {
         if (forgetting) return
         problem = null
         forgetting = true
         scope.launch(mainDispatcher) {
             try {
-                if (disconnectAndForget(screens, stop, { delete() })) clearPeerFilter()
+                val forgotten = if (leave != null && vpn.value.active) {
+                    // Stopped halfway, the network would stay listed and never connect again.
+                    withContext(NonCancellable) {
+                        leave()
+                        delete()
+                    }
+                } else {
+                    disconnectAndForget(vpn, stop) { delete() }
+                }
+                if (forgotten) clearPeerFilter()
                 else problem = R.string.forget_failed
             } finally {
                 forgetting = false
+                done()
             }
         }
     }
