@@ -84,6 +84,7 @@ private const val LONGEST_PAUSE_MS = 5_000L
 
 /** Codes of failures that only the app knows. */
 internal const val ALREADY_JOINED = "already_joined"
+internal const val UNENROLLED = "unenrolled"
 internal const val UNKNOWN_FAILURE = "unknown"
 
 /** Whether only somebody else can remove what stands in the way, so there is no use in trying often. */
@@ -173,7 +174,7 @@ class Tunnel : VpnService() {
             intent == null ||
             intent.action == SERVICE_INTERFACE ||
             (job != null && alwaysOnSession)
-        val lockdown = if (liveAlwaysOn) isLockdownEnabled else lockdownSession
+        val lockdown = if (liveAlwaysOn) isLockdownEnabled else (job != null && lockdownSession)
         alwaysOnSession = alwaysOn
         lockdownSession = lockdown
         // One that arrives while the VPN is stopping waits for the next start.
@@ -190,6 +191,9 @@ class Tunnel : VpnService() {
             .filter { it.id !in Starting.leaving }
             .any { hasEnrolledNode(networkDir(noBackupFilesDir, it.id)) }
         if (join == null && !hasEnrolled) {
+            alwaysOnSession = false
+            lockdownSession = false
+            Connection.vpn.value = Vpn(phase = Phase.ERROR, code = UNENROLLED)
             val manager = ensureNotificationChannel()
             // Satisfy startForegroundService if triggered via foreground start, then stop cleanly.
             startForeground(NOTIFY_VPN_ID, notification(R.string.notify_unenrolled, ongoing = false))
@@ -230,12 +234,10 @@ class Tunnel : VpnService() {
                     wake = null
                     job = null
                     group = null
+                    alwaysOnSession = false
+                    lockdownSession = false
                     val networks = Connection.vpn.value.networks.filter { it.phase == Phase.ERROR }
-                    Connection.vpn.value = if (end == Phase.ERROR) {
-                        Vpn(end, code, networks, alwaysOn = alwaysOnSession, lockdown = lockdownSession)
-                    } else {
-                        Vpn(alwaysOn = alwaysOnSession, lockdown = lockdownSession)
-                    }
+                    Connection.vpn.value = if (end == Phase.ERROR) Vpn(end, code, networks) else Vpn()
                     if (Connection.join != null) startForegroundService(Intent(this@Tunnel, Tunnel::class.java))
                     // Without the ID this would also stop a connect request that just arrived.
                     stopSelf(lastStartId)
@@ -771,8 +773,10 @@ class Tunnel : VpnService() {
 
     private fun disconnect() {
         if (job == null) {
+            alwaysOnSession = false
+            lockdownSession = false
             if (!Connection.vpn.value.idle) {
-                Connection.vpn.value = Vpn(alwaysOn = alwaysOnSession, lockdown = lockdownSession)
+                Connection.vpn.value = Vpn()
             }
             stopSelf(lastStartId)
             return

@@ -192,8 +192,14 @@ class Main : ComponentActivity() {
 
     private fun syncAlwaysOnState() {
         val current = Connection.vpn.value
+        if (current.idle) {
+            if (current.alwaysOn || current.lockdown) {
+                Connection.vpn.value = current.copy(alwaysOn = false, lockdown = false)
+            }
+            return
+        }
         // VpnService.isAlwaysOn() and isLockdownEnabled() return false whenever no TUN interface
-        // is established, so only overwrite cached state while connected.
+        // is established, so only query live values while connected.
         if (current.phase != Phase.CONNECTED) return
         val (alwaysOn, lockdown) = try {
             val service = VpnService()
@@ -436,7 +442,7 @@ class Main : ComponentActivity() {
     private fun JoinOptions(failure: Int?, code: String?) {
         val problem = if (join.form == null) model.problem else null
         val error = problem ?: failure
-        val errorCode = code.takeIf { problem == null && failure != null }
+        val errorCode = code.takeIf { problem == null && failure != null && it != UNENROLLED }
         Column(Modifier.fillMaxWidth()) {
             Button(onClick = ::sign, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                 Icon(painterResource(R.drawable.ic_account), null, Modifier.size(20.dp))
@@ -590,19 +596,19 @@ class Main : ComponentActivity() {
                     )
                 }
                 item {
-                    val lockdownBlocked = isLockdownWithoutExit(vpn, saved.exit.selection)
+                    val alwaysOnWarning = vpn.code == UNENROLLED || isLockdownWithoutExit(vpn, saved.exit.selection)
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.always_on_vpn)) },
                         supportingContent = {
                             Text(
                                 stringResource(alwaysOnStatusRes(vpn, saved.exit.selection)),
-                                color = if (lockdownBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (alwaysOnWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                         leadingContent = {
                             Glyph(
                                 R.drawable.ic_shield,
-                                if (lockdownBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                if (alwaysOnWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                         trailingContent = {
@@ -986,10 +992,18 @@ class Main : ComponentActivity() {
             if (vpn.phase == Phase.CONNECTED) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
             tween(260), label = "vpn",
         )
+        var confirmingDisconnect by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(on, vpn.lockdown) {
+            if (!on || !vpn.lockdown) confirmingDisconnect = false
+        }
         val toggle: () -> Unit = {
             model.problem = null
             Connection.joinCode.value = null
-            if (on) stop() else prepare(null)
+            when {
+                on && vpn.lockdown -> confirmingDisconnect = true
+                on -> stop()
+                else -> prepare(null)
+            }
         }
         Card(
             colors = CardDefaults.cardColors(containerColor = container),
@@ -1056,6 +1070,25 @@ class Main : ComponentActivity() {
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 )
             }
+        }
+        if (confirmingDisconnect && on && vpn.lockdown) {
+            AlertDialog(
+                onDismissRequest = { confirmingDisconnect = false },
+                title = { Text(stringResource(R.string.disconnect_lockdown_title)) },
+                text = { Text(stringResource(R.string.disconnect_lockdown_hint)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmingDisconnect = false
+                            stop()
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) { Text(stringResource(R.string.disconnect)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmingDisconnect = false }) { Text(stringResource(R.string.cancel)) }
+                },
+            )
         }
     }
 

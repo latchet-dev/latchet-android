@@ -1350,6 +1350,17 @@ class StateTest {
         assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
         assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), pinned))
         assertFalse(isLockdownWithoutExit(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
+        assertEquals(R.string.always_on_unenrolled, alwaysOnStatusRes(Vpn(phase = Phase.ERROR, code = UNENROLLED), ExitSelection.None))
+        assertEquals(R.string.always_on_unenrolled, failure(UNENROLLED))
+    }
+
+    @Test fun tileClickActionRequiresConfirmationWhenLockdownIsActive() {
+        val connected = Vpn(phase = Phase.CONNECTED, alwaysOn = true, lockdown = true)
+        val connecting = Vpn(phase = Phase.CONNECTING, alwaysOn = true, lockdown = true)
+        val connectedNoLockdown = Vpn(phase = Phase.CONNECTED, alwaysOn = true, lockdown = false)
+        assertEquals(TileAction.CONFIRM_STOP, tileClickAction(connected, emptyList(), enrolled = true, vpnConsented = true))
+        assertEquals(TileAction.CONFIRM_STOP, tileClickAction(connecting, emptyList(), enrolled = true, vpnConsented = true))
+        assertEquals(TileAction.STOP, tileClickAction(connectedNoLockdown, emptyList(), enrolled = true, vpnConsented = true))
     }
 
     @Test fun alwaysOnReportLineFormatsBooleansWithoutSensitiveData() {

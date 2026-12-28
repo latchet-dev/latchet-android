@@ -1,5 +1,6 @@
 package dev.latchet.app
 
+import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.SharedPreferences
@@ -66,6 +67,16 @@ class QuickTile : TileService() {
         val consented = VpnService.prepare(this) == null
         when (tileClickAction(vpn, networkScreens(vpn, saved), enrolled(saved), consented)) {
             TileAction.STOP -> startService(Intent(this, Tunnel::class.java).setAction("stop"))
+            TileAction.CONFIRM_STOP -> showDialog(
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.disconnect_lockdown_title)
+                    .setMessage(R.string.disconnect_lockdown_hint)
+                    .setPositiveButton(R.string.disconnect) { _, _ ->
+                        startService(Intent(this, Tunnel::class.java).setAction("stop"))
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .create(),
+            )
             TileAction.START -> startForegroundService(Intent(this, Tunnel::class.java))
             TileAction.OPEN_APP -> openApp()
             TileAction.NONE -> Unit
