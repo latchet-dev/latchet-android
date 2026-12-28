@@ -49,23 +49,26 @@ internal fun saveNetwork(prefs: SharedPreferences, network: SavedNetwork): Unit 
 
 /**
  * Without any network left, the other settings go too. An exit node stays switched on without its network:
- * only the user decides that traffic goes out another way.
+ * only the user decides that traffic goes out another way. [othersRun] says that the VPN goes on with
+ * a network that is not saved yet.
  */
-internal fun removeNetwork(prefs: SharedPreferences, id: String): Unit = synchronized(listLock) {
+internal fun removeNetwork(prefs: SharedPreferences, id: String, othersRun: Boolean = false): Unit = synchronized(listLock) {
     val left = savedNetworks(prefs).map { it.id } - id
+    val last = left.isEmpty() && !othersRun
+    // First: the next network can get the id.
+    val exit = readExitChoice(prefs)
+    if (!last && exit.network == id) {
+        writeExitChoice(prefs, if (exit.selection.enabled) ExitChoice(FORGOTTEN_NETWORK, ExitSelection.Auto) else ExitChoice())
+    }
     prefs.edit().apply {
-        if (left.isEmpty()) {
+        if (last) {
             // Before Android 11, clear() does not tell listeners about the change.
             prefs.all.keys.forEach(::remove)
         } else {
-            putString(PREF_NETWORKS, left.joinToString(","))
+            putString(PREF_NETWORKS, left.joinToString(",").ifEmpty { null })
             for (name in listOf(PREF_NAME, PREF_DISPLAY_NAME, PREF_SUFFIX)) remove(setting(id, name))
         }
     }.apply()
-    val exit = readExitChoice(prefs)
-    if (left.isNotEmpty() && exit.network == id) {
-        writeExitChoice(prefs, if (exit.selection.enabled) ExitChoice(FORGOTTEN_NETWORK, ExitSelection.Auto) else ExitChoice())
-    }
 }
 
 /**
@@ -86,12 +89,16 @@ internal data class Refused(
     val owner: String?,
 )
 
-/** What [network] of the interface's description does not get. An item this version does not know is left out. */
-internal fun refusals(network: JSONObject, label: (String) -> String?): List<Refused> {
+/**
+ * What [network] of the interface's description does not get. An item this version does not know is left out.
+ * Without an exit node that is also what an exit node would carry: this app never routes it to a network.
+ */
+internal fun refusals(network: JSONObject, exiting: Boolean = true, label: (String) -> String?): List<Refused> {
     val items = network.optJSONArray("refused") ?: return emptyList()
     return List(items.length(), items::optJSONObject).filterNotNull().mapNotNull { item ->
         val value = item.optString("value").ifEmpty { null }
-        if (value == null && item.optString("kind") != "ipv6") null else Refused(value, label(item.optString("owner")))
+        if (value == null && item.optString("kind") != "ipv6" || !exiting && item.optString("reason") == "exit") null
+        else Refused(value, label(item.optString("owner")))
     }
 }
 
@@ -104,6 +111,9 @@ internal data class Vpn(
 ) {
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
     val idle get() = !active && phase != Phase.STOPPING
+
+    /** Whether it runs with another network, which may be one that is being joined and not saved yet. */
+    fun hasOthers(id: String) = active && networks.any { it.id != id }
 }
 
 /** One network is enough for the VPN to count as connected. */
@@ -137,19 +147,18 @@ internal data class ExitChoice(
     fun on(id: String): ExitSelection = if (id == network) selection else ExitSelection.None
 }
 
-private const val PREF_EXIT_NETWORK = "exit_network"
+internal const val PREF_EXIT_NETWORK = "exit_network"
 
 /** Stands for the network of the exit node after it was forgotten. Its own id can be given to the next one. */
 internal const val FORGOTTEN_NETWORK = "forgotten"
 
-internal fun readExitChoice(prefs: SharedPreferences) = ExitChoice(
-    prefs.getString(PREF_EXIT_NETWORK, null) ?: FIRST_NETWORK,
-    readExitSelection(prefs),
-)
+internal fun readExitChoice(prefs: SharedPreferences): ExitChoice {
+    val settings = prefs.all
+    return ExitChoice(settings[PREF_EXIT_NETWORK] as String? ?: FIRST_NETWORK, readExitSelection(settings))
+}
 
 internal fun writeExitChoice(prefs: SharedPreferences, choice: ExitChoice) {
-    prefs.edit().putString(PREF_EXIT_NETWORK, choice.network).apply()
-    writeExitSelection(prefs, choice.selection)
+    writeExitSelection(prefs, choice.selection, choice.network)
 }
 
 /** The network the exit node row speaks about: the chosen one, or the first that offers an exit. */

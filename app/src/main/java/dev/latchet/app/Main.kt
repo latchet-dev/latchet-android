@@ -97,8 +97,9 @@ private fun stopTunnel(context: Context) {
 private fun deleteNetwork(context: Context, id: String): Boolean {
     if (!networkDir(context.noBackupFilesDir, id).deleteRecursively()) return false
     val prefs = context.networkPrefs()
-    removeNetwork(prefs, id)
-    if (savedNetworks(prefs).isEmpty()) {
+    val othersRun = Connection.vpn.value.hasOthers(id)
+    removeNetwork(prefs, id, othersRun)
+    if (savedNetworks(prefs).isEmpty() && !othersRun) {
         File(context.noBackupFilesDir, "interface").deleteRecursively()
         // What joins that were cut short left behind.
         File(context.noBackupFilesDir, "networks").deleteRecursively()
@@ -219,10 +220,12 @@ class Main : ComponentActivity() {
     private fun forgetNetwork(id: String) {
         // The model outlives this activity, so the work must not hold on to it.
         val app = applicationContext
-        val others = savedNetworks(prefs).any { it.id != id }
+        val others = savedNetworks(prefs).any { it.id != id } || Connection.vpn.value.hasOthers(id)
         val leave = Connection.leave.takeIf { others }
         Connection.joinCode.value = null
-        model.forgetNetwork(Connection.vpn, { stopTunnel(app) }, leave?.let { { it(id) } }) {
+        if (model.forgetting) return
+        Starting.leaving += id
+        model.forgetNetwork(Connection.vpn, { stopTunnel(app) }, leave?.let { { it(id) } }, { Starting.leaving -= id }) {
             Starting.ended(id)
             deleteNetwork(app, id)
         }
@@ -1640,7 +1643,6 @@ class Main : ComponentActivity() {
                                     val problem = if (known) R.string.already_joined else model.problem
                                     Button(
                                         onClick = { prepare(step.key, step.name, step.network) },
-                                        enabled = !known,
                                         modifier = Modifier.fillMaxWidth().height(52.dp),
                                     ) {
                                         Text(stringResource(R.string.join_action))
@@ -1770,7 +1772,7 @@ class Main : ComponentActivity() {
         val clipboard = LocalClipboardManager.current
         val preview = form.preview
         val known = preview is Preview.Network && alreadyJoined(saved, preview.suffix)
-        val dead = preview == Preview.Dead || known
+        val dead = preview == Preview.Dead
         val dismiss = {
             model.problem = null
             join.close()

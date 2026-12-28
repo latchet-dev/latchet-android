@@ -36,7 +36,10 @@ private fun payload(json: String): Pair<String, String>? = try {
 
 internal fun keyHash(key: String): String? = keyTarget(key, ::payload)?.hash
 
-/** Whether [suffix] is the one of a network this device is in. */
+/**
+ * Whether [suffix] is the one of a network this device is in. It only warns: a network can have the suffix of
+ * another one, and the tunnel refuses a second join of the same network.
+ */
 internal fun alreadyJoined(saved: List<SavedNetwork>, suffix: String?): Boolean {
     val wanted = suffix?.trim('.')?.takeIf { it.isNotEmpty() } ?: return false
     return saved.any { it.suffix?.trim('.').equals(wanted, ignoreCase = true) }

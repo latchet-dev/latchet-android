@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -286,6 +287,7 @@ internal class MainViewModel internal constructor(
         vpn: StateFlow<Vpn>,
         stop: () -> Unit,
         leave: (suspend () -> Unit)? = null,
+        done: () -> Unit = {},
         delete: suspend () -> Boolean,
     ) {
         if (forgetting) return
@@ -294,8 +296,11 @@ internal class MainViewModel internal constructor(
         scope.launch(mainDispatcher) {
             try {
                 val forgotten = if (leave != null && vpn.value.active) {
-                    leave()
-                    delete()
+                    // Stopped halfway, the network would stay listed and never connect again.
+                    withContext(NonCancellable) {
+                        leave()
+                        delete()
+                    }
                 } else {
                     disconnectAndForget(vpn, stop) { delete() }
                 }
@@ -303,6 +308,7 @@ internal class MainViewModel internal constructor(
                 else problem = R.string.forget_failed
             } finally {
                 forgetting = false
+                done()
             }
         }
     }

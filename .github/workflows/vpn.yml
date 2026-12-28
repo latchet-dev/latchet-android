@@ -93,7 +93,7 @@ jobs:
           adb shell -T run-as dev.latchet.app sh -c "'cat > no_backup/lab-key'" < "$RUNNER_TEMP/network/join.token"
           adb shell -T run-as dev.latchet.app sh -c "'cat > no_backup/lab-key-2'" < "$RUNNER_TEMP/network2/join.token"
           adb shell am instrument -w -e class dev.latchet.app.VpnTest dev.latchet.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/vpn.log"
-          grep -F 'OK (4 tests)' "$RUNNER_TEMP/vpn.log"
+          grep -F 'OK (6 tests)' "$RUNNER_TEMP/vpn.log"
       - name: Stop the networks
         if: always()
         run: |

@@ -55,6 +55,20 @@ class NetworksTest {
         assertTrue(prefs.all.isEmpty())
     }
 
+    @Test fun forgettingTheOnlySavedNetworkDuringAJoinKeepsTheExitNodeOn() {
+        saveNetwork(prefs, studio)
+        prefs.edit().putBoolean(PREF_AUTOSTART, true).apply()
+        writeExitChoice(prefs, ExitChoice(FIRST_NETWORK, ExitSelection.Auto))
+
+        removeNetwork(prefs, FIRST_NETWORK, othersRun = true)
+        assertTrue(savedNetworks(prefs).isEmpty())
+        assertEquals(ExitChoice(FORGOTTEN_NETWORK, ExitSelection.Auto), readExitChoice(prefs))
+        assertTrue(prefs.getBoolean(PREF_AUTOSTART, false))
+        saveNetwork(prefs, home)
+        assertEquals(listOf(home), savedNetworks(prefs))
+        assertEquals(ExitSelection.None, readExitChoice(prefs).on(home.id))
+    }
+
     @Test fun everyNetworkHasADirectoryOfItsOwn() {
         fun free(vararg taken: String, used: Set<String> = emptySet()) = freeNetwork(taken.toList()) { it in used }
         assertEquals(FIRST_NETWORK, free())
@@ -85,6 +99,9 @@ class NetworksTest {
         // One that is being joined shows only as long as the VPN runs.
         val joining = Screen(Phase.CONNECTING, network = "Lab", id = "3")
         val running = Vpn(Phase.CONNECTED, networks = listOf(Screen(Phase.CONNECTED), joining))
+        assertTrue(running.hasOthers(FIRST_NETWORK))
+        assertFalse(running.copy(networks = running.networks.take(1)).hasOthers(FIRST_NETWORK))
+        assertFalse(running.copy(phase = Phase.OFFLINE).hasOthers(FIRST_NETWORK))
         assertEquals(listOf("Studio", "Home", "Lab"), networkScreens(running, saved).map { it.label })
         assertEquals(2, networkScreens(running.copy(phase = Phase.OFFLINE), saved).size)
 

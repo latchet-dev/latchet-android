@@ -403,15 +403,18 @@ internal fun parseExitSelection(
     else -> if (legacyExit) ExitSelection.Auto else ExitSelection.None
 }
 
-internal fun readExitSelection(prefs: SharedPreferences): ExitSelection = parseExitSelection(
-    mode = prefs.getString(PREF_EXIT_MODE, null),
-    key = prefs.getString(PREF_EXIT_KEY, null),
-    name = prefs.getString(PREF_EXIT_NAME, null),
-    legacyExit = prefs.getBoolean(PREF_EXIT_LEGACY, false),
+/** [settings] is one reading of all of them: one by one, half of another choice could be among them. */
+internal fun readExitSelection(settings: Map<String, *>): ExitSelection = parseExitSelection(
+    mode = settings[PREF_EXIT_MODE] as String?,
+    key = settings[PREF_EXIT_KEY] as String?,
+    name = settings[PREF_EXIT_NAME] as String?,
+    legacyExit = settings[PREF_EXIT_LEGACY] == true,
 )
 
-internal fun writeExitSelection(prefs: SharedPreferences, selection: ExitSelection) {
+/** Written together with its [network], or the tunnel could see the choice for another one in between. */
+internal fun writeExitSelection(prefs: SharedPreferences, selection: ExitSelection, network: String? = null) {
     prefs.edit().apply {
+        if (network != null) putString(PREF_EXIT_NETWORK, network)
         when (selection) {
             ExitSelection.None -> {
                 putString(PREF_EXIT_MODE, "none")

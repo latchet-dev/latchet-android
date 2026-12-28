@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.system.Os
 import java.io.FileDescriptor
 import android.system.OsConstants
+import android.util.Log
 import dev.latchet.Latchet
 import dev.latchet.LatchetException
 import dev.latchet.Node
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import java.io.File
 import java.net.InetAddress
@@ -75,6 +77,9 @@ private const val CALM_MS = 120_000L
 /** How long the last interface stays in use before one the system refused is tried again. */
 private const val REFUSED_MS = 30_000L
 
+/** The longest pause between two looks at what the networks have. */
+private const val LONGEST_PAUSE_MS = 5_000L
+
 /** Codes of failures that only the app knows. */
 internal const val ALREADY_JOINED = "already_joined"
 internal const val UNKNOWN_FAILURE = "unknown"
@@ -104,6 +109,9 @@ internal fun rebuildWait(ageMs: Long, refused: Boolean, repeats: Int): Long {
 internal object Starting {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val calls = ConcurrentHashMap<String, Job>()
+
+    /** The networks the user is leaving. A VPN that starts meanwhile goes without them. */
+    val leaving: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Returns as soon as it is cancelled; the node that comes up later is closed. */
     suspend fun <T : AutoCloseable> start(id: String, up: suspend () -> T): T {
@@ -137,7 +145,8 @@ class Tunnel : VpnService() {
         .delayBackground()
     private var screenReceiver: BroadcastReceiver? = null
     /** The device got another connection. The app is outside its own VPN, so this is about the network below it. */
-    private val reachable = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    /** How often the device came online, so that one during an attempt counts too. */
+    private val reachable = MutableStateFlow(0)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var group: Group? = null
@@ -153,7 +162,8 @@ class Tunnel : VpnService() {
         val join = Connection.join
         Connection.join = null
         if (job != null) {
-            join?.let { group?.join(it) }
+            // One that ends just now takes no more. Its end starts the service again.
+            if (join != null && group?.join(join) != true) Connection.join = join
             return START_NOT_STICKY
         }
         val channel = NotificationChannel("vpn", "Latchet", NotificationManager.IMPORTANCE_LOW)
@@ -170,9 +180,12 @@ class Tunnel : VpnService() {
             var end = Phase.OFFLINE
             var code: String? = null
             try {
-                withContext(Dispatchers.IO) { current.run() }
+                // Off the main thread, where the start above leaves it.
+                yield()
+                current.run()
             } catch (e: Exception) {
                 if (isActive) {
+                    Log.w("Latchet", "The VPN ended", e)
                     end = Phase.ERROR
                     code = (e as? Ended)?.code
                 }
@@ -199,6 +212,8 @@ class Tunnel : VpnService() {
     /** A network on the VPN, or one that is trying to get there. */
     private class Member(val id: String, val pending: PendingJoin?) {
         var node: Node? = null
+        /** The interface was asked for once with what only a running node knows. */
+        var shown = false
         /** The network's own id, which names it in the interface's description. */
         var network: String? = null
         var job: Job? = null
@@ -220,16 +235,16 @@ class Tunnel : VpnService() {
     private inner class Group(private val stop: ParcelFileDescriptor, first: PendingJoin?) {
         private val prefs = networkPrefs()
         private val lock = Any()
-        private val members: MutableList<Member> = savedNetworks(prefs)
+        private val members: MutableList<Member> = savedNetworks(prefs).filter { it.id !in Starting.leaving }
             .map { saved -> Member(saved.id, null).apply { label = saved.displayName.orEmpty() } }.toMutableList()
         private val joins = Channel<PendingJoin>(Channel.UNLIMITED)
         /** Completes once a network is on the interface, or fails when none can be. */
         private val started = CompletableDeferred<Unit>()
         private var handle = 0L
-        /** The description of the interface that was read last. */
-        private var described = ""
         /** The user changed something, which does not wait for what the networks did before. */
         private val asked = AtomicBoolean()
+        /** A network came up for the first time in this run. */
+        private val arrived = AtomicBoolean()
         private var exiting = false
         private var ended: Ended? = null
         private val notified = AtomicInteger(R.string.notify)
@@ -238,15 +253,25 @@ class Tunnel : VpnService() {
             first?.let { members += Member(freeId(), it) }
         }
 
-        private fun freeId() = freeNetwork(members.map(Member::id)) { dir(it).exists() }
+        /** The directory of a network that is being forgotten is still in use. */
+        private fun freeId() = freeNetwork(members.map(Member::id) + Starting.leaving) { dir(it).exists() }
 
         private fun dir(id: String) = networkDir(noBackupFilesDir, id)
 
-        fun join(pending: PendingJoin) {
-            joins.trySend(pending)
+        fun join(pending: PendingJoin): Boolean = joins.trySend(pending).isSuccess
+
+        /** Takes no more networks. One that came too late is left for the next start. */
+        private fun joinLater() {
+            joins.close()
+            joins.tryReceive().getOrNull()?.let { Connection.join = it }
         }
 
+        private val interfaceDir get() = File(noBackupFilesDir, "interface")
+
         suspend fun run() {
+            // The only network is being forgotten.
+            if (synchronized(lock) { members.isEmpty() }) return joinLater()
+            clearLeftovers()
             val read = FileDescriptor()
             val write = FileDescriptor()
             Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_DGRAM, 0, read, write)
@@ -258,16 +283,22 @@ class Tunnel : VpnService() {
             }
             pair[0].use { replies -> pair[1].use { output ->
                 // Not the directory of a network, so leaving one does not take the interface's addresses along.
-                val dir = File(noBackupFilesDir, "interface").apply { mkdirs() }
+                val dir = interfaceDir.apply { mkdirs() }
                 val opened = Packet.open(dir.path, output.fd)
                 check(opened != 0L)
                 synchronized(lock) { handle = opened }
                 var tun: ParcelFileDescriptor? = null
+                var forwarder: Forwarder? = null
                 val nodes = CoroutineScope(currentCoroutineContext() + SupervisorJob())
                 try {
                     // All of them before the first node starts: what two networks ask for belongs to the one
                     // joined first, also while that one cannot be reached.
                     synchronized(lock) { members.filter { it.pending == null }.forEach(::reserve) }
+                    // What is known of a saved network is enough for the interface. Without it, traffic for that
+                    // network would leave directly until a server answers. With an exit node on, all traffic is
+                    // held even when nothing is known.
+                    val held = readExitChoice(prefs).selection.enabled
+                    if (synchronized(lock) { members.any { it.network != null || held && it.pending == null } }) started.complete(Unit)
                     synchronized(lock) { members.toList() }.forEach { start(nodes, it) }
                     nodes.launch { for (pending in joins) add(nodes, pending) }
                     started.await()
@@ -285,18 +316,32 @@ class Tunnel : VpnService() {
                     var repeats = 0
                     var refused = false
                     var again: Boolean
+                    // A network can send one map after the other. Looking at them gets a tenth of the time, the
+                    // packets the rest.
+                    var nextLook = 0L
                     do {
+                        val rest = nextLook - SystemClock.elapsedRealtime()
+                        if (rest > 0 && !asked.get() && !arrived.get()) {
+                            again = pump(checkNotNull(tun).fileDescriptor, replies.fileDescriptor, stop.fileDescriptor,
+                                opened, checkNotNull(forwarder), checkNotNull(applied).mtu, rest)
+                            synchronized(lock) { ended }?.let { throw it }
+                            continue
+                        }
                         val choice = readExitChoice(prefs)
                         // Traffic is held back when the choice cannot be followed.
                         if (!applyExit(choice)) check(Packet.chooseExit(opened, dir(FORGOTTEN_NETWORK).path, null))
                         val wanted = choice.selection.enabled
+                        val first = arrived.getAndSet(false)
                         if (asked.getAndSet(false)) {
                             repeats = 0
                             refused = false
                         }
-                        val data = JSONObject(Packet.describe(opened).also { synchronized(lock) { described = it } })
+                        val began = SystemClock.elapsedRealtime()
+                        val data = JSONObject(Packet.describe(opened))
                         val planned = vpnInterface(data, wanted)
-                        val urgent = tun == null || wanted != synchronized(lock) { exiting } && !refused
+                        val looked = SystemClock.elapsedRealtime()
+                        nextLook = looked + ((looked - began) * 9).coerceAtMost(LONGEST_PAUSE_MS)
+                        val urgent = tun == null || first || wanted != synchronized(lock) { exiting } && !refused
                         val age = SystemClock.elapsedRealtime() - builtAt
                         var wait = if (urgent || planned == applied) 0 else rebuildWait(age, refused, repeats)
                         if (planned != applied && wait == 0L) {
@@ -317,6 +362,8 @@ class Tunnel : VpnService() {
                                 // The new interface takes over before the old one closes, so nothing leaves in between.
                                 val previous = tun
                                 tun = next
+                                forwarder?.close()
+                                forwarder = Forwarder(next.fileDescriptor, opened)
                                 applied = planned
                                 synchronized(lock) { exiting = wanted }
                                 Packet.setTarget(opened, next.fd, InetAddress.getByName(planned.dns).address)
@@ -327,19 +374,29 @@ class Tunnel : VpnService() {
                         publish()
                         // The exit choice can change while the interface is being set up.
                         again = readExitChoice(prefs) != choice || pump(checkNotNull(tun).fileDescriptor, replies.fileDescriptor,
-                            stop.fileDescriptor, opened, checkNotNull(applied).mtu, wait.takeIf { it > 0 })
+                            stop.fileDescriptor, opened, checkNotNull(forwarder), checkNotNull(applied).mtu, wait.takeIf { it > 0 })
                         synchronized(lock) { ended }?.let { throw it }
                     } while (again)
                 } finally {
                     Connection.applyExit = null
                     Connection.leave = null
+                    joinLater()
                     Packet.setTarget(opened, -1, null)
+                    forwarder?.close()
                     tun?.close()
                     withContext(NonCancellable) { nodes.coroutineContext.job.cancelAndJoin() }
                     synchronized(lock) { handle = 0 }
                     Packet.detach(opened)
+                    clearLeftovers()
                 }
             } }
+        }
+
+        /** The last saved network can be forgotten during a join that then fails, or that ends with the app. */
+        private fun clearLeftovers() {
+            if (savedNetworks(prefs).isNotEmpty()) return
+            interfaceDir.deleteRecursively()
+            if (readExitChoice(prefs).network == FORGOTTEN_NETWORK) writeExitChoice(prefs, ExitChoice())
         }
 
         private fun reserve(member: Member) {
@@ -351,6 +408,7 @@ class Tunnel : VpnService() {
         private fun start(scope: CoroutineScope, member: Member) {
             member.job = scope.launch {
                 while (true) {
+                    val before = reachable.value
                     val code: String? = try {
                         attempt(member)
                         null
@@ -367,7 +425,7 @@ class Tunnel : VpnService() {
                     // Someone who opens the app and a device that is online again get another attempt at once.
                     val opened = Connection.uiVisible.drop(1).filter { it }.map { }
                     withTimeoutOrNull(retryPause(synchronized(lock) { member.failures }, code)) {
-                        merge(opened, if (rests(code)) emptyFlow() else reachable).first()
+                        merge(opened, if (rests(code)) emptyFlow() else reachable.filter { it != before }.map { }).first()
                         synchronized(lock) { member.failures = 0 }
                     }
                 }
@@ -393,9 +451,10 @@ class Tunnel : VpnService() {
                 node.setPowerMode(mode)
                 val first = node.status()
                 synchronized(lock) {
-                    member.network = first.network?.id
-                    if (members.any { it !== member && it.network == member.network }) throw Ended(ALREADY_JOINED)
+                    val network = first.network?.id
+                    if (members.any { it !== member && it.network == network }) throw Ended(ALREADY_JOINED)
                     if (!Packet.add(handle, node)) throw Ended(null)
+                    member.network = network
                     member.node = node
                     member.lost = false
                     Connection.nodes += member.id to node
@@ -406,6 +465,8 @@ class Tunnel : VpnService() {
                     update(member, first)
                     applyExit(readExitChoice(prefs))
                     started.complete(Unit)
+                    if (!member.shown) arrived.set(true)
+                    member.shown = true
                     if (key != null) reloadNow() else reload()
                     coroutineScope {
                         val power = launch {
@@ -428,7 +489,7 @@ class Tunnel : VpnService() {
                                 if (phase(status.state) == Phase.ERROR) throw Ended(status.code)
                                 currentCoroutineContext().ensureActive()
                                 if (version != status.mapVersion) {
-                                    if (synchronized(lock) { described } != Packet.describe(handle)) reload()
+                                    reload()
                                     version = status.mapVersion
                                 }
                                 save(member, status)
@@ -527,10 +588,13 @@ class Tunnel : VpnService() {
         /**
          * Points the default route at the chosen network. While that network is not there, nothing
          * may leave through the exit node of another one.
+         *
+         * Without an exit node it points at no network. The interface keeps its default route for a
+         * moment, and no other network may get that traffic. None of them carries public addresses here.
          */
         private fun applyExit(choice: ExitChoice): Boolean = synchronized(lock) {
-            val network = choice.network.takeIf { choice.selection.enabled }
-            handle != 0L && Packet.chooseExit(handle, network?.let { dir(it).path }, choice.selection.pinnedKey)
+            val network = choice.network.takeIf { choice.selection.enabled } ?: FORGOTTEN_NETWORK
+            handle != 0L && Packet.chooseExit(handle, dir(network).path, choice.selection.pinnedKey)
         }
 
         /** Takes over what the description of the interface says about each network. */
@@ -543,7 +607,7 @@ class Tunnel : VpnService() {
                 if (inForce) member.carried = !network.isNull("suffix")
                 member.exits = network.optJSONObject("exit")?.getJSONArray("via")
                     ?.let { via -> List(via.length()) { via.getString(it) } }.orEmpty()
-                member.refused = refusals(network) { id -> members.firstOrNull { it.network == id }?.label?.ifEmpty { null } }
+                member.refused = refusals(network, exiting) { id -> members.firstOrNull { it.network == id }?.label?.ifEmpty { null } }
             }
         }
 
@@ -683,7 +747,7 @@ class Tunnel : VpnService() {
         if (networkCallback != null) return
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                reachable.tryEmit(Unit)
+                reachable.update { it + 1 }
             }
         }
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback)

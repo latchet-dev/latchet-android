@@ -255,6 +255,9 @@ class VpnTest {
         val refused = refusals(network) { if (it == "a") "Alpha" else null }
         assertEquals(listOf(Refused(null, "Alpha"), Refused("10.1.0.0/16", null)), refused)
         assertEquals(emptyList<Refused>(), refusals(JSONObject()) { null })
+        val public = JSONObject("""{"refused":[{"kind":"route","value":"8.0.0.0/7","owner":null,"reason":"exit"}]}""")
+        assertEquals(1, refusals(public) { null }.size)
+        assertEquals(emptyList<Refused>(), refusals(public, exiting = false) { null })
 
         // Only the network joined first has short names, and nobody has them while its suffix is not known.
         fun planned(first: String) = vpnInterface(
