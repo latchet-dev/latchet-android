@@ -471,6 +471,8 @@ class StateTest {
     @Test fun inlineForgetAppearsOnlyForRemovedOrExpiredErrors() {
         assertTrue(requiresForget(Screen(phase = Phase.ERROR, code = "node_removed")))
         assertTrue(requiresForget(Screen(phase = Phase.ERROR, code = "node_expired")))
+        // After a restart a removed node has no registration left.
+        assertTrue(requiresForget(Screen(phase = Phase.ERROR, code = "join_secret_required")))
         assertFalse(requiresForget(Screen(phase = Phase.ERROR, code = "node_limit")))
         assertFalse(requiresForget(Screen(phase = Phase.ERROR, code = null)))
         assertFalse(requiresForget(Screen(phase = Phase.CONNECTING, code = "node_removed")))

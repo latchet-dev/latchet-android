@@ -213,9 +213,10 @@ internal fun troubleshootingUrl(baseUrl: String, code: String?): String {
 }
 
 internal fun failure(code: String?) = when (code) {
-    "node_removed" -> R.string.removed
+    // A node without a registration was removed from its network earlier.
+    "node_removed", "join_secret_required" -> R.string.removed
     "node_expired" -> R.string.expired
-    "join_secret_required", "join_secret_invalid", "join_secret_expired", "join_secret_revoked",
+    "join_secret_invalid", "join_secret_expired", "join_secret_revoked",
     "join_secret_exhausted" -> R.string.key_dead
     "invalid_join_token" -> R.string.key_unreadable
     "node_limit" -> R.string.full
@@ -235,7 +236,7 @@ internal fun reconnectCause(code: String?): Int? {
 }
 
 internal fun requiresForget(screen: Screen): Boolean =
-    screen.phase == Phase.ERROR && (screen.code == "node_removed" || screen.code == "node_expired")
+    screen.phase == Phase.ERROR && failure(screen.code) in listOf(R.string.removed, R.string.expired)
 
 /** Stops an active VPN and waits until [screens] reaches an idle phase before running [delete]. */
 internal suspend fun disconnectAndForget(
