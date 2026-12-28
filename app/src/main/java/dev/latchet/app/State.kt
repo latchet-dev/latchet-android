@@ -431,10 +431,9 @@ internal fun pinnedDisplayName(screen: Screen, selection: ExitSelection.Pinned):
         ?.peer?.name?.takeIf { it.isNotBlank() }
         ?: selection.name
 
-/** Opens the exit picker only when the network offers several exits (or a pinned exit was withdrawn while another remains). */
+/** Opens the exit picker when the network offers several exits or a specific exit is pinned. */
 internal fun useExitPicker(screen: Screen, selection: ExitSelection): Boolean =
-    screen.exits.size > 1 ||
-        (selection is ExitSelection.Pinned && screen.exits.isNotEmpty() && offeredExitPeer(screen, selection.key) == null)
+    screen.exits.size > 1 || selection is ExitSelection.Pinned
 
 /** One router row in the exit node picker. */
 internal data class ExitRow(
@@ -443,18 +442,22 @@ internal data class ExitRow(
     val peer: PeerStatus?,
     val offered: Boolean,
     val selected: Boolean,
+    val waiting: Boolean = false,
 )
 
-/** Builds picker rows for all offered exits plus any withdrawn pinned exit, matching selection by node key. */
+/** Builds picker rows for all offered exits plus any saved pinned exit, matching selection by node key. */
 internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> = buildList {
-    for (name in screen.exits) {
-        val peer = exitPeer(screen, name)
-        val key = peer?.peer?.key?.takeIf { it.isNotBlank() }
-        val selected = selection is ExitSelection.Pinned && key != null && selection.key == key
-        add(ExitRow(key = key, name = name, peer = peer, offered = true, selected = selected))
+    val connected = screen.phase == Phase.CONNECTED
+    if (connected) {
+        for (name in screen.exits) {
+            val peer = exitPeer(screen, name)
+            val key = peer?.peer?.key?.takeIf { it.isNotBlank() }
+            val selected = selection is ExitSelection.Pinned && key != null && selection.key == key
+            add(ExitRow(key = key, name = name, peer = peer, offered = true, selected = selected))
+        }
     }
     if (selection is ExitSelection.Pinned && none { it.selected }) {
-        val peer = screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key }
+        val peer = if (connected) screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key } else null
         add(
             ExitRow(
                 key = selection.key,
@@ -462,19 +465,23 @@ internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> =
                 peer = peer,
                 offered = false,
                 selected = true,
+                waiting = !connected,
             ),
         )
     }
 }
 
-/** Subtitle for an exit row in the picker: withdrawn exits must not display live peer path/latency. */
+/** Subtitle for an exit row in the picker: waiting and withdrawn exits must not display live peer path/latency. */
 internal fun exitRowSubtitle(
     offered: Boolean,
     peer: dev.latchet.PeerStatus?,
     peerSummary: (dev.latchet.PeerStatus) -> String,
     withdrawn: () -> String,
     offline: () -> String,
+    phase: Phase = Phase.CONNECTED,
+    waiting: () -> String = { "" },
 ): String = when {
+    phase != Phase.CONNECTED -> waiting()
     !offered -> withdrawn()
     peer != null -> peerSummary(peer)
     else -> offline()

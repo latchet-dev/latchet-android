@@ -135,6 +135,8 @@
     <string name="exit_waiting">连接后生效</string>
     <string name="exit_waiting_auto">自动 · 连接后生效</string>
     <string name="exit_waiting_pinned">%s · 连接后生效</string>
+    <string name="exit_disconnected_notice">VPN 已断开。重新连接后可查看可用的出口节点。</string>
+    <string name="exit_reconnecting_notice">正在重新连接 VPN。连接恢复后将显示可用的出口节点。</string>
     <string name="exit_check_unavailable">不可用</string>
     <string name="exit_check_waiting">等待中</string>
     <string name="exit_check_off">已关闭，可用</string>

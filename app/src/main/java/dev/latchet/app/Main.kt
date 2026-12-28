@@ -277,7 +277,7 @@ class Main : ComponentActivity() {
                     else Status(screen, name, networkLabel(screen, saved.displayName, saved.suffix), saved.suffix, saved.exit, snack)
                 }
                 is Route.Peer -> PeerPage(screen, current.key, saved.name.isNotEmpty(), saved.suffix, snack)
-                Route.ExitNode -> ExitNodePage(screen, saved.exit, snack)
+                Route.ExitNode -> ExitNodePage(screen, saved.exit, saved.name.isNotEmpty(), snack)
                 Route.Diagnose -> Diagnose(screen, saved.exit, snack)
                 Route.Sign -> Sign()
                 Route.Scan -> Scan()
@@ -543,12 +543,11 @@ class Main : ComponentActivity() {
             is ExitState.Withdrawn -> stringResource(R.string.exit_withdrawn_status, exit.name) to true
             ExitState.Missing -> stringResource(R.string.exit_missing) to true
             ExitState.Waiting -> when {
-                !picker -> stringResource(R.string.exit_waiting)
-                selection == ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto)
                 selection is ExitSelection.Pinned -> stringResource(
                     R.string.exit_waiting_pinned,
                     pinnedDisplayName(screen, selection),
                 )
+                picker && selection == ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto)
                 else -> stringResource(R.string.exit_waiting)
             } to false
             null -> (if (picker) stringResource(R.string.exit_mode_off) else "") to false
@@ -581,9 +580,10 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun ExitNodePage(screen: Screen, selection: ExitSelection, snack: SnackbarHostState) {
+    private fun ExitNodePage(screen: Screen, selection: ExitSelection, hasSavedNetwork: Boolean, snack: SnackbarHostState) {
         val chooseExit = exitSetter(snack)
-        val firstOnline = screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true }
+        val connected = screen.phase == Phase.CONNECTED
+        val firstOnline = if (connected) screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true } else null
         val rows = exitRows(screen, selection)
         Scaffold(
             topBar = { Bar(stringResource(R.string.exit_node), { go(Route.Home) }) },
@@ -630,7 +630,63 @@ class Main : ComponentActivity() {
                 item(key = "header") {
                     Subheader(R.string.exit_available)
                 }
-                if (rows.isEmpty()) {
+                if (!connected) {
+                    item(key = "exit_recovery_notice") {
+                        val busy = screen.phase == Phase.CONNECTING || screen.phase == Phase.STOPPING
+                        val canReconnect = screen.idle && hasSavedNetwork && !requiresForget(screen) && !model.forgetting
+                        val noticeTitle = when (screen.phase) {
+                            Phase.STOPPING -> R.string.stopping
+                            Phase.CONNECTING -> if (reconnectCause(screen.code) != null) R.string.reconnecting else R.string.connecting
+                            else -> R.string.offline
+                        }
+                        val fallbackError = if (screen.idle) {
+                            model.problem ?: if (screen.phase == Phase.ERROR) failure(screen.code) else null
+                        } else null
+                        val noticeBody = when (screen.phase) {
+                            Phase.CONNECTING -> stringResource(reconnectCause(screen.code) ?: R.string.exit_reconnecting_notice)
+                            else -> stringResource(fallbackError ?: R.string.exit_disconnected_notice)
+                        }
+                        val showErrorColor = fallbackError != null
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+                                Text(
+                                    stringResource(noticeTitle),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    noticeBody,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (showErrorColor) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                                if (canReconnect) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(top = 12.dp),
+                                    ) {
+                                        Button(
+                                            onClick = { prepare(null) },
+                                            enabled = !model.forgetting,
+                                        ) {
+                                            Text(stringResource(R.string.reconnect))
+                                        }
+                                    }
+                                }
+                            }
+                            if (busy) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                )
+                            }
+                        }
+                    }
+                } else if (rows.isEmpty()) {
                     item(key = "empty") {
                         ListItem(
                             headlineContent = {
@@ -643,13 +699,15 @@ class Main : ComponentActivity() {
                     }
                 }
                 items(rows, key = { "exit:${it.key ?: it.name}" }) { row ->
-                    val online = row.offered && row.peer?.online == true
+                    val online = row.offered && !row.waiting && row.peer?.online == true
                     val subtitle = exitRowSubtitle(
                         offered = row.offered,
                         peer = row.peer,
                         peerSummary = { summary(it, ::getString) },
                         withdrawn = { getString(R.string.exit_withdrawn) },
                         offline = { getString(R.string.peer_offline) },
+                        phase = screen.phase,
+                        waiting = { getString(R.string.exit_waiting) },
                     )
                     val enabled = online && row.key != null
                     ListItem(
