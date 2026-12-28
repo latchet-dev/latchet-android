@@ -8,7 +8,9 @@
     <string name="cancel">取消</string>
     <string name="vpn">VPN</string>
     <string name="notify">VPN 已开启</string>
+    <string name="notify_exit_on">正在使用出口节点</string>
     <string name="notify_exit_blocked">出口节点不可用，现在上不了网。</string>
+    <string name="notify_unenrolled">打开 Latchet 加入网络。</string>
     <string name="disconnect">断开连接</string>
     <string name="offline">未连接</string>
     <string name="connecting">正在连接…</string>
@@ -78,6 +80,11 @@
     <string name="dial_failed">测试没有完成，请重试。</string>
     <string name="diagnose">诊断</string>
     <string name="autostart">开机后自动连接</string>
+    <string name="always_on_vpn">始终开启 VPN</string>
+    <string name="always_on_active">已开启</string>
+    <string name="always_on_lockdown">已开启（阻止无 VPN 连接）</string>
+    <string name="always_on_lockdown_no_exit">已开启“阻止无 VPN 连接”。未选择出口节点时无法访问互联网，选择出口节点即可恢复。</string>
+    <string name="always_on_manage">在系统设置中管理</string>
     <string name="check_network">设备网络</string>
     <string name="net_wifi">Wi-Fi</string>
     <string name="net_cell">移动数据</string>

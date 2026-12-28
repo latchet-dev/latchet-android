@@ -124,6 +124,13 @@ class StateTest {
         val through = Screen(Phase.CONNECTED, exits = listOf("gw1"), exiting = true, peers = listOf(peer("gw1", true)))
         val unreachable = through.copy(peers = listOf(peer("gw1", false)))
         val missing = Screen(Phase.CONNECTED, exits = emptyList(), exiting = true)
+        val lostReconnecting = Screen(
+            Phase.CONNECTING,
+            code = "server_unreachable",
+            exits = emptyList(),
+            exiting = true,
+            lost = true,
+        )
 
         assertEquals(
             NotificationState(R.string.connecting),
@@ -137,16 +144,29 @@ class StateTest {
             NotificationState(R.string.reconnecting),
             notificationState(Screen(Phase.CONNECTING, code = "server_unreachable"), ExitSelection.None),
         )
+        // When the network carrying the exit fails, phase is CONNECTING, yet traffic is blocked.
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisableExit = true),
+            notificationState(lostReconnecting, ExitSelection.Auto),
+        )
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisableExit = false),
+            notificationState(lostReconnecting, ExitSelection.Auto, sdkInt = 30),
+        )
         assertEquals(
             NotificationState(R.string.stopping),
             notificationState(Screen(Phase.STOPPING), ExitSelection.None),
+        )
+        assertEquals(
+            NotificationState(R.string.stopping),
+            notificationState(lostReconnecting.copy(phase = Phase.STOPPING), ExitSelection.Auto),
         )
         assertEquals(
             NotificationState(R.string.notify),
             notificationState(Screen(Phase.CONNECTED), ExitSelection.None),
         )
         assertEquals(
-            NotificationState(R.string.exit_on, textArg = "gw1"),
+            NotificationState(R.string.notify_exit_on),
             notificationState(through, ExitSelection.Auto),
         )
         assertEquals(
@@ -157,9 +177,9 @@ class StateTest {
             NotificationState(R.string.notify_exit_blocked, showDisableExit = true),
             notificationState(unreachable, ExitSelection.Auto),
         )
-        // Exit recovery returns to the active exit notification without the blocked-exit action.
+        // Exit recovery returns to the active exit notification without the blocked-exit action or node name.
         assertEquals(
-            NotificationState(R.string.exit_on, textArg = "gw1"),
+            NotificationState(R.string.notify_exit_on),
             notificationState(through, ExitSelection.Auto),
         )
         // Turning the exit switch off returns to the normal notification even while no exit exists.
@@ -188,7 +208,7 @@ class StateTest {
             notificationState(Screen(Phase.CONNECTED), ExitSelection.None, alwaysOn = true, sdkInt = 34),
         )
         assertEquals(
-            NotificationState(R.string.exit_on, textArg = "gw1", showDisconnect = false),
+            NotificationState(R.string.notify_exit_on, showDisconnect = false),
             notificationState(through, ExitSelection.Auto, alwaysOn = true, sdkInt = 34),
         )
         assertEquals(
@@ -855,7 +875,7 @@ class StateTest {
         val pinnedEu = ExitSelection.Pinned(euKey, "eu-central-1")
         assertEquals(ExitState.Through("eu-central-1"), exitState(screen, pinnedEu))
         assertFalse(isExitBlocked(screen, pinnedEu))
-        assertEquals(NotificationState(R.string.exit_on, textArg = "eu-central-1"), notificationState(screen, pinnedEu))
+        assertEquals(NotificationState(R.string.notify_exit_on), notificationState(screen, pinnedEu))
         assertEquals(
             TilePresentation(TileStatus.ACTIVE, subtitleText = "Studio"),
             tilePresentation(screen, enrolled = true, savedName = null, savedSuffix = null, exitSelection = pinnedEu),
@@ -871,7 +891,7 @@ class StateTest {
         )
         assertEquals(ExitState.Through("frankfurt-gw"), exitState(renamed, pinnedEu))
         assertFalse(isExitBlocked(renamed, pinnedEu))
-        assertEquals(NotificationState(R.string.exit_on, textArg = "frankfurt-gw"), notificationState(renamed, pinnedEu))
+        assertEquals(NotificationState(R.string.notify_exit_on), notificationState(renamed, pinnedEu))
         val renamedRows = exitRows(renamed, pinnedEu)
         assertEquals(2, renamedRows.size)
         assertFalse(renamedRows[0].selected)
@@ -1439,6 +1459,47 @@ class StateTest {
             assertFalse("report must not contain backup name: $line", line.contains(secretBackup))
             assertFalse("report must not contain node key: $line", line.contains(secretKey))
             assertFalse("report must not contain IP address: $line", line.contains(secretIp))
+        }
+    }
+
+    @Test fun alwaysOnStatusResReflectsActiveAndLockdownStates() {
+        val pinned = ExitSelection.Pinned("aa".repeat(32), "home-gw")
+        assertEquals(R.string.always_on_manage, alwaysOnStatusRes(Vpn(), ExitSelection.None))
+        assertEquals(R.string.always_on_manage, alwaysOnStatusRes(Vpn(alwaysOn = false, lockdown = true), ExitSelection.None))
+        assertEquals(R.string.always_on_active, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = false), ExitSelection.None))
+        assertEquals(R.string.always_on_active, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = false), ExitSelection.Auto))
+        assertEquals(R.string.always_on_lockdown_no_exit, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None))
+        assertTrue(isLockdownWithoutExit(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None))
+        assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
+        assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), pinned))
+        assertFalse(isLockdownWithoutExit(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
+    }
+
+    @Test fun alwaysOnReportLineFormatsBooleansWithoutSensitiveData() {
+        val secretVpn = Vpn(
+            phase = Phase.CONNECTED,
+            networks = listOf(
+                Screen(
+                    phase = Phase.CONNECTED,
+                    name = "secret-pixel",
+                    network = "secret-net",
+                    suffix = "secret.internal",
+                    ip6 = "fd7a:115c::42",
+                ),
+            ),
+        )
+        val cases = listOf(
+            Triple(false, false, "always_on: false, lockdown=false"),
+            Triple(true, false, "always_on: true, lockdown=false"),
+            Triple(true, true, "always_on: true, lockdown=true"),
+            Triple(false, true, "always_on: false, lockdown=true"),
+        )
+        for ((alwaysOn, lockdown, expected) in cases) {
+            val line = alwaysOnReportLine(secretVpn.copy(alwaysOn = alwaysOn, lockdown = lockdown))
+            assertEquals(expected, line)
+            assertFalse("report must not contain device name: $line", line.contains("secret-pixel"))
+            assertFalse("report must not contain network name: $line", line.contains("secret-net"))
+            assertFalse("report must not contain IP address: $line", line.contains("fd7a:115c::42"))
         }
     }
 

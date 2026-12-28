@@ -8,7 +8,9 @@
     <string name="cancel">Cancel</string>
     <string name="vpn">VPN</string>
     <string name="notify">VPN is on</string>
+    <string name="notify_exit_on">Using an exit node</string>
     <string name="notify_exit_blocked">Exit node unavailable. Internet traffic is blocked.</string>
+    <string name="notify_unenrolled">Open Latchet to join a network.</string>
     <string name="disconnect">Disconnect</string>
     <string name="offline">Not connected</string>
     <string name="connecting">Connecting…</string>
@@ -78,6 +80,11 @@
     <string name="dial_failed">The test didn’t finish. Try again.</string>
     <string name="diagnose">Diagnostics</string>
     <string name="autostart">Connect after restart</string>
+    <string name="always_on_vpn">Always-on VPN</string>
+    <string name="always_on_active">Active</string>
+    <string name="always_on_lockdown">Active with lockdown</string>
+    <string name="always_on_lockdown_no_exit">Blocking connections without VPN. Internet traffic won’t work without an exit node. Choose an exit node to go online.</string>
+    <string name="always_on_manage">Manage in Android settings</string>
     <string name="check_network">Device network</string>
     <string name="net_wifi">Wi-Fi</string>
     <string name="net_cell">Mobile data</string>

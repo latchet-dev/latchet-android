@@ -123,12 +123,16 @@ class NetworksTest {
         assertFalse(vpnExitBlocked(listOf(first, second), choice))
 
         // The other network's exit node does not step in.
-        val lost = second.copy(phase = Phase.CONNECTING, exits = emptyList(), lost = true)
+        val lost = second.copy(phase = Phase.CONNECTING, code = "server_unreachable", exits = emptyList(), lost = true)
         assertEquals(ExitState.Lost, exitState(lost, choice.on("2")))
         assertTrue(vpnExitBlocked(listOf(first, lost), choice))
         assertEquals(
             NotificationState(R.string.notify_exit_blocked, showDisableExit = true),
             notificationState(Vpn(Phase.CONNECTED, networks = listOf(first, lost)), choice),
+        )
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisableExit = true),
+            notificationState(Vpn(Phase.CONNECTING, networks = listOf(first.copy(phase = Phase.CONNECTING), lost)), choice),
         )
         assertFalse(vpnExitBlocked(listOf(first, lost), ExitChoice()))
     }

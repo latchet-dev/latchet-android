@@ -28,7 +28,7 @@
             android:exported="false" android:foregroundServiceType="systemExempted"
             tools:ignore="ForegroundServicePermission">
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
-            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false"/>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="true"/>
         </service>
         <service android:name=".QuickTile" android:exported="true"
             android:icon="@drawable/notify" android:label="@string/tile_label"

@@ -373,7 +373,7 @@ internal const val PREF_EXIT_LEGACY = "exit"
 internal const val PREF_EXIT_MODE = "exit_mode"
 internal const val PREF_EXIT_KEY = "exit_key"
 internal const val PREF_EXIT_NAME = "exit_name"
-internal const val PREF_NOTIFICATIONS_ASKED = "notifications_asked"
+internal const val PREF_ASKED_NOTIFICATIONS = "asked_notifications"
 
 internal fun Context.networkPrefs(): SharedPreferences =
     getSharedPreferences(PREF_NETWORK_STORE, Context.MODE_PRIVATE)
@@ -583,7 +583,6 @@ internal fun shouldRequestNotificationPermission(
 
 internal data class NotificationState(
     val textRes: Int,
-    val textArg: String? = null,
     val showDisconnect: Boolean = true,
     val showDisableExit: Boolean = false,
 )
@@ -595,6 +594,13 @@ internal fun notificationState(
     sdkInt: Int = 31,
 ): NotificationState {
     val showDisconnect = !alwaysOn
+    if (vpn.phase != Phase.STOPPING && vpnExitBlocked(vpn.networks, choice)) {
+        return NotificationState(
+            textRes = R.string.notify_exit_blocked,
+            showDisconnect = showDisconnect,
+            showDisableExit = sdkInt >= 31,
+        )
+    }
     return when (vpn.phase) {
         Phase.CONNECTING -> {
             val reconnecting = vpn.networks.any { it.phase == Phase.CONNECTING && reconnectCause(it.code) != null } ||
@@ -606,22 +612,10 @@ internal fun notificationState(
         }
         Phase.CONNECTED -> {
             val exit = exitScreen(vpn.networks, choice)?.let { exitState(it, choice.on(it.id)) }
-            when (exit) {
-                ExitState.Missing, ExitState.Lost, ExitState.Forgotten, is ExitState.Unreachable, is ExitState.Withdrawn -> NotificationState(
-                    textRes = R.string.notify_exit_blocked,
-                    showDisconnect = showDisconnect,
-                    showDisableExit = sdkInt >= 31,
-                )
-                is ExitState.Through -> NotificationState(
-                    textRes = R.string.exit_on,
-                    textArg = exit.name,
-                    showDisconnect = showDisconnect,
-                )
-                else -> NotificationState(
-                    textRes = R.string.notify,
-                    showDisconnect = showDisconnect,
-                )
-            }
+            NotificationState(
+                textRes = if (exit is ExitState.Through) R.string.notify_exit_on else R.string.notify,
+                showDisconnect = showDisconnect,
+            )
         }
         Phase.STOPPING -> NotificationState(
             textRes = R.string.stopping,
@@ -698,6 +692,22 @@ internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagn
             canTurnOff = false,
         )
     }
+}
+
+/** Sanitized diagnostics report line for Android Always-on VPN state. */
+internal fun alwaysOnReportLine(vpn: Vpn): String =
+    "always_on: ${vpn.alwaysOn}, lockdown=${vpn.lockdown}"
+
+/** Whether Android lockdown is blocking ordinary internet traffic because no exit node is selected. */
+internal fun isLockdownWithoutExit(vpn: Vpn, exitSelection: ExitSelection): Boolean =
+    vpn.alwaysOn && vpn.lockdown && !exitSelection.enabled
+
+/** Supporting text resource for the Always-on VPN row on the Status screen. */
+internal fun alwaysOnStatusRes(vpn: Vpn, exitSelection: ExitSelection = ExitSelection.None): Int = when {
+    isLockdownWithoutExit(vpn, exitSelection) -> R.string.always_on_lockdown_no_exit
+    vpn.alwaysOn && vpn.lockdown -> R.string.always_on_lockdown
+    vpn.alwaysOn -> R.string.always_on_active
+    else -> R.string.always_on_manage
 }
 
 /** Sanitized diagnostics report line for exit routing, omitting all device names, keys, and addresses. */

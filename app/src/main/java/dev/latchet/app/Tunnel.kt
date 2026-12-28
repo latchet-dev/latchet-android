@@ -140,9 +140,16 @@ internal object Starting {
 private class Ended(val code: String?) : Exception()
 
 class Tunnel : VpnService() {
+    companion object {
+        private const val NOTIFY_VPN_ID = 1
+        private const val NOTIFY_UNENROLLED_ID = 2
+    }
+
     private var job: Job? = null
     private var lastStartId = 0
-    private var wake: ParcelFileDescriptor? = null
+    @Volatile private var alwaysOnSession = false
+    @Volatile private var lockdownSession = false
+    @Volatile private var wake: ParcelFileDescriptor? = null
     private val screenInteractive = MutableStateFlow(true)
     private val powerModes = Connection.uiVisible
         .combine(screenInteractive, ::powerMode)
@@ -164,16 +171,26 @@ class Tunnel : VpnService() {
         if (intent?.action == "disable_exit") {
             if (job == null) {
                 stopSelf(lastStartId)
-            } else {
-                val apply = Connection.applyExit
-                if (apply != null) {
-                    apply(ExitChoice())
-                } else {
-                    writeExitChoice(networkPrefs(), ExitChoice())
-                }
+                return START_NOT_STICKY
             }
-            return START_NOT_STICKY
+            val apply = Connection.applyExit
+            if (apply != null) {
+                apply(ExitChoice())
+            } else {
+                writeExitChoice(networkPrefs(), ExitChoice())
+            }
+            return if (alwaysOnSession) START_STICKY else START_NOT_STICKY
         }
+        // VpnService.isAlwaysOn() returns false until Builder.establish() creates a TUN interface;
+        // Android's Always-on launcher starts the service with SERVICE_INTERFACE (or null on START_STICKY restart).
+        val liveAlwaysOn = isAlwaysOn
+        val alwaysOn = liveAlwaysOn ||
+            intent == null ||
+            intent.action == SERVICE_INTERFACE ||
+            (job != null && alwaysOnSession)
+        val lockdown = if (liveAlwaysOn) isLockdownEnabled else lockdownSession
+        alwaysOnSession = alwaysOn
+        lockdownSession = lockdown
         // One that arrives while the VPN is stopping waits for the next start.
         if (job != null && Connection.vpn.value.phase == Phase.STOPPING) return START_NOT_STICKY
         val join = Connection.join
@@ -181,11 +198,24 @@ class Tunnel : VpnService() {
         if (job != null) {
             // One that ends just now takes no more. Its end starts the service again.
             if (join != null && group?.join(join) != true) Connection.join = join
+            Connection.vpn.update { it.copy(alwaysOn = alwaysOn, lockdown = lockdown) }
+            return if (alwaysOn) START_STICKY else START_NOT_STICKY
+        }
+        val hasEnrolled = savedNetworks(networkPrefs())
+            .filter { it.id !in Starting.leaving }
+            .any { hasEnrolledNode(networkDir(noBackupFilesDir, it.id)) }
+        if (join == null && !hasEnrolled) {
+            val manager = ensureNotificationChannel()
+            // Satisfy startForegroundService if triggered via foreground start, then stop cleanly.
+            startForeground(NOTIFY_VPN_ID, notification(R.string.notify_unenrolled, ongoing = false))
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            notifyIfPermitted(manager, NOTIFY_UNENROLLED_ID, notification(R.string.notify_unenrolled, ongoing = false))
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        val channel = NotificationChannel("vpn", "Latchet", NotificationManager.IMPORTANCE_LOW)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        startForeground(1, notification(NotificationState(R.string.connecting, showDisconnect = !isAlwaysOn)))
+        val manager = ensureNotificationChannel()
+        manager.cancel(NOTIFY_UNENROLLED_ID)
+        startForeground(NOTIFY_VPN_ID, notification(NotificationState(R.string.connecting, showDisconnect = !alwaysOn)))
         val pipe = ParcelFileDescriptor.createPipe()
         wake = pipe[1]
         registerScreenReceiver()
@@ -216,14 +246,18 @@ class Tunnel : VpnService() {
                     job = null
                     group = null
                     val networks = Connection.vpn.value.networks.filter { it.phase == Phase.ERROR }
-                    Connection.vpn.value = if (end == Phase.ERROR) Vpn(end, code, networks) else Vpn()
+                    Connection.vpn.value = if (end == Phase.ERROR) {
+                        Vpn(end, code, networks, alwaysOn = alwaysOnSession, lockdown = lockdownSession)
+                    } else {
+                        Vpn(alwaysOn = alwaysOnSession, lockdown = lockdownSession)
+                    }
                     if (Connection.join != null) startForegroundService(Intent(this@Tunnel, Tunnel::class.java))
                     // Without the ID this would also stop a connect request that just arrived.
                     stopSelf(lastStartId)
                 }
             }
         }
-        return START_NOT_STICKY
+        return if (alwaysOn) START_STICKY else START_NOT_STICKY
     }
 
     /** A network on the VPN, or one that is trying to get there. */
@@ -264,7 +298,8 @@ class Tunnel : VpnService() {
         private val arrived = AtomicBoolean()
         private var exiting = false
         private var ended: Ended? = null
-        private val notified = AtomicReference(NotificationState(R.string.connecting, showDisconnect = !isAlwaysOn))
+        private val notified = AtomicReference(NotificationState(R.string.connecting, showDisconnect = !alwaysOnSession))
+        @Volatile private var established = false
 
         init {
             first?.let { members += Member(freeId(), it) }
@@ -381,6 +416,9 @@ class Tunnel : VpnService() {
                                 // The new interface takes over before the old one closes, so nothing leaves in between.
                                 val previous = tun
                                 tun = next
+                                established = true
+                                alwaysOnSession = isAlwaysOn
+                                lockdownSession = isLockdownEnabled
                                 forwarder?.close()
                                 forwarder = Forwarder(next.fileDescriptor, opened)
                                 applied = planned
@@ -403,6 +441,7 @@ class Tunnel : VpnService() {
                     joinLater()
                     Packet.setTarget(opened, -1, null)
                     forwarder?.close()
+                    established = false
                     tun?.close()
                     withContext(NonCancellable) { nodes.coroutineContext.job.cancelAndJoin() }
                     synchronized(lock) { handle = 0 }
@@ -634,10 +673,14 @@ class Tunnel : VpnService() {
         fun publish() {
             // Posted under the lock too: an older state must not come after a newer one.
             synchronized(lock) {
+                if (established) {
+                    alwaysOnSession = isAlwaysOn
+                    lockdownSession = isLockdownEnabled
+                }
                 val choice = readExitChoice(prefs)
                 val networks = members.map { screen(it, choice) }
                 val phase = if (ended != null) Phase.ERROR else overallPhase(networks)
-                val vpn = Vpn(phase, ended?.code, networks)
+                val vpn = Vpn(phase, ended?.code, networks, alwaysOn = alwaysOnSession, lockdown = lockdownSession)
                 mainExecutor.execute {
                     if (group !== this || Connection.vpn.value.phase == Phase.STOPPING) return@execute
                     Connection.vpn.value = vpn
@@ -679,11 +722,11 @@ class Tunnel : VpnService() {
         }
 
         private fun postNotification(state: NotificationState) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            ) {
-                getSystemService(NotificationManager::class.java).notify(1, notification(state))
-            }
+            notifyIfPermitted(
+                getSystemService(NotificationManager::class.java),
+                NOTIFY_VPN_ID,
+                notification(state),
+            )
         }
 
         fun repostNotification() {
@@ -694,7 +737,7 @@ class Tunnel : VpnService() {
             val state = notificationState(
                 vpn = vpn,
                 choice = choice,
-                alwaysOn = isAlwaysOn,
+                alwaysOn = alwaysOnSession,
                 sdkInt = Build.VERSION.SDK_INT,
             )
             if (notified.getAndSet(state) != state) {
@@ -703,22 +746,36 @@ class Tunnel : VpnService() {
         }
     }
 
-    private fun notification(state: NotificationState): Notification {
-        val text = if (state.textArg != null) {
-            getString(state.textRes, state.textArg)
-        } else {
-            getString(state.textRes)
+    private fun notifyIfPermitted(manager: NotificationManager, id: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            manager.notify(id, notification)
         }
+    }
+
+    private fun ensureNotificationChannel(): NotificationManager {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel("vpn", "Latchet", NotificationManager.IMPORTANCE_LOW)
+        manager.createNotificationChannel(channel)
+        return manager
+    }
+
+    private fun notification(textRes: Int, ongoing: Boolean = true): Notification =
+        notification(NotificationState(textRes, showDisconnect = false), ongoing = ongoing)
+
+    private fun notification(state: NotificationState, ongoing: Boolean = true): Notification {
         val builder = Notification.Builder(this, "vpn")
             .setSmallIcon(R.drawable.notify)
             .setContentTitle("Latchet")
-            .setContentText(text)
+            .setContentText(getString(state.textRes))
             .setContentIntent(
                 PendingIntent.getActivity(
                     this, 0, Intent(this, Main::class.java), PendingIntent.FLAG_IMMUTABLE,
                 ),
             )
-            .setOngoing(true)
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
         if (state.showDisconnect) {
             val stopIntent = PendingIntent.getService(
                 this,
@@ -773,7 +830,9 @@ class Tunnel : VpnService() {
 
     private fun disconnect() {
         if (job == null) {
-            if (!Connection.vpn.value.idle) Connection.vpn.value = Vpn()
+            if (!Connection.vpn.value.idle) {
+                Connection.vpn.value = Vpn(alwaysOn = alwaysOnSession, lockdown = lockdownSession)
+            }
             stopSelf(lastStartId)
             return
         }
