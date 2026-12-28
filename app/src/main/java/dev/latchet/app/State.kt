@@ -447,8 +447,8 @@ internal data class ExitRow(
 
 /** Builds picker rows for all offered exits plus any saved pinned exit, matching selection by node key. */
 internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> = buildList {
-    val connected = screen.phase == Phase.CONNECTED
-    if (connected) {
+    val disconnected = screen.idle || screen.phase == Phase.STOPPING
+    if (!disconnected) {
         for (name in screen.exits) {
             val peer = exitPeer(screen, name)
             val key = peer?.peer?.key?.takeIf { it.isNotBlank() }
@@ -457,7 +457,7 @@ internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> =
         }
     }
     if (selection is ExitSelection.Pinned && none { it.selected }) {
-        val peer = if (connected) screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key } else null
+        val peer = if (!disconnected) screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key } else null
         add(
             ExitRow(
                 key = selection.key,
@@ -465,7 +465,7 @@ internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> =
                 peer = peer,
                 offered = false,
                 selected = true,
-                waiting = !connected,
+                waiting = disconnected,
             ),
         )
     }
@@ -478,10 +478,10 @@ internal fun exitRowSubtitle(
     peerSummary: (dev.latchet.PeerStatus) -> String,
     withdrawn: () -> String,
     offline: () -> String,
-    phase: Phase = Phase.CONNECTED,
-    waiting: () -> String = { "" },
+    waiting: Boolean = false,
+    waitingText: () -> String = { "" },
 ): String = when {
-    phase != Phase.CONNECTED -> waiting()
+    waiting -> waitingText()
     !offered -> withdrawn()
     peer != null -> peerSummary(peer)
     else -> offline()

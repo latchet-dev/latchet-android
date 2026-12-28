@@ -135,8 +135,6 @@
     <string name="exit_waiting">Takes effect once connected</string>
     <string name="exit_waiting_auto">Auto · Takes effect once connected</string>
     <string name="exit_waiting_pinned">%s · Takes effect once connected</string>
-    <string name="exit_disconnected_notice">VPN is off. Reconnect to view available exit nodes.</string>
-    <string name="exit_reconnecting_notice">Reconnecting to the VPN. Available exit nodes will appear once connected.</string>
     <string name="exit_check_unavailable">Unavailable</string>
     <string name="exit_check_waiting">Waiting</string>
     <string name="exit_check_off">Off, available</string>

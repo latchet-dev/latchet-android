@@ -899,10 +899,15 @@ class StateTest {
 
     @Test fun exitRowsAndSubtitleReflectPhaseAcrossAllPhases() {
         val key1 = "11".repeat(32)
+        val key2 = "22".repeat(32)
         val pinned = ExitSelection.Pinned(key1, "office-gw")
-        val onlinePeer = PeerStatus(Peer(name = "office-gw", key = key1, ip6 = "", tags = emptyList()), true, "direct", 12)
+        val onlinePeer1 = PeerStatus(Peer(name = "office-gw", key = key1, ip6 = "", tags = emptyList()), true, "direct", 12)
+        val onlinePeer2 = PeerStatus(Peer(name = "home-gw", key = key2, ip6 = "", tags = emptyList()), true, "direct", 18)
 
         for (phase in Phase.entries) {
+            val disconnected = phase == Phase.OFFLINE || phase == Phase.STOPPING || phase == Phase.ERROR
+
+            // With no offered exits: None/Auto have no rows, Pinned keeps its saved row.
             val emptyScreen = Screen(phase = phase, exits = emptyList())
             assertTrue("None has no rows in $phase", exitRows(emptyScreen, ExitSelection.None).isEmpty())
             assertTrue("Auto has no rows in $phase", exitRows(emptyScreen, ExitSelection.Auto).isEmpty())
@@ -914,21 +919,50 @@ class StateTest {
             assertEquals("office-gw", row.name)
             assertTrue(row.selected)
             assertFalse(row.offered)
-            assertEquals(phase != Phase.CONNECTED, row.waiting)
+            assertEquals(disconnected, row.waiting)
 
             val subtitle = exitRowSubtitle(
                 offered = row.offered,
-                peer = onlinePeer,
+                peer = onlinePeer1,
                 peerSummary = { "Direct · ${it.rttMs} ms" },
                 withdrawn = { "No longer an exit node" },
                 offline = { "Offline" },
-                phase = phase,
-                waiting = { "Takes effect once connected" },
+                waiting = row.waiting,
+                waitingText = { "Takes effect once connected" },
             )
-            if (phase == Phase.CONNECTED) {
-                assertEquals("No longer an exit node", subtitle)
-            } else {
+            if (disconnected) {
                 assertEquals("Takes effect once connected", subtitle)
+            } else {
+                assertEquals("No longer an exit node", subtitle)
+            }
+
+            // With known offered exits (e.g. while connected, reconnecting, or paused):
+            // CONNECTING and CONNECTED keep all offered exits visible and switchable.
+            val populatedScreen = Screen(
+                phase = phase,
+                exits = listOf("office-gw", "home-gw"),
+                peers = listOf(onlinePeer1, onlinePeer2),
+            )
+            val populatedRows = exitRows(populatedScreen, pinned)
+            if (disconnected) {
+                assertEquals("Disconnected hides stale exits in $phase", 1, populatedRows.size)
+                assertTrue(populatedRows.single().waiting)
+                assertFalse(populatedRows.single().offered)
+            } else {
+                assertEquals("Active phase keeps offered exits in $phase", 2, populatedRows.size)
+                assertTrue(populatedRows.all { it.offered && !it.waiting })
+                assertEquals(
+                    "Direct · 12 ms",
+                    exitRowSubtitle(
+                        offered = populatedRows[0].offered,
+                        peer = populatedRows[0].peer,
+                        peerSummary = { "Direct · ${it.rttMs} ms" },
+                        withdrawn = { "No longer an exit node" },
+                        offline = { "Offline" },
+                        waiting = populatedRows[0].waiting,
+                        waitingText = { "Takes effect once connected" },
+                    ),
+                )
             }
         }
     }
