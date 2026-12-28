@@ -7,14 +7,16 @@ import dev.latchet.Node
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
 import java.util.concurrent.Semaphore
+import java.util.concurrent.locks.LockSupport
 
 internal object Packet {
     external fun attach(node: Node, fd: Int): Long
     external fun setTarget(handle: Long, tunFd: Int, dns: ByteArray?)
     external fun setExit(handle: Long, key: String?): Boolean
     external fun config(node: Node): String
+    external fun bindOutbound(handle: Long, bytes: ByteBuffer?)
     /** False while the queue is full; offer the same packet again. */
-    external fun input(handle: Long, bytes: ByteBuffer, length: Int): Boolean
+    external fun input(handle: Long, length: Int): Boolean
     external fun detach(handle: Long)
 }
 
@@ -74,36 +76,158 @@ private fun writePacket(fd: FileDescriptor, data: ByteArray, length: Int) {
     }
 }
 
-/** Carries packets until [wake] is closed or written to. True when it was written to. */
-internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescriptor,
-                  handle: Long, mtu: Int): Boolean {
-    val poll = arrayOf(tun, replies, wake).map {
+internal const val MAX_TUN_BURST = 64
+internal const val SHORT_RETRY_LIMIT = 2
+internal const val SHORT_RETRY_NANOS = 100_000L
+internal const val INITIAL_BACKOFF_MS = 1
+internal const val MAX_BACKOFF_MS = 16
+
+internal const val POLL_TUN = 1
+internal const val POLL_REPLIES = 2
+internal const val POLL_WAKE = 4
+
+internal const val TUN_READ_EAGAIN = -1
+internal const val TUN_READ_EINTR = -2
+
+internal interface PumpIo {
+    fun bindOutbound(buffer: ByteBuffer?)
+    fun poll(watchTun: Boolean, timeoutMs: Int): Int
+    fun readWake(): Boolean
+    fun readReply()
+    fun readTun(outbound: ByteBuffer): Int
+    fun input(length: Int): Boolean
+    fun parkNanos(nanos: Long)
+    fun close()
+}
+
+private class AndroidPumpIo(
+    private val tun: FileDescriptor,
+    private val replies: FileDescriptor,
+    private val wake: FileDescriptor,
+    private val handle: Long,
+    private val mtu: Int,
+) : PumpIo {
+    private val poll = arrayOf(tun, replies, wake).map {
         StructPollfd().apply { fd = it; events = OsConstants.POLLIN.toShort() }
     }.toTypedArray()
-    val outbound = ByteBuffer.allocateDirect(mtu)
-    val inbound = ByteArray(mtu)
-    val forwarder = Forwarder(tun)
+    private val inbound = ByteArray(mtu)
+    private val wakeBuf = ByteArray(16)
+    private val forwarder = Forwarder(tun)
+
+    override fun bindOutbound(buffer: ByteBuffer?) {
+        Packet.bindOutbound(handle, buffer)
+    }
+
+    override fun poll(watchTun: Boolean, timeoutMs: Int): Int {
+        poll[0].events = if (watchTun) OsConstants.POLLIN.toShort() else 0
+        Os.poll(poll, timeoutMs)
+        var ready = 0
+        if (poll[0].revents.toInt() != 0) ready = ready or POLL_TUN
+        if (poll[1].revents.toInt() != 0) ready = ready or POLL_REPLIES
+        if (poll[2].revents.toInt() != 0) ready = ready or POLL_WAKE
+        return ready
+    }
+
+    override fun readWake(): Boolean = Os.read(wake, wakeBuf, 0, wakeBuf.size) > 0
+
+    override fun readReply() {
+        val count = Os.read(replies, inbound, 0, mtu)
+        check(count > 0)
+        forwarder.resolve(inbound.copyOf(count))
+    }
+
+    override fun readTun(outbound: ByteBuffer): Int {
+        outbound.clear()
+        return try {
+            Os.read(tun, outbound)
+        } catch (e: ErrnoException) {
+            when (e.errno) {
+                OsConstants.EAGAIN -> TUN_READ_EAGAIN
+                OsConstants.EINTR -> TUN_READ_EINTR
+                else -> throw e
+            }
+        }
+    }
+
+    override fun input(length: Int): Boolean = Packet.input(handle, length)
+
+    override fun parkNanos(nanos: Long) {
+        LockSupport.parkNanos(nanos)
+    }
+
+    override fun close() {
+        forwarder.close()
+    }
+}
+
+/** Carries packets until [wake] is closed or written to. True when it was written to. */
+internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescriptor,
+                  handle: Long, mtu: Int): Boolean =
+    pumpLoop(ByteBuffer.allocateDirect(mtu), AndroidPumpIo(tun, replies, wake, handle, mtu))
+
+internal fun pumpLoop(outbound: ByteBuffer, io: PumpIo): Boolean {
     // A packet the library had no room for. The tun is not read again until
     // it is taken, so the system holds the rest instead of losing it.
     var waiting = 0
+    var backoffMs = INITIAL_BACKOFF_MS
+    io.bindOutbound(outbound)
     try {
         while (true) {
-            poll[0].events = if (waiting == 0) OsConstants.POLLIN.toShort() else 0
-            Os.poll(poll, if (waiting == 0) -1 else 1)
-            if (poll[2].revents.toInt() != 0) return Os.read(wake, ByteArray(16), 0, 16) > 0
-            if (poll[1].revents.toInt() != 0) {
-                val count = Os.read(replies, inbound, 0, mtu)
-                check(count > 0)
-                forwarder.resolve(inbound.copyOf(count))
+            val ready = io.poll(watchTun = waiting == 0, timeoutMs = if (waiting == 0) -1 else backoffMs)
+            if (ready and POLL_WAKE != 0) return io.readWake()
+            if (ready and POLL_REPLIES != 0) io.readReply()
+
+            var drainTun = false
+            if (waiting > 0) {
+                if (io.input(waiting)) {
+                    waiting = 0
+                    backoffMs = INITIAL_BACKOFF_MS
+                    drainTun = true
+                } else {
+                    backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
+                }
+            } else if (ready and POLL_TUN != 0) {
+                drainTun = true
             }
-            if (waiting == 0 && poll[0].revents.toInt() != 0) {
-                outbound.clear()
-                waiting = Os.read(tun, outbound)
-                check(waiting > 0)
+
+            if (drainTun) {
+                for (burst in 0 until MAX_TUN_BURST) {
+                    val count = io.readTun(outbound)
+                    if (count == TUN_READ_EAGAIN || count == TUN_READ_EINTR) break
+                    check(count > 0)
+                    waiting = count
+                    if (io.input(waiting)) {
+                        waiting = 0
+                        backoffMs = INITIAL_BACKOFF_MS
+                        continue
+                    }
+                    // Queue is full: try a couple of short parks before falling back to Os.poll backoff,
+                    // confirming first that neither wake nor replies is pending.
+                    var interrupted = false
+                    for (attempt in 0 until SHORT_RETRY_LIMIT) {
+                        val pending = io.poll(watchTun = false, timeoutMs = 0)
+                        if (pending and POLL_WAKE != 0) return io.readWake()
+                        if (pending and POLL_REPLIES != 0) {
+                            io.readReply()
+                            interrupted = true
+                            break
+                        }
+                        io.parkNanos(SHORT_RETRY_NANOS)
+                        if (io.input(waiting)) {
+                            waiting = 0
+                            backoffMs = INITIAL_BACKOFF_MS
+                            break
+                        }
+                    }
+                    if (waiting > 0 || interrupted) break
+                }
             }
-            if (waiting > 0 && Packet.input(handle, outbound, waiting)) waiting = 0
         }
     } finally {
-        forwarder.close()
+        try {
+            io.bindOutbound(null)
+        } finally {
+            io.close()
+        }
     }
 }

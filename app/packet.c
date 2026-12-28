@@ -14,6 +14,9 @@ typedef struct {
     int tun_fd;
     uint8_t dns[4];
     int has_dns;
+    jobject outbound_ref;
+    const uint8_t *outbound_bytes;
+    jlong outbound_cap;
 } packet_context;
 
 // Only the stack's own REFUSED replies may leave the network. Reuse its
@@ -117,20 +120,39 @@ jstring JNI(config)(JNIEnv *env, jobject self, jobject node) {
     return result;
 }
 
-// False only while the queue is full, so the caller can offer the packet again.
-jboolean JNI(input)(JNIEnv *env, jobject self, jlong handle, jobject buffer, jint len) {
+void JNI(bindOutbound)(JNIEnv *env, jobject self, jlong handle, jobject buffer) {
     (void)self;
-    if (handle == 0 || !buffer || len <= 0) return JNI_TRUE;
+    if (handle == 0) return;
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
+    if (ctx->outbound_ref != NULL) {
+        (*env)->DeleteGlobalRef(env, ctx->outbound_ref);
+        ctx->outbound_ref = NULL;
+        ctx->outbound_bytes = NULL;
+        ctx->outbound_cap = 0;
+    }
+    if (buffer == NULL) return;
     void *bytes = (*env)->GetDirectBufferAddress(env, buffer);
     jlong cap = (*env)->GetDirectBufferCapacity(env, buffer);
-    if (!bytes || cap < 0 || (jlong)len > cap) return JNI_TRUE;
+    if (!bytes || cap <= 0) return;
+    jobject ref = (*env)->NewGlobalRef(env, buffer);
+    if (!ref) return;
+    ctx->outbound_ref = ref;
+    ctx->outbound_bytes = (const uint8_t *)bytes;
+    ctx->outbound_cap = cap;
+}
+
+// False only while the queue is full, so the caller can offer the packet again.
+jboolean JNI(input)(JNIEnv *env, jobject self, jlong handle, jint len) {
+    (void)env;
+    (void)self;
+    if (handle == 0 || len <= 0) return JNI_TRUE;
     packet_context *ctx = (packet_context *)(intptr_t)handle;
-    int32_t result = latchet_packet_input(ctx->handle, (const uint8_t *)bytes, (size_t)len, NULL);
+    if (!ctx->outbound_bytes || ctx->outbound_cap <= 0 || (jlong)len > ctx->outbound_cap) return JNI_TRUE;
+    int32_t result = latchet_packet_input(ctx->handle, ctx->outbound_bytes, (size_t)len, NULL);
     return result != LATCHET_ERROR;
 }
 
 void JNI(detach)(JNIEnv *env, jobject self, jlong handle) {
-    (void)env;
     (void)self;
     if (handle == 0) return;
     packet_context *ctx = (packet_context *)(intptr_t)handle;
@@ -139,6 +161,12 @@ void JNI(detach)(JNIEnv *env, jobject self, jlong handle) {
     ctx->has_dns = 0;
     pthread_mutex_unlock(&ctx->lock);
     if (latchet_packet_detach(ctx->handle, NULL) == LATCHET_OK) {
+        if (ctx->outbound_ref != NULL) {
+            (*env)->DeleteGlobalRef(env, ctx->outbound_ref);
+            ctx->outbound_ref = NULL;
+            ctx->outbound_bytes = NULL;
+            ctx->outbound_cap = 0;
+        }
         pthread_mutex_destroy(&ctx->lock);
         free(ctx);
     }
