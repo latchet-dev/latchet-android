@@ -117,7 +117,7 @@ internal fun peerTitle(state: PeerPageState, fallbackTitle: String): String =
     state.snapshot?.peer?.name?.takeIf { it.isNotBlank() } ?: fallbackTitle
 
 internal fun shouldReturnHomeOnConnect(route: Route, hasPendingJoin: Boolean): Boolean =
-    hasPendingJoin || route !is Route.Peer
+    hasPendingJoin || (route !is Route.Peer && route !is Route.Diagnose)
 
 internal suspend fun probePort(
     dial: suspend (String, Int) -> Unit,
@@ -271,8 +271,12 @@ internal class MainViewModel internal constructor(
         forgetting = true
         scope.launch(mainDispatcher) {
             try {
-                if (disconnectAndForget(screens, stop, { delete() })) clearPeerFilter()
-                else problem = R.string.forget_failed
+                if (disconnectAndForget(screens, stop, { delete() })) {
+                    clearPeerFilter()
+                    go(Route.Home)
+                } else {
+                    problem = R.string.forget_failed
+                }
             } finally {
                 forgetting = false
             }

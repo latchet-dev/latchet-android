@@ -711,4 +711,34 @@ class MainViewModelTest {
         assertNull(peerFallbackError(PeerFallbackKind.RECONNECTING, connecting, R.string.denied))
         assertNull(peerFallbackError(PeerFallbackKind.UNAVAILABLE, connected, R.string.denied))
     }
+
+    @Test fun reconnectWithoutPendingJoinStaysOnDiagnoseRoute() {
+        assertFalse(shouldReturnHomeOnConnect(Route.Diagnose, hasPendingJoin = false))
+        assertTrue(shouldReturnHomeOnConnect(Route.Diagnose, hasPendingJoin = true))
+        assertTrue(shouldReturnHomeOnConnect(Route.ExitNode, hasPendingJoin = false))
+    }
+
+    @Test fun forgetNetworkFromDiagnoseNavigatesHomeOnSuccessAndStaysOnFailure() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(testScope = scope, mainDispatcher = Dispatchers.Unconfined)
+        val screens = MutableStateFlow(Screen(phase = Phase.ERROR, code = "node_removed"))
+        try {
+            model.go(Route.Diagnose)
+            assertEquals(Route.Diagnose, model.route)
+
+            // Failed forget keeps the user on Diagnostics and surfaces the error.
+            model.forgetNetwork(screens, stop = {}, delete = { false })
+            assertEquals(Route.Diagnose, model.route)
+            assertEquals(R.string.forget_failed, model.problem)
+            assertFalse(model.forgetting)
+
+            // Successful forget navigates back to Home (the join screen) and clears the error.
+            model.forgetNetwork(screens, stop = {}, delete = { true })
+            assertEquals(Route.Home, model.route)
+            assertNull(model.problem)
+            assertFalse(model.forgetting)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

@@ -1385,4 +1385,37 @@ class StateTest {
             assertFalse("report must not contain IP address: $line", line.contains(secretIp))
         }
     }
+
+    @Test fun serverCheckActionResolvesRecoveryActionByPhaseAndState() {
+        val offline = Screen(phase = Phase.OFFLINE)
+        val removed = Screen(phase = Phase.ERROR, code = "node_removed")
+        val expired = Screen(phase = Phase.ERROR, code = "node_expired")
+        val timeout = Screen(phase = Phase.ERROR, code = "timeout")
+        val unknownError = Screen(phase = Phase.ERROR, code = null)
+
+        assertEquals(ServerCheckAction.TURN_ON, serverCheckAction(offline, hasSavedNetwork = true))
+        assertEquals(R.string.turn_on_vpn, ServerCheckAction.TURN_ON.labelRes)
+
+        assertEquals(ServerCheckAction.FORGET_AND_REJOIN, serverCheckAction(removed, hasSavedNetwork = true))
+        assertEquals(ServerCheckAction.FORGET_AND_REJOIN, serverCheckAction(expired, hasSavedNetwork = true))
+        assertEquals(R.string.forget_and_rejoin, ServerCheckAction.FORGET_AND_REJOIN.labelRes)
+
+        assertEquals(ServerCheckAction.RECONNECT, serverCheckAction(timeout, hasSavedNetwork = true))
+        assertEquals(ServerCheckAction.RECONNECT, serverCheckAction(unknownError, hasSavedNetwork = true))
+        assertEquals(R.string.reconnect, ServerCheckAction.RECONNECT.labelRes)
+
+        for (phase in listOf(Phase.CONNECTED, Phase.CONNECTING, Phase.STOPPING)) {
+            assertNull(phase.name, serverCheckAction(Screen(phase = phase), hasSavedNetwork = true))
+        }
+
+        // No saved network hides every recovery action.
+        for (screen in listOf(offline, removed, expired, timeout)) {
+            assertNull(serverCheckAction(screen, hasSavedNetwork = false))
+        }
+
+        // Active forget operation hides every recovery action to prevent duplicate triggers.
+        for (screen in listOf(offline, removed, expired, timeout)) {
+            assertNull(serverCheckAction(screen, hasSavedNetwork = true, forgetting = true))
+        }
+    }
 }

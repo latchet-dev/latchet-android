@@ -278,7 +278,7 @@ class Main : ComponentActivity() {
                 }
                 is Route.Peer -> PeerPage(screen, current.key, saved.name.isNotEmpty(), saved.suffix, snack)
                 Route.ExitNode -> ExitNodePage(screen, saved.exit, snack)
-                Route.Diagnose -> Diagnose(screen, saved.exit, snack)
+                Route.Diagnose -> Diagnose(screen, saved.name.isNotEmpty(), saved.exit, snack)
                 Route.Sign -> Sign()
                 Route.Scan -> Scan()
             }
@@ -504,22 +504,31 @@ class Main : ComponentActivity() {
             }
         }
         if (confirming) {
-            AlertDialog(
-                onDismissRequest = { confirming = false },
-                title = { Text(stringResource(R.string.forget_title)) },
-                text = { Text(stringResource(if (idle) R.string.forget_hint else R.string.forget_hint_active)) },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            confirming = false
-                            forgetNetwork()
-                        },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) { Text(stringResource(R.string.forget)) }
+            ForgetNetworkDialog(
+                idle = idle,
+                onConfirm = {
+                    confirming = false
+                    forgetNetwork()
                 },
-                dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.cancel)) } },
+                onDismiss = { confirming = false },
             )
         }
+    }
+
+    @Composable
+    private fun ForgetNetworkDialog(idle: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.forget_title)) },
+            text = { Text(stringResource(if (idle) R.string.forget_hint else R.string.forget_hint_active)) },
+            confirmButton = {
+                TextButton(
+                    onClick = onConfirm,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text(stringResource(R.string.forget)) }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 
     /** Only there when the network offers an exit node, or while exit routing is still enabled without one. */
@@ -1231,7 +1240,7 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Diagnose(screen: Screen, exitSelection: ExitSelection, snack: SnackbarHostState) {
+    private fun Diagnose(screen: Screen, hasSavedNetwork: Boolean, exitSelection: ExitSelection, snack: SnackbarHostState) {
         val copy = Copier(snack)
         val chooseExit = exitSetter(snack)
         val networkState = rememberNetworkSnapshot()
@@ -1239,6 +1248,8 @@ class Main : ComponentActivity() {
         val online = screen.peers.count { it.online }
         val direct = screen.peers.count { it.online && it.path == "direct" }
         val exitCheck = exitDiagnostic(screen, exitSelection)
+        val serverAction = serverCheckAction(screen, hasSavedNetwork, model.forgetting)
+        var confirmingForget by remember { mutableStateOf(false) }
         val version = Regex("""\d+\.\d+\.\d+\S*""").find(Latchet.version)?.value ?: Latchet.version
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(stringResource(R.string.diagnose), { go(Route.Home) }) }) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
@@ -1269,13 +1280,41 @@ class Main : ComponentActivity() {
                     }
                 }
                 item {
+                    val onServerAction: (() -> Unit)? = when (serverAction) {
+                        ServerCheckAction.TURN_ON, ServerCheckAction.RECONNECT -> { { prepare(null) } }
+                        ServerCheckAction.FORGET_AND_REJOIN -> { { confirmingForget = true } }
+                        null -> null
+                    }
+                    val problem = model.problem
                     when (screen.phase) {
                         Phase.CONNECTED -> Check(CheckLevel.PASS, R.string.check_server, stringResource(R.string.connected))
-                        Phase.CONNECTING -> Check(CheckLevel.WARN, R.string.check_server,
+                        Phase.CONNECTING -> Check(
+                            CheckLevel.WARN,
+                            R.string.check_server,
                             stringResource(if (screen.code == null) R.string.connecting else R.string.reconnecting),
-                            reconnectCause(screen.code)?.let { stringResource(it) })
-                        Phase.ERROR -> Check(CheckLevel.FAIL, R.string.check_server, stringResource(R.string.offline), stringResource(failure(screen.code)))
-                        else -> Check(CheckLevel.IDLE, R.string.check_server, stringResource(R.string.offline), stringResource(R.string.check_off_hint))
+                            reconnectCause(screen.code)?.let { stringResource(it) },
+                        )
+                        Phase.ERROR -> Check(
+                            CheckLevel.FAIL,
+                            R.string.check_server,
+                            stringResource(R.string.offline),
+                            stringResource(problem ?: failure(screen.code)),
+                            serverAction?.labelRes,
+                            onServerAction,
+                        )
+                        Phase.STOPPING -> Check(
+                            CheckLevel.IDLE,
+                            R.string.check_server,
+                            stringResource(R.string.stopping),
+                        )
+                        Phase.OFFLINE -> Check(
+                            if (problem != null) CheckLevel.FAIL else CheckLevel.IDLE,
+                            R.string.check_server,
+                            stringResource(R.string.offline),
+                            stringResource(problem ?: R.string.check_off_hint),
+                            serverAction?.labelRes,
+                            onServerAction,
+                        )
                     }
                 }
                 if (screen.phase == Phase.CONNECTED) item {
@@ -1350,6 +1389,16 @@ class Main : ComponentActivity() {
                     )
                 }
             }
+        }
+        if (confirmingForget) {
+            ForgetNetworkDialog(
+                idle = screen.idle,
+                onConfirm = {
+                    confirmingForget = false
+                    forgetNetwork()
+                },
+                onDismiss = { confirmingForget = false },
+            )
         }
     }
 

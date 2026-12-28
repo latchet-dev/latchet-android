@@ -153,6 +153,8 @@
     <string name="copy_dns_name">复制 DNS 名称</string>
     <string name="copy_address">复制地址</string>
     <string name="reconnect">重新连接</string>
+    <string name="turn_on_vpn">打开 VPN</string>
+    <string name="forget_and_rejoin">忘记并重新加入</string>
     <string name="back_to_devices">返回设备列表</string>
     <string name="peer_disconnected_notice">VPN 已断开。重新连接后可查看这台设备的实时状态。</string>
     <string name="peer_reconnecting_notice">正在重新连接 VPN。连接恢复后将显示实时信息。</string>

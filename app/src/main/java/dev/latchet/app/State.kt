@@ -224,6 +224,25 @@ internal fun reconnectCause(code: String?): Int? {
 internal fun requiresForget(screen: Screen): Boolean =
     screen.phase == Phase.ERROR && (screen.code == "node_removed" || screen.code == "node_expired")
 
+internal enum class ServerCheckAction(val labelRes: Int) {
+    TURN_ON(R.string.turn_on_vpn),
+    RECONNECT(R.string.reconnect),
+    FORGET_AND_REJOIN(R.string.forget_and_rejoin),
+}
+
+internal fun serverCheckAction(
+    screen: Screen,
+    hasSavedNetwork: Boolean,
+    forgetting: Boolean = false,
+): ServerCheckAction? {
+    if (!hasSavedNetwork || forgetting) return null
+    return when (screen.phase) {
+        Phase.OFFLINE -> ServerCheckAction.TURN_ON
+        Phase.ERROR -> if (requiresForget(screen)) ServerCheckAction.FORGET_AND_REJOIN else ServerCheckAction.RECONNECT
+        Phase.CONNECTED, Phase.CONNECTING, Phase.STOPPING -> null
+    }
+}
+
 /** Stops an active VPN and waits until [screens] reaches an idle phase before running [delete]. */
 internal suspend fun disconnectAndForget(
     screens: StateFlow<Screen>,
