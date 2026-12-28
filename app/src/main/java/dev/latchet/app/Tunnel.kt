@@ -613,17 +613,18 @@ class Tunnel : VpnService() {
         }
 
         fun publish() {
-            val (vpn, choice) = synchronized(lock) {
+            // Posted under the lock too: an older state must not come after a newer one.
+            synchronized(lock) {
                 val choice = readExitChoice(prefs)
                 val networks = members.map { screen(it, choice) }
                 val phase = if (ended != null) Phase.ERROR else overallPhase(networks)
-                Vpn(phase, ended?.code, networks) to choice
-            }
-            mainExecutor.execute {
-                if (group !== this || Connection.vpn.value.phase == Phase.STOPPING) return@execute
-                Connection.vpn.value = vpn
-                refreshPinnedName(vpn, choice)
-                updateNotification(vpn, readExitChoice(prefs))
+                val vpn = Vpn(phase, ended?.code, networks)
+                mainExecutor.execute {
+                    if (group !== this || Connection.vpn.value.phase == Phase.STOPPING) return@execute
+                    Connection.vpn.value = vpn
+                    refreshPinnedName(vpn, choice)
+                    updateNotification(vpn, readExitChoice(prefs))
+                }
             }
         }
 
