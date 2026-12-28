@@ -15,7 +15,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
-import java.io.File
 
 class QuickTile : TileService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -35,7 +34,7 @@ class QuickTile : TileService() {
         syncTile()
         collector?.cancel()
         collector = scope.launch {
-            Connection.screen.drop(1).collect { syncTile() }
+            Connection.vpn.drop(1).collect { syncTile() }
         }
         Connection.requestRefresh()
     }
@@ -62,15 +61,19 @@ class QuickTile : TileService() {
     }
 
     private fun handleClick() {
-        val enrolled = hasEnrolledNode(File(noBackupFilesDir, "node"))
+        val vpn = Connection.vpn.value
+        val saved = savedNetworks(networkPrefs())
         val consented = VpnService.prepare(this) == null
-        when (tileClickAction(Connection.screen.value, enrolled, consented)) {
+        when (tileClickAction(vpn, networkScreens(vpn, saved), enrolled(saved), consented)) {
             TileAction.STOP -> startService(Intent(this, Tunnel::class.java).setAction("stop"))
             TileAction.START -> startForegroundService(Intent(this, Tunnel::class.java))
             TileAction.OPEN_APP -> openApp()
             TileAction.NONE -> Unit
         }
     }
+
+    private fun enrolled(saved: List<SavedNetwork>) =
+        saved.any { hasEnrolledNode(networkDir(noBackupFilesDir, it.id)) }
 
     private fun openApp() {
         val intent = Intent(this, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -91,13 +94,14 @@ class QuickTile : TileService() {
     private fun syncTile() {
         val tile = qsTile ?: return
         val prefs = networkPrefs()
+        val vpn = Connection.vpn.value
+        val saved = savedNetworks(prefs)
         val presentation = tilePresentation(
-            screen = Connection.screen.value,
-            enrolled = hasEnrolledNode(File(noBackupFilesDir, "node")),
-            savedName = prefs.getString(PREF_DISPLAY_NAME, null),
-            savedSuffix = prefs.getString(PREF_SUFFIX, null),
+            vpn = vpn,
+            enrolled = enrolled(saved),
+            networks = networkScreens(vpn, saved),
             vpnConsented = VpnService.prepare(this) == null,
-            exitSelection = readExitSelection(prefs),
+            exit = readExitChoice(prefs),
         )
         tile.icon = Icon.createWithResource(this, R.drawable.notify)
         tile.label = getString(R.string.tile_label)
