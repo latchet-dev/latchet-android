@@ -44,11 +44,21 @@ class StateTest {
     }
 
     @Test fun aNetworkWithoutAPanelNameIsCalledByItsSuffix() {
-        assertEquals("Studio", networkLabel(Screen(network = "Studio", suffix = "studio-2"), null, null))
-        assertEquals("Studio", networkLabel(Screen(suffix = "studio-2"), "Studio", "studio-2"))
-        assertEquals("studio-2", networkLabel(Screen(suffix = "studio-2"), null, null))
-        assertEquals("studio-2", networkLabel(Screen(), null, "studio-2"))
-        assertEquals("", networkLabel(Screen(), null, null))
+        assertEquals("Studio", Screen(network = "Studio", suffix = "studio-2").label)
+        assertEquals("studio-2", Screen(suffix = "studio-2").label)
+        assertEquals("", Screen().label)
+        // What was saved fills in while the network is not running.
+        fun label(name: String?, suffix: String?) =
+            networkScreens(Vpn(), listOf(SavedNetwork(FIRST_NETWORK, "pixel-9", name, suffix))).single().label
+        assertEquals("Studio", label("Studio", "studio-2"))
+        assertEquals("studio-2", label(null, "studio-2"))
+    }
+
+    @Test fun aDeviceHasADnsNameOnlyInItsOwnNetwork() {
+        assertEquals("build-box.home-net", peerDnsName("build-box", "home-net"))
+        assertNull(peerDnsName("", "home-net"))
+        assertNull(peerDnsName("build-box", ""))
+        assertNull(peerDnsName("build-box", "home-net", shared = true))
     }
 
     @Test fun onlyHostedKeysAreLookedUpAndOnlyByHash() {
@@ -562,6 +572,8 @@ class StateTest {
     @Test fun inlineForgetAppearsOnlyForRemovedOrExpiredErrors() {
         assertTrue(requiresForget(Screen(phase = Phase.ERROR, code = "node_removed")))
         assertTrue(requiresForget(Screen(phase = Phase.ERROR, code = "node_expired")))
+        // After a restart a removed node has no registration left.
+        assertTrue(requiresForget(Screen(phase = Phase.ERROR, code = "join_secret_required")))
         assertFalse(requiresForget(Screen(phase = Phase.ERROR, code = "node_limit")))
         assertFalse(requiresForget(Screen(phase = Phase.ERROR, code = null)))
         assertFalse(requiresForget(Screen(phase = Phase.CONNECTING, code = "node_removed")))
@@ -570,7 +582,7 @@ class StateTest {
 
     @Test fun disconnectAndForgetDeletesImmediatelyWhenAlreadyIdle() = runBlocking {
         for (phase in listOf(Phase.OFFLINE, Phase.ERROR)) {
-            val screens = MutableStateFlow(Screen(phase = phase))
+            val screens = MutableStateFlow(Vpn(phase = phase))
             var stopped = 0
             var deleted = 0
             assertTrue(disconnectAndForget(screens, stop = { stopped++ }, delete = { deleted++; true }))
@@ -580,7 +592,7 @@ class StateTest {
     }
 
     @Test fun disconnectAndForgetWaitsForIdleBeforeDeletingWhenActive() = runBlocking {
-        val screens = MutableStateFlow(Screen(phase = Phase.CONNECTED, name = "pixel-9"))
+        val screens = MutableStateFlow(Vpn(phase = Phase.CONNECTED))
         var stopped = 0
         var deleted = 0
         val job = launch {
@@ -590,7 +602,7 @@ class StateTest {
             }, delete = {
                 assertTrue(screens.value.idle)
                 deleted++
-                screens.value = Screen()
+                screens.value = Vpn()
                 true
             }))
         }
@@ -600,11 +612,11 @@ class StateTest {
         screens.value = screens.value.copy(phase = Phase.OFFLINE)
         job.join()
         assertEquals(1, deleted)
-        assertEquals(Screen(), screens.value)
+        assertEquals(Vpn(), screens.value)
     }
 
     @Test fun disconnectAndForgetWaitsWithoutRestoppingWhenAlreadyStopping() = runBlocking {
-        val screens = MutableStateFlow(Screen(phase = Phase.STOPPING, name = "pixel-9"))
+        val screens = MutableStateFlow(Vpn(phase = Phase.STOPPING))
         var stopped = 0
         var deleted = 0
         val job = launch {
@@ -743,8 +755,8 @@ class StateTest {
             File(dir, "node.key").writeBytes(ByteArray(32))
             File(dir, "state.json").writeText("{}")
 
-            val screen = Connection.screen.value
-            assertEquals(Screen(), screen)
+            assertEquals(Vpn(), Connection.vpn.value)
+            val screen = Screen()
             assertEquals(Phase.OFFLINE, screen.phase)
             assertTrue(hasEnrolledNode(dir))
 
@@ -907,50 +919,22 @@ class StateTest {
 
     @Test fun applyExitSelectionPassesNodeKeyAndDoesNotPersistOrReloadOnFailure() {
         val euKey = "bb".repeat(32)
-        val pinnedEu = ExitSelection.Pinned(euKey, "eu-central-1")
-        val persisted = mutableListOf<ExitSelection>()
-        var reloads = 0
-        val notified = mutableListOf<ExitSelection>()
-
-        val failed = applyExitSelection(
-            selection = pinnedEu,
-            currentlyExiting = true,
-            applyNative = { false },
-            persist = { persisted += it },
-            reload = { reloads++ },
-            updateNotification = { notified += it },
-        )
-        assertFalse(failed)
-        assertTrue(persisted.isEmpty())
-        assertEquals(0, reloads)
-        assertTrue(notified.isEmpty())
-
-        // Succeeding while already exiting passes the node key (not the name) and updates notification without rebuilding TUN.
-        val switched = applyExitSelection(
-            selection = pinnedEu,
-            currentlyExiting = true,
-            applyNative = { it == euKey },
-            persist = { persisted += it },
-            reload = { reloads++ },
-            updateNotification = { notified += it },
-        )
-        assertTrue(switched)
-        assertEquals(listOf(pinnedEu), persisted)
-        assertEquals(0, reloads)
-        assertEquals(listOf(pinnedEu), notified)
-
-        // Turning exit off persists before triggering reload.
+        val pinnedEu = ExitChoice("2", ExitSelection.Pinned(euKey, "eu-central-1"))
         val order = mutableListOf<String>()
-        val turnedOff = applyExitSelection(
-            selection = ExitSelection.None,
-            currentlyExiting = true,
-            applyNative = { order += "native:$it"; true },
+        fun apply(choice: ExitChoice, native: (ExitChoice) -> Boolean) = applyExitSelection(
+            choice = choice,
+            applyNative = { order += "native"; native(it) },
             persist = { order += "persist:$it" },
             reload = { order += "reload" },
-            updateNotification = { order += "notify:$it" },
         )
-        assertTrue(turnedOff)
-        assertEquals(listOf("native:null", "persist:None", "reload"), order)
+        assertFalse(apply(pinnedEu) { false })
+        assertEquals(listOf("native"), order)
+
+        // The node key is passed, not the name. The tunnel reads the saved choice again in every case:
+        // it can have put the old one back in the meantime.
+        order.clear()
+        assertTrue(apply(pinnedEu) { it.network == "2" && it.selection.pinnedKey == euKey })
+        assertEquals(listOf("native", "persist:$pinnedEu", "reload"), order)
     }
 
     @Test fun exitPickerOpensOnlyWhenSeveralExitsExistOrPinnedWasWithdrawn() {
@@ -1105,8 +1089,7 @@ class StateTest {
         val plan = vpnPlan(
             addressV4 = "100.127.0.1",
             routesV4 = listOf("100.127.0.0/16", "10.20.0.0/24", "8.8.8.8/32"),
-            addressV6 = "fd88:833a:6602:7b4e:61b8:69b4:5cb:a128",
-            overlayV6 = "fd88:833a:6602::/48",
+            overlaysV6 = listOf("fd88:833a:6602:7b4e:61b8:69b4:5cb:a128" to "fd88:833a:6602::/48"),
             exiting = false,
         )
         assertEquals(
@@ -1132,8 +1115,7 @@ class StateTest {
         val plan = vpnPlan(
             addressV4 = "100.127.0.1",
             routesV4 = listOf("100.127.0.0/16"),
-            addressV6 = "fd88:833a:6602:7b4e:61b8:69b4:5cb:a128",
-            overlayV6 = "fd88:833a:6602::/48",
+            overlaysV6 = listOf("fd88:833a:6602:7b4e:61b8:69b4:5cb:a128" to "fd88:833a:6602::/48"),
             exiting = true,
         )
         assertEquals(listOf(Cidr("100.127.0.1", 32)), plan.addresses)
@@ -1149,30 +1131,17 @@ class StateTest {
         val normal = vpnPlan(
             addressV4 = "100.127.0.1",
             routesV4 = listOf("100.127.0.0/16"),
-            addressV6 = null,
-            overlayV6 = null,
+            overlaysV6 = emptyList(),
             exiting = false,
         )
         assertEquals(listOf(Cidr("100.127.0.1", 32)), normal.addresses)
         assertEquals(listOf(Cidr("100.127.0.0", 16)), normal.routes)
         assertTrue(normal.allowIpv6)
 
-        val partial = vpnPlan(
-            addressV4 = "100.127.0.1",
-            routesV4 = listOf("100.127.0.0/16"),
-            addressV6 = "fd88:833a:6602:7b4e:61b8:69b4:5cb:a128",
-            overlayV6 = null,
-            exiting = false,
-        )
-        assertEquals(listOf(Cidr("100.127.0.1", 32)), partial.addresses)
-        assertEquals(listOf(Cidr("100.127.0.0", 16)), partial.routes)
-        assertTrue(partial.allowIpv6)
-
         val exiting = vpnPlan(
             addressV4 = "100.127.0.1",
             routesV4 = listOf("100.127.0.0/16"),
-            addressV6 = null,
-            overlayV6 = null,
+            overlaysV6 = emptyList(),
             exiting = true,
         )
         assertEquals(listOf(Cidr("100.127.0.1", 32)), exiting.addresses)
@@ -1472,4 +1441,28 @@ class StateTest {
             assertFalse("report must not contain IP address: $line", line.contains(secretIp))
         }
     }
+
+    // A device in one network, as the tile and the notification see it.
+    private fun notificationState(
+        screen: Screen,
+        selection: ExitSelection,
+        alwaysOn: Boolean = false,
+        sdkInt: Int = 31,
+    ) = notificationState(Vpn(screen.phase, screen.code, listOf(screen)), ExitChoice(FIRST_NETWORK, selection), alwaysOn, sdkInt)
+
+    private fun tilePresentation(
+        screen: Screen,
+        enrolled: Boolean,
+        savedName: String?,
+        savedSuffix: String?,
+        vpnConsented: Boolean = true,
+        exitSelection: ExitSelection = ExitSelection.None,
+    ): TilePresentation {
+        val vpn = Vpn(screen.phase, screen.code, listOf(screen))
+        val saved = listOf(SavedNetwork(FIRST_NETWORK, "pixel-9", savedName, savedSuffix))
+        return tilePresentation(vpn, enrolled, networkScreens(vpn, saved), vpnConsented, ExitChoice(FIRST_NETWORK, exitSelection))
+    }
+
+    private fun tileClickAction(screen: Screen, enrolled: Boolean, vpnConsented: Boolean) =
+        tileClickAction(Vpn(screen.phase, screen.code), if (enrolled) listOf(screen) else emptyList(), enrolled, vpnConsented)
 }

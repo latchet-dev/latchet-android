@@ -109,3 +109,7 @@ internal fun preview(hash: String): Preview? {
         (name + suffix).any(Char::isISOControl)) return null
     return Preview.Network(name, suffix)
 }
+
+/** The address suffix of the network a hosted key leads to, when the service tells. */
+internal fun suffixOf(key: String): String? =
+    keyHash(key)?.let { hash -> runCatching { preview(hash) }.getOrNull() }?.let { (it as? Preview.Network)?.suffix }
