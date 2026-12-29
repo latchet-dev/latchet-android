@@ -289,7 +289,7 @@ class Tunnel : VpnService() {
         private val prefs = networkPrefs()
         private val lock = Any()
         private val members: MutableList<Member> = savedNetworks(prefs).filter { it.id !in Starting.leaving }
-            .map { saved -> Member(saved.id, null).apply { label = saved.displayName.orEmpty() } }.toMutableList()
+            .map { saved -> Member(saved.id, null).apply { label = memberLabel(saved.displayName, saved.suffix) } }.toMutableList()
         private val joins = Channel<PendingJoin>(Channel.UNLIMITED)
         /** Completes once a network is on the interface, or fails when none can be. */
         private val started = CompletableDeferred<Unit>()
@@ -578,9 +578,10 @@ class Tunnel : VpnService() {
             val before = savedNetworks(prefs).firstOrNull { it.id == member.id }
             // A server that keeps no panel name leaves the one browser approval gave, if any.
             val label = status.network?.name ?: before?.displayName ?: member.pending?.network
-            val now = SavedNetwork(member.id, status.name, label, status.network?.suffix ?: before?.suffix)
+            val suffix = status.network?.suffix ?: before?.suffix
+            val now = SavedNetwork(member.id, status.name, label, suffix)
             if (now != before) saveNetwork(prefs, now)
-            synchronized(lock) { member.label = label.orEmpty() }
+            synchronized(lock) { member.label = memberLabel(now.displayName, now.suffix) }
         }
 
         private fun update(member: Member, status: Status) {

@@ -89,17 +89,75 @@ internal data class Refused(
     val owner: String?,
 )
 
+/** Raw refusal entry parsed from the interface description JSON. */
+internal data class RefusalEntry(
+    val kind: String = "",
+    val value: String = "",
+    val reason: String = "",
+    val owner: String = "",
+)
+
 /**
  * What [network] of the interface's description does not get. An item this version does not know is left out.
  * Without an exit node that is also what an exit node would carry: this app never routes it to a network.
  */
 internal fun refusals(network: JSONObject, exiting: Boolean = true, label: (String) -> String?): List<Refused> {
     val items = network.optJSONArray("refused") ?: return emptyList()
-    return List(items.length(), items::optJSONObject).filterNotNull().mapNotNull { item ->
-        val value = item.optString("value").ifEmpty { null }
-        if (value == null && item.optString("kind") != "ipv6" || !exiting && item.optString("reason") == "exit") null
-        else Refused(value, label(item.optString("owner")))
+    val entries = List(items.length(), items::optJSONObject).filterNotNull().map { item ->
+        RefusalEntry(
+            kind = item.optString("kind"),
+            value = item.optString("value"),
+            reason = item.optString("reason"),
+            owner = item.optString("owner"),
+        )
     }
+    return refusals(entries, exiting, label)
+}
+
+internal fun refusals(items: List<RefusalEntry>, exiting: Boolean = true, label: (String) -> String?): List<Refused> =
+    items.mapNotNull { item ->
+        val value = item.value.ifEmpty { null }
+        if (value == null && item.kind != "ipv6" || !exiting && item.reason == "exit") null
+        else Refused(value, label(item.owner))
+    }
+
+/** The network's name in the panel, otherwise its DNS suffix. */
+internal fun memberLabel(displayName: String?, suffix: String?): String =
+    displayName?.takeIf(String::isNotBlank) ?: suffix?.takeIf(String::isNotBlank).orEmpty()
+
+/** Refused items attributed to the same owning network (or null when the owner is unknown). */
+internal data class RefusalGroup(
+    val owner: String?,
+    val values: List<String?>,
+) {
+    val ipv6Only: Boolean get() = values.isNotEmpty() && values.all { it == null }
+}
+
+/** Groups refused items by owning network while preserving first-seen order. */
+internal fun groupRefusals(refused: List<Refused>): List<RefusalGroup> =
+    refused.groupBy { it.owner?.takeIf(String::isNotBlank) }
+        .map { (owner, items) -> RefusalGroup(owner, items.map { it.value }) }
+
+/** Distinct non-blank owning network labels from [refused], in order of first appearance. */
+internal fun refusalOwners(refused: List<Refused>): List<String> =
+    refused.mapNotNull { it.owner?.takeIf(String::isNotBlank) }.distinct()
+
+/** Whether [screen] is connected and has one or more refused names, routes, or addresses. */
+internal fun hasNetworkConflicts(screen: Screen): Boolean =
+    screen.phase == Phase.CONNECTED && screen.refused.isNotEmpty()
+
+/** Formats the Diagnostics conflict hint for [refused], or null when there are no conflicts. */
+internal fun formatDiagnoseConflicts(
+    refused: List<Refused>,
+    countText: (Int) -> String,
+    withOwners: (count: String, owners: String) -> String,
+    withoutOwners: (count: String) -> String,
+): String? {
+    if (refused.isEmpty()) return null
+    val count = countText(refused.size)
+    val owners = refusalOwners(refused)
+    return if (owners.isNotEmpty()) withOwners(count, owners.joinToString(", "))
+    else withoutOwners(count)
 }
 
 /** The VPN and the networks it carries, in the order this device joined them. */
