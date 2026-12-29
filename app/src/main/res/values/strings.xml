@@ -65,6 +65,10 @@
     <string name="latency">Latency</string>
     <string name="tags">Tags</string>
     <string name="back">Back</string>
+    <string name="published_services">Published services</string>
+    <string name="service_unavailable">Unavailable</string>
+    <string name="service_udp">UDP</string>
+    <string name="copy_service_endpoint">Copy %s endpoint</string>
     <string name="test_port">Test a port</string>
     <string name="port">Port</string>
     <string name="port_example">For example, 22</string>
