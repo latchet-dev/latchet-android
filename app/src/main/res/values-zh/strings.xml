@@ -182,8 +182,16 @@
     <string name="join_another_hint">这台设备会留在现有的网络里，所有网络同时连接。</string>
     <string name="forget_title_named">忘记“%s”？</string>
     <string name="refused">被其他网络占用</string>
+    <string name="refused_by">被 %s 占用</string>
     <string name="refused_ipv6">IPv6 地址</string>
     <string name="refused_hint">这台设备上的其他网络已经在用这些名称或地址，访问它们会连到那个网络。</string>
+    <string name="refused_by_hint">%s 已经在使用这些名称或路由，因此相关流量会发往那里。</string>
+    <string name="refused_by_ipv6_hint">%s 已经在这台设备上使用 IPv6 地址。</string>
+    <plurals name="refused_count">
+        <item quantity="other">%d 项冲突</item>
+    </plurals>
+    <string name="diagnose_refused">%s（被其他网络占用）</string>
+    <string name="diagnose_refused_by">%1$s（被 %2$s 占用）</string>
     <string name="exit_lost">出口节点所在的网络连不上，现在上不了网。切换其他出口节点或关闭出口节点可以恢复。</string>
     <string name="exit_forgotten">出口节点所在的网络已经忘记，现在上不了网。切换其他出口节点或关闭出口节点可以恢复。</string>
     <string name="dismiss">关闭</string>

@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -71,9 +72,13 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -729,30 +734,52 @@ class Main : ComponentActivity() {
     @Composable
     private fun NetworkRow(screen: Screen, modifier: Modifier, onForget: () -> Unit) {
         val label = screen.label.ifBlank { stringResource(R.string.network) }
+        val connected = screen.phase == Phase.CONNECTED
+        val hasConflicts = hasNetworkConflicts(screen)
         val cause = if (screen.phase == Phase.CONNECTING) reconnectCause(screen.code) else null
         val forget = requiresForget(screen)
         ListItem(
             headlineContent = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             supportingContent = {
-                if (cause != null) {
-                    Column {
+                when {
+                    hasConflicts -> {
+                        val base = networkSummary(screen)
+                        val conflict = pluralStringResource(R.plurals.refused_count, screen.refused.size, screen.refused.size)
+                        val warn = warnColor
                         Text(
-                            stringResource(R.string.reconnecting),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            stringResource(cause),
+                            buildAnnotatedString {
+                                append(base)
+                                append(" · ")
+                                withStyle(SpanStyle(color = warn)) {
+                                    append(conflict)
+                                }
+                            },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else {
-                    Text(
-                        networkSummary(screen),
-                        color = if (screen.phase == Phase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    cause != null -> {
+                        Column {
+                            Text(
+                                stringResource(R.string.reconnecting),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                stringResource(cause),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    else -> {
+                        Text(
+                            networkSummary(screen),
+                            color = if (screen.phase == Phase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             },
-            leadingContent = { Initial(label, screen.phase == Phase.CONNECTED) },
+            leadingContent = { Initial(label, connected, warn = hasConflicts) },
             trailingContent = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (forget) {
@@ -828,14 +855,39 @@ class Main : ComponentActivity() {
                     )
                 }
                 item(key = "device") { ThisDevice(screen, snack) }
-                if (screen.refused.isNotEmpty()) item(key = "refused") {
-                    val ipv6 = stringResource(R.string.refused_ipv6)
-                    val refused = screen.refused.joinToString("\n") { it.value ?: ipv6 }
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.refused)) },
-                        supportingContent = { Text(refused + "\n\n" + stringResource(R.string.refused_hint)) },
-                        leadingContent = { Glyph(R.drawable.ic_warn, warnColor) },
-                    )
+                val refusalGroups = groupRefusals(screen.refused)
+                if (refusalGroups.isNotEmpty()) {
+                    itemsIndexed(refusalGroups, key = { index, group -> "refused:${group.owner ?: ""}:$index" }) { _, group ->
+                        val ipv6 = stringResource(R.string.refused_ipv6)
+                        val refused = group.values.joinToString("\n") { it ?: ipv6 }
+                        val headline = if (group.owner != null) {
+                            stringResource(R.string.refused_by, group.owner)
+                        } else {
+                            stringResource(R.string.refused)
+                        }
+                        val hint = when {
+                            group.owner == null -> stringResource(R.string.refused_hint)
+                            group.ipv6Only -> stringResource(R.string.refused_by_ipv6_hint, group.owner)
+                            else -> stringResource(R.string.refused_by_hint, group.owner)
+                        }
+                        ListItem(
+                            headlineContent = { Text(headline) },
+                            supportingContent = {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(refused)
+                                    Text(
+                                        hint,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            leadingContent = { Glyph(R.drawable.ic_warn, warnColor) },
+                        )
+                    }
+                    if (screen.phase == Phase.CONNECTED) {
+                        item(key = "refused_end") { HorizontalDivider(Modifier.padding(top = 8.dp)) }
+                    }
                 }
                 if (screen.phase == Phase.CONNECTED) devices(screen, model.peerFilter)
             }
@@ -1360,7 +1412,7 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Initial(name: String, online: Boolean) {
+    private fun Initial(name: String, online: Boolean, warn: Boolean = false) {
         Box {
             Box(
                 Modifier.size(40.dp).clip(CircleShape).background(
@@ -1376,7 +1428,8 @@ class Main : ComponentActivity() {
             }
             if (online) Box(
                 Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface).padding(2.dp).clip(CircleShape).background(okColor)
+                    .background(MaterialTheme.colorScheme.surface).padding(2.dp).clip(CircleShape)
+                    .background(if (warn) warnColor else okColor)
             )
         }
     }
@@ -1748,8 +1801,23 @@ class Main : ComponentActivity() {
                         val online = screen.peers.count { it.online }
                         val direct = screen.peers.count { it.online && it.path == "direct" }
                         when (screen.phase) {
-                            Phase.CONNECTED -> Check(CheckLevel.PASS, label, stringResource(R.string.connected),
-                                if (shown.size > 1) stringResource(R.string.devices_summary, online, direct) else null)
+                            Phase.CONNECTED -> {
+                                val hasConflicts = hasNetworkConflicts(screen)
+                                val devicesSummary = if (shown.size > 1) stringResource(R.string.devices_summary, online, direct) else null
+                                val conflictHint = formatDiagnoseConflicts(
+                                    refused = screen.refused,
+                                    countText = { n -> resources.getQuantityString(R.plurals.refused_count, n, n) },
+                                    withOwners = { count, owners -> getString(R.string.diagnose_refused_by, count, owners) },
+                                    withoutOwners = { count -> getString(R.string.diagnose_refused, count) },
+                                )
+                                val hint = listOfNotNull(devicesSummary, conflictHint).joinToString("\n").ifEmpty { null }
+                                Check(
+                                    if (hasConflicts) CheckLevel.WARN else CheckLevel.PASS,
+                                    label,
+                                    stringResource(R.string.connected),
+                                    hint,
+                                )
+                            }
                             Phase.CONNECTING -> Check(CheckLevel.WARN, label,
                                 stringResource(if (screen.code == null) R.string.connecting else R.string.reconnecting),
                                 reconnectCause(screen.code)?.let { stringResource(it) })

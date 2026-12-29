@@ -254,6 +254,93 @@ class NetworksTest {
         assertEquals(R.string.key_dead, joinFailure("join_secret_expired"))
         assertEquals(R.string.already_joined, joinFailure(ALREADY_JOINED))
     }
+
+    @Test fun memberLabelFallsBackToSuffixWhenDisplayNameIsMissing() {
+        assertEquals("Office", memberLabel("Office", "office.internal"))
+        assertEquals("lab.internal", memberLabel(null, "lab.internal"))
+        assertEquals("lab.internal", memberLabel("   ", "lab.internal"))
+        assertEquals("", memberLabel(null, null))
+        assertEquals("", memberLabel("", "  "))
+    }
+
+    @Test fun refusalsResolveOwnersIncludingSuffixOnlyNetworks() {
+        val owners = mapOf(
+            "net-office" to memberLabel("Office", "office.internal"),
+            "net-lab" to memberLabel(null, "lab.internal"),
+            "net-unnamed" to memberLabel(null, null),
+        )
+        val entries = listOf(
+            RefusalEntry(kind = "dns", value = "corp.internal", owner = "net-office"),
+            RefusalEntry(kind = "route", value = "10.20.0.0/16", owner = "net-office"),
+            RefusalEntry(kind = "ipv6", value = "", owner = "net-lab"),
+            RefusalEntry(kind = "route", value = "0.0.0.0/0", reason = "exit", owner = "net-office"),
+            RefusalEntry(kind = "dns", value = "mystery.internal", owner = "net-unnamed"),
+            RefusalEntry(kind = "unknown", value = "", owner = "net-office"),
+        )
+        val mapped = refusals(entries, exiting = false) { id -> owners[id]?.ifEmpty { null } }
+        assertEquals(
+            listOf(
+                Refused("corp.internal", "Office"),
+                Refused("10.20.0.0/16", "Office"),
+                Refused(null, "lab.internal"),
+                Refused("mystery.internal", null),
+            ),
+            mapped,
+        )
+        // With an exit node active, exit-reason refusals are included.
+        val withExit = refusals(entries, exiting = true) { id -> owners[id]?.ifEmpty { null } }
+        assertEquals(5, withExit.size)
+        assertEquals(Refused("0.0.0.0/0", "Office"), withExit[3])
+    }
+
+    @Test fun refusalGroupingPreservesOwnerOrderAndDetectsIpv6OnlyGroups() {
+        val refused = listOf(
+            Refused("corp.internal", "Office"),
+            Refused(null, "lab.internal"),
+            Refused("10.20.0.0/16", "Office"),
+            Refused("orphan.internal", null),
+            Refused("blank.internal", "  "),
+        )
+        val groups = groupRefusals(refused)
+        assertEquals(
+            listOf(
+                RefusalGroup("Office", listOf("corp.internal", "10.20.0.0/16")),
+                RefusalGroup("lab.internal", listOf(null)),
+                RefusalGroup(null, listOf("orphan.internal", "blank.internal")),
+            ),
+            groups,
+        )
+        assertFalse(groups[0].ipv6Only)
+        assertTrue(groups[1].ipv6Only)
+        assertFalse(groups[2].ipv6Only)
+    }
+
+    @Test fun conflictIndicatorAndDiagnoseFormattingCoverSingleAndMultipleConflicts() {
+        val single = listOf(Refused("corp.internal", "Office"))
+        val multiple = listOf(
+            Refused("corp.internal", "Office"),
+            Refused("10.20.0.0/16", "Office"),
+            Refused(null, "lab.internal"),
+        )
+        val generic = listOf(Refused("corp.internal", null))
+
+        assertTrue(hasNetworkConflicts(Screen(Phase.CONNECTED, refused = single)))
+        assertFalse(hasNetworkConflicts(Screen(Phase.CONNECTED, refused = emptyList())))
+        assertFalse(hasNetworkConflicts(Screen(Phase.CONNECTING, refused = single)))
+        assertFalse(hasNetworkConflicts(Screen(Phase.OFFLINE, refused = single)))
+
+        fun format(refused: List<Refused>) = formatDiagnoseConflicts(
+            refused = refused,
+            countText = { n -> if (n == 1) "1 conflict" else "$n conflicts" },
+            withOwners = { count, owners -> "$count (in use by $owners)" },
+            withoutOwners = { count -> "$count (in use by another network)" },
+        )
+
+        assertNull(format(emptyList()))
+        assertEquals("1 conflict (in use by Office)", format(single))
+        assertEquals("3 conflicts (in use by Office, lab.internal)", format(multiple))
+        assertEquals("1 conflict (in use by another network)", format(generic))
+    }
 }
 
 private class MemoryPrefs : SharedPreferences {
