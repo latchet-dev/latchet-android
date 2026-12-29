@@ -408,7 +408,8 @@ class Tunnel : VpnService() {
                             if (tun != null && current != null) {
                                 val withdrawn = withdrawnRoutes(current.plan, planned.plan)
                                 if (withdrawn.isNotEmpty()) {
-                                    Packet.resetRoutes(opened, withdrawn.toTypedArray())
+                                    // Too many prefixes for one call: reset everything instead of nothing.
+                                    if (!Packet.resetRoutes(opened, withdrawn.toTypedArray())) Packet.resetAll(opened)
                                 }
                             }
                             val next = try {

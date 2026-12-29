@@ -230,6 +230,46 @@ class VpnTest {
         withTimeout(30000) { while (echo(name, "hello") != "hello") delay(500) }
     }
 
+    /** A connection that went through the exit node must not go on outside the VPN. */
+    @Test fun turningTheExitNodeOffEndsItsOpenConnections() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.networkPrefs()
+        writeExitChoice(prefs, ExitChoice())
+        startVpn(context)
+        try {
+            fun waitFor(done: (Screen) -> Boolean) = runBlocking {
+                withTimeout(60000) { screens.first { it.phase == Phase.ERROR || done(it) } }
+            }.also { assertEquals(Phase.CONNECTED, it.phase) }
+            waitFor { it.phase == Phase.CONNECTED && exitPeer(it, "rustecho") != null }
+            assertTrue(checkNotNull(Connection.applyExit)(on(ExitSelection.Auto)))
+            waitFor { it.phase == Phase.CONNECTED && it.exiting }
+            waitForSystem("the exit routes") { "1.0.0.0/8 -> " in it }
+
+            val shell = InstrumentationRegistry.getInstrumentation().uiAutomation
+            val (output, input) = shell.executeShellCommandRw("timeout 45 nc -w 10 1.1.1.1 80")
+            val request = ParcelFileDescriptor.AutoCloseOutputStream(input)
+            val answer = ParcelFileDescriptor.AutoCloseInputStream(output)
+            try {
+                request.write("HEAD / HTTP/1.1\r\nHost: 1.1.1.1\r\n\r\n".toByteArray())
+                request.flush()
+                assertEquals('H'.code, answer.read())
+
+                assertTrue(checkNotNull(Connection.applyExit)(ExitChoice()))
+                val off = System.nanoTime()
+                while (answer.read() >= 0) Unit
+                val seconds = (System.nanoTime() - off) / 1e9
+                // nc itself gives up after 10 seconds without data.
+                assertTrue("still open after $seconds s", seconds < 5)
+            } finally {
+                request.close()
+                answer.close()
+            }
+        } finally {
+            stopVpn(context)
+            writeExitChoice(prefs, ExitChoice())
+        }
+    }
+
     /** Sends the node saved in [dir] to a port where no server is, or back. */
     private fun move(dir: File, from: String, to: String) {
         val state = File(dir, "state.json")
