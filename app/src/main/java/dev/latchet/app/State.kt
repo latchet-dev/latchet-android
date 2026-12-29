@@ -239,6 +239,37 @@ internal fun reconnectCause(code: String?): Int? {
 internal fun requiresForget(screen: Screen): Boolean =
     screen.phase == Phase.ERROR && failure(screen.code) in listOf(R.string.removed, R.string.expired)
 
+/** Reconnect status across all networks currently connecting. */
+internal data class ReconnectSummary(
+    val reconnecting: Boolean = false,
+    val cause: Int? = null,
+)
+
+internal fun reconnectSummary(vpn: Vpn, networks: List<Screen>): ReconnectSummary {
+    if (vpn.phase != Phase.CONNECTING) return ReconnectSummary()
+    val causes = networks
+        .filter { it.phase == Phase.CONNECTING }
+        .mapNotNull { reconnectCause(it.code) }
+        .distinct()
+    return ReconnectSummary(
+        reconnecting = causes.isNotEmpty(),
+        cause = causes.singleOrNull(),
+    )
+}
+
+/** Error message shown on the Switchboard card, decoupled from additional-network join failures. */
+internal fun switchboardError(vpn: Vpn, networks: List<Screen>, problem: Int?): Int? {
+    if (problem != null) return problem
+    if (vpn.phase != Phase.ERROR) return null
+    if (networks.size > 1) {
+        val failed = networks.filter { it.phase == Phase.ERROR }
+        if (failed.isNotEmpty() && failed.all(::requiresForget)) {
+            return R.string.networks_require_forget
+        }
+    }
+    return failure(vpn.code)
+}
+
 /** Stops an active VPN and waits until [screens] reaches an idle phase before running [delete]. */
 internal suspend fun disconnectAndForget(
     screens: StateFlow<Vpn>,

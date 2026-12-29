@@ -526,8 +526,8 @@ class Main : ComponentActivity() {
         val single = networks.singleOrNull()
         val joinCode by Connection.joinCode.collectAsState()
         var menu by rememberSaveable { mutableStateOf(false) }
-        var confirming by rememberSaveable { mutableStateOf(false) }
-        val error = model.problem ?: joinCode?.let(::joinFailure) ?: if (vpn.phase == Phase.ERROR) failure(vpn.code) else null
+        var confirmingId by rememberSaveable { mutableStateOf<String?>(null) }
+        val error = switchboardError(vpn, networks, model.problem)
         val canAdd = networks.size < MAX_NETWORKS && !model.forgetting
         Scaffold(
             modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -553,7 +553,7 @@ class Main : ComponentActivity() {
                                     enabled = !model.forgetting,
                                     onClick = {
                                         menu = false
-                                        if (!model.forgetting) confirming = true
+                                        if (!model.forgetting) confirmingId = single.id
                                     },
                                 )
                             }
@@ -566,11 +566,33 @@ class Main : ComponentActivity() {
                 contentPadding = padding,
                 modifier = Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
             ) {
-                item { Switchboard(vpn, single, error) { if (!model.forgetting) confirming = true } }
+                item {
+                    Switchboard(vpn, networks, error) {
+                        single?.let { if (!model.forgetting) confirmingId = it.id }
+                    }
+                }
+                val failedJoin = joinCode
+                if (failedJoin != null) {
+                    item(key = "join_error") {
+                        JoinErrorBanner(
+                            code = failedJoin,
+                            onDismiss = { Connection.joinCode.value = null },
+                            onRetry = ::add,
+                            onTroubleshooting = { openTroubleshooting(failedJoin.takeUnless { it == UNKNOWN_FAILURE }) },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                }
                 if (single != null) item { ThisDevice(single, snack) }
                 if (networks.size > 1) {
                     item(key = "networks") { Subheader(R.string.networks) }
-                    items(networks, key = { "network:${it.id}" }) { NetworkRow(it, Modifier.animateItem()) }
+                    items(networks, key = { "network:${it.id}" }) { network ->
+                        NetworkRow(
+                            screen = network,
+                            modifier = Modifier.animateItem(),
+                            onForget = { if (!model.forgetting) confirmingId = network.id },
+                        )
+                    }
                     if (canAdd) item(key = "add") {
                         ListItem(
                             headlineContent = { Text(stringResource(R.string.join_another)) },
@@ -635,7 +657,12 @@ class Main : ComponentActivity() {
                 }
             }
         }
-        if (confirming && single != null) ForgetDialog(null, vpn.active, { confirming = false }) { forgetNetwork(single.id) }
+        val confirming = confirmingId?.let { id -> networks.firstOrNull { it.id == id } }
+        if (confirming != null) {
+            val multi = networks.size > 1
+            val label = if (multi) confirming.label.ifBlank { stringResource(R.string.network) } else null
+            ForgetDialog(label, !multi && vpn.active, { confirmingId = null }) { forgetNetwork(confirming.id) }
+        }
     }
 
     private fun add() {
@@ -683,19 +710,44 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun NetworkRow(screen: Screen, modifier: Modifier) {
+    private fun NetworkRow(screen: Screen, modifier: Modifier, onForget: () -> Unit) {
         val label = screen.label.ifBlank { stringResource(R.string.network) }
+        val cause = if (screen.phase == Phase.CONNECTING) reconnectCause(screen.code) else null
+        val forget = requiresForget(screen)
         ListItem(
             headlineContent = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             supportingContent = {
-                Text(
-                    networkSummary(screen),
-                    color = if (screen.phase == Phase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (cause != null) {
+                    Column {
+                        Text(
+                            stringResource(R.string.reconnecting),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            stringResource(cause),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    Text(
+                        networkSummary(screen),
+                        color = if (screen.phase == Phase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
             leadingContent = { Initial(label, screen.phase == Phase.CONNECTED) },
             trailingContent = {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (forget) {
+                        TextButton(
+                            onClick = onForget,
+                            enabled = !model.forgetting,
+                        ) {
+                            Text(stringResource(R.string.forget_short))
+                        }
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             },
             modifier = modifier.clickable { go(Route.Network(screen.id)) },
         )
@@ -1003,16 +1055,68 @@ class Main : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    private fun Switchboard(vpn: Vpn, single: Screen?, error: Int?, onForget: () -> Unit) {
+    private fun JoinErrorBanner(
+        code: String,
+        onDismiss: () -> Unit,
+        onRetry: () -> Unit,
+        onTroubleshooting: () -> Unit,
+        modifier: Modifier = Modifier,
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ),
+            shape = RoundedCornerShape(28.dp),
+            modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 12.dp)) {
+                Text(
+                    stringResource(joinFailure(code)),
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 4.dp).offset(x = (-8).dp),
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(stringResource(R.string.dismiss))
+                    }
+                    TextButton(
+                        onClick = onRetry,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(stringResource(R.string.login_retry))
+                    }
+                    TextButton(
+                        onClick = onTroubleshooting,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(stringResource(R.string.troubleshooting))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Switchboard(vpn: Vpn, networks: List<Screen>, error: Int?, onForget: () -> Unit) {
         val on = vpn.active
         val busy = vpn.phase == Phase.CONNECTING || vpn.phase == Phase.STOPPING
         val enabled = vpn.phase != Phase.STOPPING && !model.forgetting
-        val cause = if (vpn.phase == Phase.CONNECTING) reconnectCause(single?.code) else null
+        val single = networks.singleOrNull()
+        val reconnect = reconnectSummary(vpn, networks)
+        val cause = reconnect.cause
         val inlineForget = single != null && requiresForget(single)
         val subtitle = when (vpn.phase) {
             Phase.CONNECTED -> R.string.connected
-            Phase.CONNECTING -> if (cause != null) R.string.reconnecting else R.string.connecting
+            Phase.CONNECTING -> if (reconnect.reconnecting) R.string.reconnecting else R.string.connecting
             Phase.STOPPING -> R.string.stopping
             else -> R.string.offline
         }
@@ -1026,7 +1130,6 @@ class Main : ComponentActivity() {
         }
         val toggle: () -> Unit = {
             model.problem = null
-            Connection.joinCode.value = null
             when {
                 on && vpn.lockdown -> confirmingDisconnect = true
                 on -> stop()
@@ -1062,7 +1165,7 @@ class Main : ComponentActivity() {
                 )
             }
             AnimatedVisibility(error != null) {
-                val errorCode = if (model.problem == null) vpn.code ?: Connection.joinCode.value else null
+                val errorCode = if (model.problem == null && vpn.phase == Phase.ERROR) vpn.code else null
                 Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)) {
                     Text(
                         error?.let { stringResource(it) }.orEmpty(),
