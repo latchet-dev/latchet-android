@@ -1361,6 +1361,28 @@ class StateTest {
         assertTrue(shouldNotifyInvalidScan(nowMs = 2_500L, lastNotifiedMs = 1_000L))
     }
 
+    @Suppress("DEPRECATION")
+    @Test fun torchHelpersHandleNullUnsupportedAndSupportedFlashModes() {
+        val flashOff = android.hardware.Camera.Parameters.FLASH_MODE_OFF
+        val flashAuto = android.hardware.Camera.Parameters.FLASH_MODE_AUTO
+        val flashOn = android.hardware.Camera.Parameters.FLASH_MODE_ON
+        val flashTorch = android.hardware.Camera.Parameters.FLASH_MODE_TORCH
+
+        assertFalse(supportsTorch(null))
+        assertFalse(supportsTorch(emptyList()))
+        assertFalse(supportsTorch(listOf(flashOff, flashAuto)))
+        assertTrue(supportsTorch(listOf(flashOff, flashTorch)))
+
+        assertNull(nextFlashMode(enabled = true, supportedFlashModes = null))
+        assertNull(nextFlashMode(enabled = false, supportedFlashModes = null))
+        assertNull(nextFlashMode(enabled = true, supportedFlashModes = listOf(flashOff, flashOn)))
+        assertNull(nextFlashMode(enabled = false, supportedFlashModes = listOf(flashOff, flashOn)))
+
+        val supported = listOf(flashOff, flashAuto, flashTorch)
+        assertEquals(flashTorch, nextFlashMode(enabled = true, supportedFlashModes = supported))
+        assertEquals(flashOff, nextFlashMode(enabled = false, supportedFlashModes = supported))
+    }
+
     @Test fun exitDiagnosticMapsEveryExitStateVariant() {
         val gwKey = "aa".repeat(32)
         val pinned = ExitSelection.Pinned(gwKey, "home-gw")
