@@ -1401,7 +1401,7 @@ class Main : ComponentActivity() {
                         }
                     }
                 }
-                if (shownPeer != null) {
+                if (shownPeer != null && shownPeer.services.isNotEmpty()) {
                     item(key = "published_services_header") { Subheader(R.string.published_services) }
                     item(key = "published_services_list") {
                         PublishedServicesSection(
@@ -1462,15 +1462,6 @@ class Main : ComponentActivity() {
         onCopy: (String) -> Unit,
         onTest: (Int) -> Unit,
     ) {
-        if (services.isEmpty()) {
-            Text(
-                stringResource(R.string.no_published_services),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-            return
-        }
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainer,
             shape = RoundedCornerShape(16.dp),
