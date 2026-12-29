@@ -24,7 +24,6 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -143,25 +142,6 @@ internal fun previewLayoutSize(
             .coerceAtLeast(viewportWidth)
         PreviewSize(scaledWidth, viewportHeight)
     }
-}
-
-/** Byte size of a single NV21 preview callback buffer for [width] x [height] at [bitsPerPixel]. */
-internal fun nv21BufferSize(width: Int, height: Int, bitsPerPixel: Int): Int {
-    if (width <= 0 || height <= 0 || bitsPerPixel <= 0) return 0
-    val totalBits = width.toLong() * height.toLong() * bitsPerPixel.toLong()
-    val totalBytes = (totalBits + 7L) / 8L
-    return if (totalBytes > Int.MAX_VALUE) 0 else totalBytes.toInt()
-}
-
-/** Monotonic session gate used to discard stale camera lifecycle and decode callbacks. */
-internal class CameraSessionToken {
-    private val current = AtomicLong(0L)
-
-    fun advance(): Long = current.incrementAndGet()
-
-    fun current(): Long = current.get()
-
-    fun isCurrent(token: Long): Boolean = token > 0L && current.get() == token
 }
 
 internal fun showCameraSettings(error: Int?): Boolean = error == R.string.camera

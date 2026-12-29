@@ -41,11 +41,10 @@ internal class Scanner(
     private val surfaceView = SurfaceView(context)
     private val surfaceClipRect = Rect()
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-    private val sessionToken = CameraSessionToken()
 
-    // Owned and mutated on the main thread.
-    private var cameraThread: HandlerThread? = null
-    private var cameraHandler: Handler? = null
+    // Owned and mutated on the main thread; read across threads to discard stale callbacks.
+    @Volatile
+    private var session = 0L
     private var displayOrientation = 90
     private var previewWidth = 0
     private var previewHeight = 0
@@ -57,7 +56,6 @@ internal class Scanner(
     private var sensorOrientation = 90
     private var frontFacing = false
     private var cameraDisplayOrientation = 90
-    private var torchSupported = false
     private var torchEnabled = false
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -86,15 +84,10 @@ internal class Scanner(
 
     override fun onDetachedFromWindow() {
         displayManager?.unregisterDisplayListener(displayListener)
-        sessionToken.advance()
-        val handler = cameraHandler
-        val thread = cameraThread
-        cameraHandler = null
-        cameraThread = null
-        if (handler != null) {
-            handler.post { releaseCameraOnThread() }
+        if (session > 0L) {
+            ++session
+            cameraHandler.post { releaseCameraOnThread() }
         }
-        thread?.quitSafely()
         super.onDetachedFromWindow()
     }
 
@@ -132,15 +125,13 @@ internal class Scanner(
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        val session = sessionToken.advance()
+        val currentSession = ++session
         val viewportWidth = width.takeIf { it > 0 } ?: holder.surfaceFrame.width()
         val viewportHeight = height.takeIf { it > 0 } ?: holder.surfaceFrame.height()
         val displayRotation = currentDisplayRotation()
-        val handler = ensureCameraHandler()
-        handler.post {
+        cameraHandler.post {
             openCameraOnThread(
-                session = session,
-                handler = handler,
+                expectedSession = currentSession,
                 holder = holder,
                 viewportWidth = viewportWidth,
                 viewportHeight = viewportHeight,
@@ -154,28 +145,32 @@ internal class Scanner(
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        sessionToken.advance()
+        val hadSession = session > 0L
+        if (hadSession) {
+            ++session
+        }
         post {
             onTorchAvailabilityChanged(false)
             onTorchStateChanged(false)
         }
-        cameraHandler?.post { releaseCameraOnThread() }
+        if (hadSession) {
+            cameraHandler.post { releaseCameraOnThread() }
+        }
     }
 
     fun setTorchEnabled(enabled: Boolean) {
-        val session = sessionToken.current()
-        val handler = cameraHandler
-        if (session == 0L || handler == null) {
+        val expectedSession = session
+        if (expectedSession == 0L) {
             post { onTorchStateChanged(false) }
             return
         }
-        handler.post {
-            if (!sessionToken.isCurrent(session)) return@post
+        cameraHandler.post {
+            if (session != expectedSession) return@post
             val device = camera
             if (device == null) {
                 torchEnabled = false
                 post {
-                    if (sessionToken.isCurrent(session)) {
+                    if (session == expectedSession) {
                         onTorchStateChanged(false)
                     }
                 }
@@ -196,41 +191,27 @@ internal class Scanner(
             }
             torchEnabled = confirmed
             post {
-                if (sessionToken.isCurrent(session)) {
+                if (session == expectedSession) {
                     onTorchStateChanged(confirmed)
                 }
             }
         }
     }
 
-    private fun ensureCameraHandler(): Handler {
-        val existing = cameraHandler
-        val thread = cameraThread
-        if (existing != null && thread != null && thread.isAlive) {
-            return existing
-        }
-        val newThread = HandlerThread("latchet-scanner-camera").apply { start() }
-        val newHandler = Handler(newThread.looper)
-        cameraThread = newThread
-        cameraHandler = newHandler
-        return newHandler
-    }
-
     private fun openCameraOnThread(
-        session: Long,
-        handler: Handler,
+        expectedSession: Long,
         holder: SurfaceHolder,
         viewportWidth: Int,
         viewportHeight: Int,
         displayRotation: Int,
     ) {
-        if (!sessionToken.isCurrent(session)) return
+        if (session != expectedSession) return
         releaseCameraOnThread()
 
         var openedDevice: Camera? = null
         try {
             val cameraId = findBackCameraId()
-            if (!sessionToken.isCurrent(session)) return
+            if (session != expectedSession) return
 
             val info = Camera.CameraInfo()
             val device = if (cameraId >= 0) {
@@ -245,7 +226,7 @@ internal class Scanner(
             } ?: throw IllegalStateException("Camera unavailable")
             openedDevice = device
 
-            if (!sessionToken.isCurrent(session)) {
+            if (session != expectedSession) {
                 safeRelease(device)
                 return
             }
@@ -271,17 +252,19 @@ internal class Scanner(
             }
             device.parameters = params
 
-            val activeSize = params.previewSize
-            val bufferSize = nv21BufferSize(
-                width = activeSize.width,
-                height = activeSize.height,
-                bitsPerPixel = ImageFormat.getBitsPerPixel(ImageFormat.NV21),
-            )
+            val activeSize = device.parameters.previewSize
+            val bitsPerPixel = ImageFormat.getBitsPerPixel(ImageFormat.NV21)
+            val bufferSize = if (activeSize.width > 0 && activeSize.height > 0 && bitsPerPixel > 0) {
+                val bytes = (activeSize.width.toLong() * activeSize.height.toLong() * bitsPerPixel.toLong() + 7L) / 8L
+                if (bytes in 1L..Int.MAX_VALUE) bytes.toInt() else 0
+            } else {
+                0
+            }
             if (bufferSize <= 0) {
                 throw IllegalStateException("Invalid preview buffer size")
             }
 
-            if (!sessionToken.isCurrent(session)) {
+            if (session != expectedSession) {
                 safeRelease(device)
                 return
             }
@@ -290,10 +273,10 @@ internal class Scanner(
             val reader = QRCodeReader()
             val frameBuffer = ByteArray(bufferSize)
             val callback = Camera.PreviewCallback { bytes, source ->
-                if (bytes == null || !sessionToken.isCurrent(session) || camera !== source) return@PreviewCallback
+                if (bytes == null || session != expectedSession || camera !== source) return@PreviewCallback
                 try {
                     executor.execute {
-                        if (!sessionToken.isCurrent(session)) return@execute
+                        if (session != expectedSession) return@execute
                         val image = PlanarYUVLuminanceSource(
                             bytes, activeSize.width, activeSize.height,
                             0, 0, activeSize.width, activeSize.height, false,
@@ -305,24 +288,24 @@ internal class Scanner(
                         } finally {
                             reader.reset()
                         }
-                        if (!sessionToken.isCurrent(session)) return@execute
+                        if (session != expectedSession) return@execute
                         if (text == null) {
-                            requeuePreviewBuffer(handler, session, source, bytes)
+                            requeuePreviewBuffer(expectedSession, source, bytes)
                         } else if (validJoinKey(text.trim())) {
                             post {
-                                if (sessionToken.isCurrent(session)) {
+                                if (session == expectedSession) {
                                     result(ScanResult.Decoded(text))
                                 }
                             }
                         } else {
                             post {
-                                if (!sessionToken.isCurrent(session)) return@post
+                                if (session != expectedSession) return@post
                                 val now = SystemClock.elapsedRealtime()
                                 if (shouldNotifyInvalidScan(now, lastInvalidAtMs)) {
                                     lastInvalidAtMs = now
                                     result(ScanResult.Decoded(text))
                                 }
-                                requeuePreviewBuffer(handler, session, source, bytes)
+                                requeuePreviewBuffer(expectedSession, source, bytes)
                             }
                         }
                     }
@@ -333,7 +316,6 @@ internal class Scanner(
 
             camera = device
             worker = executor
-            torchSupported = hasTorch
             torchEnabled = false
 
             device.setPreviewCallbackWithBuffer(callback)
@@ -341,7 +323,7 @@ internal class Scanner(
             device.startPreview()
 
             post {
-                if (!sessionToken.isCurrent(session)) return@post
+                if (session != expectedSession) return@post
                 displayOrientation = orientation
                 previewWidth = activeSize.width
                 previewHeight = activeSize.height
@@ -355,9 +337,9 @@ internal class Scanner(
             } else {
                 releaseCameraOnThread()
             }
-            if (sessionToken.isCurrent(session)) {
+            if (session == expectedSession) {
                 post {
-                    if (sessionToken.isCurrent(session)) {
+                    if (session == expectedSession) {
                         onTorchAvailabilityChanged(false)
                         onTorchStateChanged(false)
                         result(ScanResult.Unavailable)
@@ -367,9 +349,9 @@ internal class Scanner(
         }
     }
 
-    private fun requeuePreviewBuffer(handler: Handler, session: Long, source: Camera, bytes: ByteArray) {
-        handler.post {
-            if (!sessionToken.isCurrent(session) || camera !== source) return@post
+    private fun requeuePreviewBuffer(expectedSession: Long, source: Camera, bytes: ByteArray) {
+        cameraHandler.post {
+            if (session != expectedSession || camera !== source) return@post
             try {
                 source.addCallbackBuffer(bytes)
             } catch (_: Exception) {
@@ -386,7 +368,6 @@ internal class Scanner(
         activeWorker?.shutdownNow()
         val wasTorchEnabled = torchEnabled
         torchEnabled = false
-        torchSupported = false
         if (device != null) {
             try {
                 device.setPreviewCallbackWithBuffer(null)
@@ -442,12 +423,11 @@ internal class Scanner(
     }
 
     private fun requestDisplayOrientationUpdate() {
-        val session = sessionToken.current()
-        val handler = cameraHandler ?: return
-        if (session == 0L) return
+        val expectedSession = session
+        if (expectedSession == 0L) return
         val rotation = currentDisplayRotation()
-        handler.post {
-            if (!sessionToken.isCurrent(session)) return@post
+        cameraHandler.post {
+            if (session != expectedSession) return@post
             val device = camera ?: return@post
             val newOrientation = cameraDisplayOrientation(
                 sensorOrientation = sensorOrientation,
@@ -464,12 +444,19 @@ internal class Scanner(
             }
             cameraDisplayOrientation = newOrientation
             post {
-                if (!sessionToken.isCurrent(session)) return@post
+                if (session != expectedSession) return@post
                 displayOrientation = newOrientation
                 if (aspectParityChanged) {
                     requestLayout()
                 }
             }
+        }
+    }
+
+    companion object {
+        private val cameraHandler: Handler by lazy {
+            val thread = HandlerThread("latchet-scanner-camera").apply { start() }
+            Handler(thread.looper)
         }
     }
 }
