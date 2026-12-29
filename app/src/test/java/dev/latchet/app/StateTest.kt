@@ -105,6 +105,81 @@ class StateTest {
             "192.168.1.1", "224.0.0.251", "255.255.255.255")) assertEquals(ip, 0, covered(ip))
     }
 
+    @Test fun withdrawnRoutesComputesRemovedSubnetsNarrowedPrefixesIpv6AndExitDisablement() {
+        fun covers(cidrs: List<String>, ip: String): Boolean {
+            val target = java.net.InetAddress.getByName(ip).address
+            val targetInt = java.math.BigInteger(1, target)
+            return cidrs.any { entry ->
+                val (net, bitsText) = entry.split('/')
+                val bytes = java.net.InetAddress.getByName(net).address
+                if (bytes.size != target.size) return@any false
+                val bits = bitsText.toInt()
+                val shift = bytes.size * 8 - bits
+                java.math.BigInteger(1, bytes).shiftRight(shift) == targetInt.shiftRight(shift)
+            }
+        }
+
+        // 1. Removed subnet is withdrawn; unchanged local block is not.
+        val beforeRemoved = vpnPlan("100.64.0.1", listOf("100.64.0.0/16", "10.20.0.0/16"), emptyList(), exiting = false)
+        val afterRemoved = vpnPlan("100.64.0.1", listOf("100.64.0.0/16"), emptyList(), exiting = false)
+        val removed = withdrawnRoutes(beforeRemoved, afterRemoved)
+        assertEquals(listOf("10.20.0.0/16"), removed)
+
+        // 2. Narrowed prefix resets only the dropped portion and keeps the retained sub-prefix open.
+        val beforeNarrow = vpnPlan("100.64.0.1", listOf("100.64.0.0/16", "10.20.0.0/16"), emptyList(), exiting = false)
+        val afterNarrow = vpnPlan("100.64.0.1", listOf("100.64.0.0/16", "10.20.1.0/24"), emptyList(), exiting = false)
+        val narrowed = withdrawnRoutes(beforeNarrow, afterNarrow)
+        assertTrue(covers(narrowed, "10.20.0.5"))
+        assertTrue(covers(narrowed, "10.20.2.5"))
+        assertTrue(covers(narrowed, "10.20.255.254"))
+        assertFalse(covers(narrowed, "10.20.1.5"))
+        assertFalse(covers(narrowed, "100.64.0.2"))
+
+        // 3. Widened prefix withdraws nothing.
+        assertEquals(emptyList<String>(), withdrawnRoutes(afterNarrow, beforeNarrow))
+
+        // 4. IPv6 overlay withdrawal (network removal and exit enablement).
+        val withIpv6 = vpnPlan(
+            "100.64.0.1",
+            listOf("100.64.0.0/16"),
+            listOf("fd12:3456:789a::1" to "fd12:3456:789a::/48", "fd98:7654:3210::1" to "fd98:7654:3210::/48"),
+            exiting = false,
+        )
+        val oneIpv6Removed = vpnPlan(
+            "100.64.0.1",
+            listOf("100.64.0.0/16"),
+            listOf("fd12:3456:789a::1" to "fd12:3456:789a::/48"),
+            exiting = false,
+        )
+        val withdrawnOneV6 = withdrawnRoutes(withIpv6, oneIpv6Removed)
+        assertTrue(covers(withdrawnOneV6, "fd98:7654:3210::9"))
+        assertFalse(covers(withdrawnOneV6, "fd12:3456:789a::9"))
+
+        val exitEnabled = vpnPlan(
+            "100.64.0.1",
+            listOf("100.64.0.0/16"),
+            listOf("fd12:3456:789a::1" to "fd12:3456:789a::/48", "fd98:7654:3210::1" to "fd98:7654:3210::/48"),
+            exiting = true,
+        )
+        val withdrawnOnExitEnable = withdrawnRoutes(withIpv6, exitEnabled)
+        assertTrue(covers(withdrawnOnExitEnable, "fd12:3456:789a::9"))
+        assertTrue(covers(withdrawnOnExitEnable, "fd98:7654:3210::9"))
+        assertFalse(covers(withdrawnOnExitEnable, "100.64.0.2"))
+
+        // 5. Exit node disablement withdraws all public internet routes while preserving local block and private subnets.
+        val withExitAndPrivate = vpnPlan("100.64.0.1", listOf("100.64.0.0/16", "10.20.0.0/16"), emptyList(), exiting = true)
+        val exitDisabled = vpnPlan("100.64.0.1", listOf("100.64.0.0/16", "10.20.0.0/16"), emptyList(), exiting = false)
+        val withdrawnOnExitDisable = withdrawnRoutes(withExitAndPrivate, exitDisabled)
+        assertTrue(covers(withdrawnOnExitDisable, "1.1.1.1"))
+        assertTrue(covers(withdrawnOnExitDisable, "8.8.8.8"))
+        assertTrue(covers(withdrawnOnExitDisable, "93.184.216.34"))
+        assertFalse(covers(withdrawnOnExitDisable, "100.64.0.2"))
+        assertFalse(covers(withdrawnOnExitDisable, "10.20.1.5"))
+
+        // 6. Unchanged plan withdraws nothing.
+        assertEquals(emptyList<String>(), withdrawnRoutes(withExitAndPrivate, withExitAndPrivate))
+    }
+
     @Test fun exitSwitchSaysWhereTrafficGoes() {
         fun peer(name: String, online: Boolean) = PeerStatus(Peer(name = name, key = name, ip6 = "", tags = emptyList()), online, null, null)
         val screen = Screen(Phase.CONNECTED, exits = listOf("gw1", "gw2"), exiting = true)

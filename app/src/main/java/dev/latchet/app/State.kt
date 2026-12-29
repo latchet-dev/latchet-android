@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.math.BigInteger
+import java.net.InetAddress
 import java.security.MessageDigest
 import java.util.Base64
 import kotlin.math.abs
@@ -367,6 +369,65 @@ internal fun vpnPlan(
         }
     }
     return VpnPlan(addresses = addresses, routes = routes, allowIpv6 = !exiting)
+}
+
+private data class IpPrefix(val network: BigInteger, val bits: Int, val width: Int) {
+    fun contains(other: IpPrefix): Boolean {
+        if (width != other.width || bits > other.bits) return false
+        val shift = width - bits
+        return network.shiftRight(shift) == other.network.shiftRight(shift)
+    }
+
+    fun format(): String {
+        val byteLen = width / 8
+        val raw = network.toByteArray()
+        val fixed = ByteArray(byteLen)
+        val srcOffset = (raw.size - byteLen).coerceAtLeast(0)
+        val copyLen = raw.size - srcOffset
+        raw.copyInto(fixed, destinationOffset = byteLen - copyLen, startIndex = srcOffset)
+        return "${InetAddress.getByAddress(fixed).hostAddress}/$bits"
+    }
+}
+
+private fun parseIpPrefix(cidr: Cidr): IpPrefix? {
+    val bytes = try {
+        InetAddress.getByName(cidr.address).address
+    } catch (_: Exception) {
+        return null
+    }
+    val width = bytes.size * 8
+    if (cidr.prefix !in 0..width) return null
+    val shift = width - cidr.prefix
+    val value = BigInteger(1, bytes)
+    val network = if (cidr.prefix == 0) BigInteger.ZERO else value.shiftRight(shift).shiftLeft(shift)
+    return IpPrefix(network = network, bits = cidr.prefix, width = width)
+}
+
+/**
+ * Computes all IPv4 and IPv6 CIDR prefixes covered by [previous] that are no longer covered by [next].
+ *
+ * Narrowed prefixes are split into exact non-overlapping sub-prefixes so active flows on retained
+ * sub-ranges are not reset.
+ */
+internal fun withdrawnRoutes(previous: VpnPlan, next: VpnPlan): List<String> {
+    val prev = previous.routes.mapNotNull(::parseIpPrefix).distinct()
+    val kept = next.routes.mapNotNull(::parseIpPrefix).distinct()
+    val keptByWidth = kept.groupBy(IpPrefix::width)
+
+    fun subtract(prefix: IpPrefix, retained: List<IpPrefix>): List<IpPrefix> {
+        if (retained.any { it.contains(prefix) }) return emptyList()
+        if (retained.none { prefix.contains(it) }) return listOf(prefix)
+        val nextBits = prefix.bits + 1
+        val bit = BigInteger.ONE.shiftLeft(prefix.width - nextBits)
+        val lower = IpPrefix(prefix.network, nextBits, prefix.width)
+        val upper = IpPrefix(prefix.network.or(bit), nextBits, prefix.width)
+        return subtract(lower, retained) + subtract(upper, retained)
+    }
+
+    return prev
+        .flatMap { prefix -> subtract(prefix, keptByWidth[prefix.width].orEmpty()) }
+        .distinct()
+        .map(IpPrefix::format)
 }
 
 /**

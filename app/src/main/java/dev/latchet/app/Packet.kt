@@ -33,6 +33,10 @@ internal object Packet {
     external fun mayForward(handle: Long, question: ByteArray): Boolean
     /** False while the queue is full; offer the same packet again. */
     external fun input(handle: Long, bytes: ByteBuffer, length: Int): Boolean
+    /** Resets TCP flows for withdrawn CIDR prefixes while the current TUN descriptor is active. */
+    external fun resetRoutes(handle: Long, routes: Array<String>): Boolean
+    /** Resets all TCP flows while the current TUN descriptor is active. */
+    external fun resetAll(handle: Long): Boolean
     external fun detach(handle: Long)
 }
 

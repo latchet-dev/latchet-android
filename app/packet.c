@@ -176,6 +176,60 @@ jboolean JNI(input)(JNIEnv *env, jobject self, jlong handle, jobject buffer, jin
     return result != LATCHET_ERROR;
 }
 
+jboolean JNI(resetRoutes)(JNIEnv *env, jobject self, jlong handle, jobjectArray routes) {
+    (void)self;
+    if (handle == 0) return JNI_FALSE;
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
+    if (!routes) {
+        return latchet_packet_reset_routes(ctx->handle, NULL, 0, NULL) == LATCHET_OK ? JNI_TRUE : JNI_FALSE;
+    }
+    jsize count = (*env)->GetArrayLength(env, routes);
+    if (count <= 0) {
+        return latchet_packet_reset_routes(ctx->handle, NULL, 0, NULL) == LATCHET_OK ? JNI_TRUE : JNI_FALSE;
+    }
+    const char **cidrs = (const char **)calloc((size_t)count, sizeof(const char *));
+    jstring *items = (jstring *)calloc((size_t)count, sizeof(jstring));
+    if (!cidrs || !items) {
+        free(cidrs);
+        free(items);
+        return JNI_FALSE;
+    }
+    int ok = 1;
+    jsize acquired = 0;
+    for (jsize i = 0; i < count; i++) {
+        jstring item = (jstring)(*env)->GetObjectArrayElement(env, routes, i);
+        if (!item || (*env)->ExceptionCheck(env)) {
+            ok = 0;
+            break;
+        }
+        const char *utf = (*env)->GetStringUTFChars(env, item, NULL);
+        if (!utf) {
+            (*env)->DeleteLocalRef(env, item);
+            ok = 0;
+            break;
+        }
+        items[acquired] = item;
+        cidrs[acquired] = utf;
+        acquired++;
+    }
+    int32_t result = ok ? latchet_packet_reset_routes(ctx->handle, cidrs, (size_t)count, NULL) : LATCHET_ERROR;
+    for (jsize i = 0; i < acquired; i++) {
+        (*env)->ReleaseStringUTFChars(env, items[i], cidrs[i]);
+        (*env)->DeleteLocalRef(env, items[i]);
+    }
+    free(cidrs);
+    free(items);
+    return result == LATCHET_OK ? JNI_TRUE : JNI_FALSE;
+}
+
+jboolean JNI(resetAll)(JNIEnv *env, jobject self, jlong handle) {
+    (void)env;
+    (void)self;
+    if (handle == 0) return JNI_FALSE;
+    packet_context *ctx = (packet_context *)(intptr_t)handle;
+    return latchet_packet_reset_all(ctx->handle, NULL) == LATCHET_OK ? JNI_TRUE : JNI_FALSE;
+}
+
 void JNI(detach)(JNIEnv *env, jobject self, jlong handle) {
     (void)env;
     (void)self;
