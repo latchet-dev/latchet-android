@@ -253,13 +253,16 @@ class VpnTest {
                 request.write("HEAD / HTTP/1.1\r\nHost: 1.1.1.1\r\n\r\n".toByteArray())
                 request.flush()
                 assertEquals('H'.code, answer.read())
+                assertTrue(runShell("pgrep -f 1.1.1.1").isNotBlank())
 
                 assertTrue(checkNotNull(Connection.applyExit)(ExitChoice()))
-                val off = System.nanoTime()
-                while (answer.read() >= 0) Unit
-                val seconds = (System.nanoTime() - off) / 1e9
-                // nc itself gives up after 10 seconds without data.
-                assertTrue("still open after $seconds s", seconds < 5)
+                // nc ends with its connection, and by itself only after 10 seconds without data. The end of its
+                // output cannot tell: Android reports that only once the input is closed as well.
+                runBlocking {
+                    checkNotNull(withTimeoutOrNull(5000) {
+                        while (runShell("pgrep -f 1.1.1.1").isNotBlank()) delay(200)
+                    }) { "still open" }
+                }
             } finally {
                 request.close()
                 answer.close()
