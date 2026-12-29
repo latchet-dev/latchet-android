@@ -243,7 +243,7 @@ class VpnTest {
             fun waitFor(done: (Screen) -> Boolean) = runBlocking {
                 withTimeout(60000) { screens.first { it.phase == Phase.ERROR || done(it) } }
             }.also { assertEquals(Phase.CONNECTED, it.phase) }
-            waitFor { it.phase == Phase.CONNECTED && exitPeer(it, "rustecho") != null }
+            waitFor { it.phase == Phase.CONNECTED && "exit" in it.exits }
             assertTrue(checkNotNull(Connection.applyExit)(on(ExitSelection.Auto)))
             waitFor { it.phase == Phase.CONNECTED && it.exiting }
             waitForSystem("the exit routes") { "1.0.0.0/8 -> " in it }

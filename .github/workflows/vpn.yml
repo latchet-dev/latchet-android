@@ -57,6 +57,22 @@ jobs:
           latchet/scripts/apple-network.sh start "$RUNNER_TEMP/network"
           LATCHET_NETWORK_PORT=17310 LATCHET_NETWORK_SUFFIX=second.internal \
             latchet/scripts/apple-network.sh start "$RUNNER_TEMP/network2"
+      - name: Give the first network an exit node
+        run: |
+          cargo build --release --manifest-path latchet/Cargo.toml -p latchet-cli
+          bin="$CARGO_TARGET_DIR/release" net="$RUNNER_TEMP/network" state="$RUNNER_TEMP/exit"
+          LATCHET_JOIN="$(cat "$net/join.token")" nohup "$bin/latchet" up --name exit --router \
+            --state-dir "$state" > "$RUNNER_TEMP/exit.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/exit.pid"
+          for _ in $(seq 1 60); do
+            "$bin/latchet" --json --state-dir "$state" status 2>/dev/null | grep -Eq '"state": ?"registered"' && break
+            sleep 1
+          done
+          echo '{"rules":[{"src":["*"],"dst":["*"],"ports":["*"]}],"tests":[],"endpoints":[],
+            "routes":[{"name":"exit","via":"node:exit","targets":["0.0.0.0/0"],"ports":["tcp:80"],"src":["*"]}]}' > "$RUNNER_TEMP/exit-policy.json"
+          id=$("$bin/latchet-server" --data "$net/server" --json admin policy propose "$RUNNER_TEMP/exit-policy.json" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+          "$bin/latchet-server" --data "$net/server" admin policy apply "$id" --yes-i-reviewed "$id"
       - name: Boot the emulator
         run: |
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd" ANDROID_EMULATOR_HOME="$RUNNER_TEMP/emu"
@@ -100,10 +116,11 @@ jobs:
         if: failure()
         run: |
           adb logcat -d -v time | grep -iE 'latchet|TestRunner|AndroidRuntime|Vpn' | tail -300 || true
-          tail -n 60 "$RUNNER_TEMP"/network*/server.log "$RUNNER_TEMP"/network*/node.log || true
+          tail -n 60 "$RUNNER_TEMP"/network*/server.log "$RUNNER_TEMP"/network*/node.log "$RUNNER_TEMP/exit.log" || true
       - name: Stop the networks
         if: always()
         run: |
+          [ ! -f "$RUNNER_TEMP/exit.pid" ] || kill "$(cat "$RUNNER_TEMP/exit.pid")" 2>/dev/null || true
           latchet/scripts/apple-network.sh stop "$RUNNER_TEMP/network"
           latchet/scripts/apple-network.sh stop "$RUNNER_TEMP/network2"
       - name: Remove the emulator and its virtual device
