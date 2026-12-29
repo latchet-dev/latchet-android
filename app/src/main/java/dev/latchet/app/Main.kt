@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -83,6 +84,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import dev.latchet.Latchet
 import dev.latchet.PeerStatus
 import kotlinx.coroutines.delay
@@ -263,6 +265,19 @@ class Main : ComponentActivity() {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: ActivityNotFoundException) {
             // Ignore when no browser handler is installed on the device.
+        }
+    }
+
+    private fun shareDiagnostics(report: String, snack: SnackbarHostState) {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, getString(R.string.share_report_subject))
+            putExtra(Intent.EXTRA_TEXT, report)
+        }
+        try {
+            startActivity(Intent.createChooser(sendIntent, getString(R.string.share_report)))
+        } catch (_: ActivityNotFoundException) {
+            lifecycleScope.launch { snack.showSnackbar(getString(R.string.share_report_unavailable)) }
         }
     }
 
@@ -1680,25 +1695,38 @@ class Main : ComponentActivity() {
                 }
                 item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
                 item { Detail(R.string.version, version) }
+                val diagnosticsReport = {
+                    formatDiagnosticsReport(
+                        version = Latchet.version,
+                        commit = Latchet.commit,
+                        androidRelease = Build.VERSION.RELEASE,
+                        sdkInt = Build.VERSION.SDK_INT,
+                        manufacturer = Build.MANUFACTURER,
+                        model = Build.MODEL,
+                        network = networkState.value,
+                        vpn = vpn,
+                        networkCount = networks.size,
+                        autostart = prefs.getBoolean(PREF_AUTOSTART, false),
+                        shown = shown,
+                        exit = exit,
+                    )
+                }
+                item {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.share_report)) },
+                        supportingContent = { Text(stringResource(R.string.report_hint)) },
+                        leadingContent = {
+                            Icon(Icons.Default.Share, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        },
+                        modifier = Modifier.clickable { shareDiagnostics(diagnosticsReport(), snack) },
+                    )
+                }
                 item {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.copy_report)) },
                         supportingContent = { Text(stringResource(R.string.report_hint)) },
                         leadingContent = { Glyph(R.drawable.ic_copy) },
-                        modifier = Modifier.clickable {
-                            val current = networkState.value
-                            val report = listOf(
-                                "Latchet ${Latchet.version} (${Latchet.commit}) Android app",
-                                "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}",
-                                "network: ${current.kind ?: "none"}, validated=${current.validated}",
-                                "vpn: ${vpn.phase.name.lowercase()}, code=${vpn.code ?: "-"}, networks=${networks.size}",
-                                "private_dns: ${if (current.privateDnsServer != null) "strict" else "off_or_automatic"}",
-                                "autostart: ${prefs.getBoolean(PREF_AUTOSTART, false)}",
-                                alwaysOnReportLine(vpn),
-                            ).plus(shown.flatMapIndexed { index, screen -> networkReport(index + 1, screen, exit.on(screen.id)) })
-                                .joinToString("\n")
-                            copy(report)
-                        },
+                        modifier = Modifier.clickable { copy(diagnosticsReport()) },
                     )
                 }
                 item {

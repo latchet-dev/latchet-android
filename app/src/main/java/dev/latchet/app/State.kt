@@ -753,6 +753,31 @@ internal fun networkReport(number: Int, screen: Screen, selection: ExitSelection
     )
 }
 
+/** Builds the redacted multi-line plaintext diagnostics report for copying or sharing. */
+internal fun formatDiagnosticsReport(
+    version: String,
+    commit: String,
+    androidRelease: String,
+    sdkInt: Int,
+    manufacturer: String,
+    model: String,
+    network: NetworkSnapshot,
+    vpn: Vpn,
+    networkCount: Int,
+    autostart: Boolean,
+    shown: List<Screen>,
+    exit: ExitChoice,
+): String = listOf(
+    "Latchet $version ($commit) Android app",
+    "Android $androidRelease (API $sdkInt), $manufacturer $model",
+    "network: ${network.kind ?: "none"}, validated=${network.validated}",
+    "vpn: ${vpn.phase.name.lowercase()}, code=${vpn.code ?: "-"}, networks=$networkCount",
+    "private_dns: ${if (network.privateDnsServer != null) "strict" else "off_or_automatic"}",
+    "autostart: $autostart",
+    alwaysOnReportLine(vpn),
+).plus(shown.flatMapIndexed { index, screen -> networkReport(index + 1, screen, exit.on(screen.id)) })
+    .joinToString("\n")
+
 internal const val FOREGROUND_POLL_MS = 3_000L
 internal const val BACKGROUND_DELAY_MS = 30_000L
 
