@@ -1467,7 +1467,7 @@ class Main : ComponentActivity() {
         }
         val runPing: () -> Unit = {
             keyboard?.hide()
-            model.startPing(key, activeNode)
+            model.startPing(key, activeNode, screen.id)
         }
         val shownPeer = pageState.snapshot
         val shownDnsName = shownPeer?.let { peerDnsName(it.peer.name, screen.suffix, shared = it.peer.shared) }

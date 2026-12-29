@@ -432,7 +432,8 @@ internal class MainViewModel internal constructor(
     fun startPing(
         key: String,
         node: Node?,
-        refresh: () -> Unit = Connection::requestRefresh,
+        networkId: String,
+        refresh: () -> Unit = { Connection.requestRefresh(networkId) },
     ): Boolean = startPingWith(
         key = key,
         ping = node?.let { n -> { target -> n.ping(target, PING_TIMEOUT) } },

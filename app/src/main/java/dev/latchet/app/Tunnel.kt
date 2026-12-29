@@ -57,13 +57,13 @@ internal object Connection {
     @Volatile var leave: (suspend (String) -> Unit)? = null
     /** Reposts the ongoing VPN notification after POST_NOTIFICATIONS is granted. */
     @Volatile var repostNotification: (() -> Unit)? = null
-    val refreshRequests = MutableSharedFlow<Unit>(
-        extraBufferCapacity = 1,
+    val refreshRequests = MutableSharedFlow<String?>(
+        extraBufferCapacity = MAX_NETWORKS,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
-    /** Requests an immediate status refresh from the running monitors. */
-    fun requestRefresh() {
-        refreshRequests.tryEmit(Unit)
+    /** Requests an immediate status refresh from all running monitors, or only [networkId] when non-null. */
+    fun requestRefresh(networkId: String? = null) {
+        refreshRequests.tryEmit(networkId)
     }
 }
 
@@ -544,7 +544,7 @@ class Tunnel : VpnService() {
                                 uiVisible = Connection.uiVisible,
                                 screenInteractive = screenInteractive,
                                 nativeEvents = node.nativeEvents(),
-                                refreshRequests = Connection.refreshRequests,
+                                refreshRequests = Connection.refreshRequests.forNetwork(member.id),
                             ) {
                                 val status = node.status()
                                 if (phase(status.state) == Phase.ERROR) throw Ended(status.code)

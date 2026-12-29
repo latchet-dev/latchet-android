@@ -17,7 +17,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -841,6 +843,10 @@ internal fun pollIntervalMs(uiVisible: Boolean, screenInteractive: Boolean): Lon
 
 internal fun shouldRefreshOnEvent(event: NativeEvent): Boolean =
     event.kind == "control" || event.kind == "netmap" || event.kind == "lagged"
+
+/** Filters refresh requests for [networkId]; `null` targets every active network. */
+internal fun Flow<String?>.forNetwork(networkId: String): Flow<Unit> =
+    filter { target -> target == null || target == networkId }.map { }
 
 /**
  * Drives VPN status refreshes from native events in the background and periodic polling only
