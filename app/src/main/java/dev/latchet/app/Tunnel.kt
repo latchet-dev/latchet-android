@@ -403,6 +403,15 @@ class Tunnel : VpnService() {
                         if (planned != applied && wait == 0L) {
                             currentCoroutineContext().ensureActive()
                             if (!urgent) repeats = if (age > CALM_MS) 1 else repeats + 1
+                            // Flush TCP resets to the live TUN descriptor before withdrawing routes.
+                            val current = applied
+                            if (tun != null && current != null) {
+                                val withdrawn = withdrawnRoutes(current.plan, planned.plan)
+                                if (withdrawn.isNotEmpty()) {
+                                    // Too many prefixes for one call: reset everything instead of nothing.
+                                    if (!Packet.resetRoutes(opened, withdrawn.toTypedArray())) Packet.resetAll(opened)
+                                }
+                            }
                             val next = try {
                                 builder(planned).establish()
                             } catch (_: RuntimeException) {
@@ -441,6 +450,9 @@ class Tunnel : VpnService() {
                     Connection.applyExit = null
                     Connection.leave = null
                     joinLater()
+                    if (tun != null) {
+                        Packet.resetAll(opened)
+                    }
                     Packet.setTarget(opened, -1, null)
                     forwarder?.close()
                     established = false

@@ -7,6 +7,9 @@ import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -228,6 +231,52 @@ class VpnTest {
     private fun eventuallyEcho(name: String) = runBlocking {
         // establish() returns before Android publishes the new DNS server.
         withTimeout(30000) { while (echo(name, "hello") != "hello") delay(500) }
+    }
+
+    /** A connection that went through the exit node must not go on outside the VPN. */
+    @Test fun turningTheExitNodeOffEndsItsOpenConnections() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.networkPrefs()
+        writeExitChoice(prefs, ExitChoice())
+        startVpn(context)
+        try {
+            fun waitFor(done: (Screen) -> Boolean) = runBlocking {
+                withTimeout(60000) { screens.first { it.phase == Phase.ERROR || done(it) } }
+            }.also { assertEquals(Phase.CONNECTED, it.phase) }
+            waitFor { it.phase == Phase.CONNECTED && "exit" in it.exits }
+            assertTrue(checkNotNull(Connection.applyExit)(on(ExitSelection.Auto)))
+            waitFor { it.phase == Phase.CONNECTED && it.exiting }
+            waitForSystem("the exit routes") { "1.0.0.0/8 -> " in it }
+
+            val shell = InstrumentationRegistry.getInstrumentation().uiAutomation
+            val (output, input) = shell.executeShellCommandRw("timeout 45 nc -w 10 1.1.1.1 80")
+            val request = ParcelFileDescriptor.AutoCloseOutputStream(input)
+            val answer = ParcelFileDescriptor.AutoCloseInputStream(output)
+            try {
+                request.write("HEAD / HTTP/1.1\r\nHost: 1.1.1.1\r\n\r\n".toByteArray())
+                request.flush()
+                // Reading would wait for ever without an answer: the output ends only after the input is closed.
+                val ready = StructPollfd().apply { fd = output.fileDescriptor; events = OsConstants.POLLIN.toShort() }
+                assertEquals("no answer through the exit node", 1, Os.poll(arrayOf(ready), 20000))
+                assertEquals('H'.code, answer.read())
+                assertTrue(runShell("pgrep -f 1.1.1.1").isNotBlank())
+
+                assertTrue(checkNotNull(Connection.applyExit)(ExitChoice()))
+                // nc ends with its connection, and by itself only after 10 seconds without data. The end of its
+                // output cannot tell: Android reports that only once the input is closed as well.
+                runBlocking {
+                    checkNotNull(withTimeoutOrNull(5000) {
+                        while (runShell("pgrep -f 1.1.1.1").isNotBlank()) delay(200)
+                    }) { "still open" }
+                }
+            } finally {
+                request.close()
+                answer.close()
+            }
+        } finally {
+            stopVpn(context)
+            writeExitChoice(prefs, ExitChoice())
+        }
     }
 
     /** Sends the node saved in [dir] to a port where no server is, or back. */
