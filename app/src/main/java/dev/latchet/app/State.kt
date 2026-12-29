@@ -583,8 +583,59 @@ internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
         else -> false
     }
 
-internal fun notificationText(networks: List<Screen>, choice: ExitChoice): Int =
-    if (vpnExitBlocked(networks, choice)) R.string.notify_exit_blocked else R.string.notify
+internal fun shouldRequestNotificationPermission(
+    sdkInt: Int,
+    phase: Phase,
+    alreadyGranted: Boolean,
+    alreadyAsked: Boolean,
+): Boolean = sdkInt >= 33 && phase == Phase.CONNECTED && !alreadyGranted && !alreadyAsked
+
+internal data class NotificationState(
+    val textRes: Int,
+    val showDisconnect: Boolean = true,
+    val showDisableExit: Boolean = false,
+)
+
+internal fun notificationState(
+    vpn: Vpn,
+    choice: ExitChoice,
+    alwaysOn: Boolean = false,
+    sdkInt: Int = 31,
+): NotificationState {
+    val showDisconnect = !alwaysOn
+    if (vpn.phase != Phase.STOPPING && vpnExitBlocked(vpn.networks, choice)) {
+        return NotificationState(
+            textRes = R.string.notify_exit_blocked,
+            showDisconnect = showDisconnect,
+            showDisableExit = sdkInt >= 31,
+        )
+    }
+    return when (vpn.phase) {
+        Phase.CONNECTING -> {
+            val reconnecting = vpn.networks.any { it.phase == Phase.CONNECTING && reconnectCause(it.code) != null } ||
+                reconnectCause(vpn.code) != null
+            NotificationState(
+                textRes = if (reconnecting) R.string.reconnecting else R.string.connecting,
+                showDisconnect = showDisconnect,
+            )
+        }
+        Phase.CONNECTED -> {
+            val exit = exitScreen(vpn.networks, choice)?.let { exitState(it, choice.on(it.id)) }
+            NotificationState(
+                textRes = if (exit is ExitState.Through) R.string.notify_exit_on else R.string.notify,
+                showDisconnect = showDisconnect,
+            )
+        }
+        Phase.STOPPING -> NotificationState(
+            textRes = R.string.stopping,
+            showDisconnect = showDisconnect,
+        )
+        else -> NotificationState(
+            textRes = R.string.notify,
+            showDisconnect = showDisconnect,
+        )
+    }
+}
 
 internal enum class CheckLevel { PASS, WARN, FAIL, IDLE }
 

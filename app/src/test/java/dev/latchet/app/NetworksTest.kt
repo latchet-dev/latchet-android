@@ -123,10 +123,17 @@ class NetworksTest {
         assertFalse(vpnExitBlocked(listOf(first, second), choice))
 
         // The other network's exit node does not step in.
-        val lost = second.copy(phase = Phase.CONNECTING, exits = emptyList(), lost = true)
+        val lost = second.copy(phase = Phase.CONNECTING, code = "server_unreachable", exits = emptyList(), lost = true)
         assertEquals(ExitState.Lost, exitState(lost, choice.on("2")))
         assertTrue(vpnExitBlocked(listOf(first, lost), choice))
-        assertEquals(R.string.notify_exit_blocked, notificationText(listOf(first, lost), choice))
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisableExit = true),
+            notificationState(Vpn(Phase.CONNECTED, networks = listOf(first, lost)), choice),
+        )
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisableExit = true),
+            notificationState(Vpn(Phase.CONNECTING, networks = listOf(first.copy(phase = Phase.CONNECTING), lost)), choice),
+        )
         assertFalse(vpnExitBlocked(listOf(first, lost), ExitChoice()))
     }
 
@@ -137,7 +144,10 @@ class NetworksTest {
         val screen = checkNotNull(exitScreen(networks, choice))
         assertEquals(ExitState.Forgotten, exitState(screen, choice.on(screen.id)))
         assertTrue(vpnExitBlocked(networks, choice))
-        assertEquals(R.string.notify_exit_blocked, notificationText(networks, choice))
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisableExit = true),
+            notificationState(Vpn(Phase.CONNECTED, networks = networks), choice),
+        )
         assertEquals(R.string.exit_forgotten, exitDiagnostic(screen, choice.on(screen.id))?.hintRes)
         assertTrue(checkNotNull(exitDiagnostic(screen, choice.on(screen.id))).canTurnOff)
         assertFalse(vpnExitBlocked(listOf(Screen()), choice))

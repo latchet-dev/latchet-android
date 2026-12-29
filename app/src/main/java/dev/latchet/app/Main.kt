@@ -128,8 +128,9 @@ class Main : ComponentActivity() {
         if (it) go(Route.Scan(model.route)) else model.problem = R.string.camera
     }
 
-    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         // Everything continues working if notifications are declined.
+        if (granted) Connection.repostNotification?.invoke()
     }
 
     override fun onCreate(state: Bundle?) {
@@ -212,12 +213,22 @@ class Main : ComponentActivity() {
         }
     }
 
-    private fun requestNotificationPermissionOnce() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
-        if (prefs.getBoolean(PREF_ASKED_NOTIFICATIONS, false)) return
+    private fun requestNotificationPermissionOnce(phase: Phase) {
+        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!shouldRequestNotificationPermission(
+                sdkInt = Build.VERSION.SDK_INT,
+                phase = phase,
+                alreadyGranted = granted,
+                alreadyAsked = prefs.getBoolean(PREF_ASKED_NOTIFICATIONS, false),
+            )
+        ) {
+            return
+        }
         prefs.edit().putBoolean(PREF_ASKED_NOTIFICATIONS, true).apply()
-        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     private fun openVpnSettings() {
@@ -312,11 +323,12 @@ class Main : ComponentActivity() {
     @Composable
     private fun App() {
         val vpn by Connection.vpn.collectAsState()
+        val visible by Connection.uiVisible.collectAsState()
         val saved by saved()
         val networks = networkScreens(vpn, saved.networks)
         val snack = remember { SnackbarHostState() }
-        LaunchedEffect(vpn.phase) {
-            if (vpn.phase == Phase.CONNECTED) requestNotificationPermissionOnce()
+        LaunchedEffect(vpn.phase, visible) {
+            if (visible) requestNotificationPermissionOnce(vpn.phase)
         }
         BackHandler(model.route != Route.Home) { model.back() }
         AnimatedContent(

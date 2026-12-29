@@ -40,7 +40,7 @@ import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 internal object Connection {
     val vpn = MutableStateFlow(Vpn())
@@ -55,6 +55,8 @@ internal object Connection {
     @Volatile var applyExit: ((ExitChoice) -> Boolean)? = null
     /** Takes one network off the running VPN and stops its node. */
     @Volatile var leave: (suspend (String) -> Unit)? = null
+    /** Reposts the ongoing VPN notification after POST_NOTIFICATIONS is granted. */
+    @Volatile var repostNotification: (() -> Unit)? = null
     val refreshRequests = MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -167,6 +169,19 @@ class Tunnel : VpnService() {
             disconnect()
             return START_NOT_STICKY
         }
+        if (intent?.action == "disable_exit") {
+            if (job == null) {
+                stopSelf(lastStartId)
+                return START_NOT_STICKY
+            }
+            val apply = Connection.applyExit
+            if (apply != null) {
+                apply(ExitChoice())
+            } else {
+                writeExitChoice(networkPrefs(), ExitChoice())
+            }
+            return if (alwaysOnSession) START_STICKY else START_NOT_STICKY
+        }
         // VpnService.isAlwaysOn() returns false until Builder.establish() creates a TUN interface;
         // Android's Always-on launcher starts the service with SERVICE_INTERFACE (or null on START_STICKY restart).
         val liveAlwaysOn = isAlwaysOn
@@ -204,7 +219,7 @@ class Tunnel : VpnService() {
         }
         val manager = ensureNotificationChannel()
         manager.cancel(NOTIFY_UNENROLLED_ID)
-        startForeground(NOTIFY_VPN_ID, notification(R.string.notify))
+        startForeground(NOTIFY_VPN_ID, notification(NotificationState(R.string.connecting, showDisconnect = !alwaysOn)))
         val pipe = ParcelFileDescriptor.createPipe()
         wake = pipe[1]
         registerScreenReceiver()
@@ -285,7 +300,7 @@ class Tunnel : VpnService() {
         private val arrived = AtomicBoolean()
         private var exiting = false
         private var ended: Ended? = null
-        private val notified = AtomicInteger(R.string.notify)
+        private val notified = AtomicReference(NotificationState(R.string.connecting, showDisconnect = !alwaysOnSession))
         @Volatile private var established = false
 
         init {
@@ -342,6 +357,7 @@ class Tunnel : VpnService() {
                     nodes.launch { for (pending in joins) add(nodes, pending) }
                     // Forgetting another network must not stop the VPN, also before the first one is ready.
                     Connection.leave = ::leave
+                    Connection.repostNotification = ::repostNotification
                     started.await()
                     Connection.applyExit = { choice ->
                         applyExitSelection(
@@ -421,6 +437,7 @@ class Tunnel : VpnService() {
                         synchronized(lock) { ended }?.let { throw it }
                     } while (again)
                 } finally {
+                    Connection.repostNotification = null
                     Connection.applyExit = null
                     Connection.leave = null
                     joinLater()
@@ -706,15 +723,27 @@ class Tunnel : VpnService() {
             if (name != pinned.name) prefs.edit().putString(PREF_EXIT_NAME, name).apply()
         }
 
-        private fun updateNotification(vpn: Vpn, choice: ExitChoice) {
-            val text = notificationText(vpn.networks, choice)
-            if (notified.getAndSet(text) != text) {
-                // Updates the ongoing foreground VPN service notification (ID 1).
-                notifyIfPermitted(
-                    getSystemService(NotificationManager::class.java),
-                    NOTIFY_VPN_ID,
-                    notification(text),
-                )
+        private fun postNotification(state: NotificationState) {
+            notifyIfPermitted(
+                getSystemService(NotificationManager::class.java),
+                NOTIFY_VPN_ID,
+                notification(state),
+            )
+        }
+
+        fun repostNotification() {
+            postNotification(notified.get())
+        }
+
+        fun updateNotification(vpn: Vpn, choice: ExitChoice) {
+            val state = notificationState(
+                vpn = vpn,
+                choice = choice,
+                alwaysOn = alwaysOnSession,
+                sdkInt = Build.VERSION.SDK_INT,
+            )
+            if (notified.getAndSet(state) != state) {
+                postNotification(state)
             }
         }
     }
@@ -735,10 +764,13 @@ class Tunnel : VpnService() {
     }
 
     private fun notification(textRes: Int, ongoing: Boolean = true): Notification =
-        Notification.Builder(this, "vpn")
+        notification(NotificationState(textRes, showDisconnect = false), ongoing = ongoing)
+
+    private fun notification(state: NotificationState, ongoing: Boolean = true): Notification {
+        val builder = Notification.Builder(this, "vpn")
             .setSmallIcon(R.drawable.notify)
             .setContentTitle("Latchet")
-            .setContentText(getString(textRes))
+            .setContentText(getString(state.textRes))
             .setContentIntent(
                 PendingIntent.getActivity(
                     this, 0, Intent(this, Main::class.java), PendingIntent.FLAG_IMMUTABLE,
@@ -746,7 +778,34 @@ class Tunnel : VpnService() {
             )
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing)
-            .build()
+        if (state.showDisconnect) {
+            val stopIntent = PendingIntent.getService(
+                this,
+                1,
+                Intent(this, Tunnel::class.java).setAction("stop"),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(notificationAction(getString(R.string.disconnect), stopIntent))
+        }
+        if (state.showDisableExit) {
+            val disableExitIntent = PendingIntent.getService(
+                this,
+                2,
+                Intent(this, Tunnel::class.java).setAction("disable_exit"),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(notificationAction(getString(R.string.exit_turn_off), disableExitIntent))
+        }
+        return builder.build()
+    }
+
+    private fun notificationAction(title: String, intent: PendingIntent): Notification.Action {
+        val action = Notification.Action.Builder(null, title, intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            action.setAuthenticationRequired(true)
+        }
+        return action.build()
+    }
 
     private fun reload() {
         try {
@@ -782,10 +841,12 @@ class Tunnel : VpnService() {
             return
         }
         val vpn = Connection.vpn.value
-        Connection.vpn.value = vpn.copy(
+        val stopping = vpn.copy(
             phase = Phase.STOPPING,
             networks = vpn.networks.map { it.copy(phase = Phase.STOPPING) },
         )
+        Connection.vpn.value = stopping
+        group?.updateNotification(stopping, readExitChoice(networkPrefs()))
         job?.cancel()
         wake?.close()
     }

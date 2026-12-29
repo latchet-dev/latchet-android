@@ -8,6 +8,7 @@
     <string name="cancel">Cancel</string>
     <string name="vpn">VPN</string>
     <string name="notify">VPN is on</string>
+    <string name="notify_exit_on">Using an exit node</string>
     <string name="notify_exit_blocked">Exit node unavailable. Internet traffic is blocked.</string>
     <string name="notify_unenrolled">Open Latchet to join a network.</string>
     <string name="offline">Not connected</string>
