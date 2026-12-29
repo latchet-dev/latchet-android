@@ -11,7 +11,6 @@
     <string name="notify_exit_on">Using an exit node</string>
     <string name="notify_exit_blocked">Exit node unavailable. Internet traffic is blocked.</string>
     <string name="notify_unenrolled">Open Latchet to join a network.</string>
-    <string name="disconnect">Disconnect</string>
     <string name="offline">Not connected</string>
     <string name="connecting">Connecting…</string>
     <string name="connected">Connected</string>

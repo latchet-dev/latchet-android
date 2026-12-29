@@ -11,7 +11,6 @@
     <string name="notify_exit_on">正在使用出口节点</string>
     <string name="notify_exit_blocked">出口节点不可用，现在上不了网。</string>
     <string name="notify_unenrolled">打开 Latchet 加入网络。</string>
-    <string name="disconnect">断开连接</string>
     <string name="offline">未连接</string>
     <string name="connecting">正在连接…</string>
     <string name="connected">已连接</string>
