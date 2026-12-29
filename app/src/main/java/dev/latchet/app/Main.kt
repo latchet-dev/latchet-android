@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -80,6 +81,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -1825,6 +1827,21 @@ class Main : ComponentActivity() {
     private fun Scan() {
         var hintRes by remember { mutableStateOf<Int?>(null) }
         var hintToken by remember { mutableIntStateOf(0) }
+        var torchSupported by remember { mutableStateOf(false) }
+        var torchEnabled by remember { mutableStateOf(false) }
+        var scanner by remember { mutableStateOf<Scanner?>(null) }
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val controller = WindowCompat.getInsetsController(window, view)
+            val previousLightStatus = controller.isAppearanceLightStatusBars
+            val previousLightNavigation = controller.isAppearanceLightNavigationBars
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
+            onDispose {
+                controller.isAppearanceLightStatusBars = previousLightStatus
+                controller.isAppearanceLightNavigationBars = previousLightNavigation
+            }
+        }
         LaunchedEffect(hintToken) {
             if (hintRes != null) {
                 delay(INVALID_SCAN_HINT_MS)
@@ -1834,7 +1851,13 @@ class Main : ComponentActivity() {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
                 factory = { context ->
-                    Scanner(context) { outcome ->
+                    Scanner(
+                        context = context,
+                        onTorchAvailabilityChanged = { available ->
+                            torchSupported = available
+                            if (!available) torchEnabled = false
+                        },
+                    ) { outcome ->
                         runOnUiThread {
                             when (val action = scanAction(outcome)) {
                                 is ScanAction.Accept -> {
@@ -1852,12 +1875,45 @@ class Main : ComponentActivity() {
                                 }
                             }
                         }
-                    }
+                    }.also { scanner = it }
                 },
                 modifier = Modifier.fillMaxSize(),
             )
-            IconButton(onClick = { model.back() }, modifier = Modifier.statusBarsPadding().padding(8.dp)) {
-                Icon(Icons.Default.Close, stringResource(R.string.cancel), tint = Color.White)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = { model.back() },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x99000000)),
+                ) {
+                    Icon(Icons.Default.Close, stringResource(R.string.cancel), tint = Color.White)
+                }
+                if (torchSupported) {
+                    IconButton(
+                        onClick = {
+                            val next = !torchEnabled
+                            torchEnabled = if (scanner?.setTorchEnabled(next) == true) next else false
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(if (torchEnabled) Color.White else Color(0x99000000)),
+                    ) {
+                        Icon(
+                            painter = painterResource(if (torchEnabled) R.drawable.ic_flash_on else R.drawable.ic_flash_off),
+                            contentDescription = stringResource(if (torchEnabled) R.string.torch_off else R.string.torch_on),
+                            tint = if (torchEnabled) Color.Black else Color.White,
+                        )
+                    }
+                }
             }
             AnimatedContent(
                 targetState = hintRes,

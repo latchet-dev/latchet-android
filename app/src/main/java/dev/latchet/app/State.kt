@@ -58,6 +58,16 @@ internal fun shouldNotifyInvalidScan(
     cooldownMs: Long = INVALID_SCAN_COOLDOWN_MS,
 ): Boolean = lastNotifiedMs == null || nowMs - lastNotifiedMs >= cooldownMs
 
+@Suppress("DEPRECATION")
+internal fun supportsTorch(supportedFlashModes: List<String>?): Boolean =
+    supportedFlashModes != null && android.hardware.Camera.Parameters.FLASH_MODE_TORCH in supportedFlashModes
+
+@Suppress("DEPRECATION")
+internal fun nextFlashMode(enabled: Boolean, supportedFlashModes: List<String>?): String? {
+    if (!supportsTorch(supportedFlashModes)) return null
+    return if (enabled) android.hardware.Camera.Parameters.FLASH_MODE_TORCH else android.hardware.Camera.Parameters.FLASH_MODE_OFF
+}
+
 internal data class PreviewSize(val width: Int, val height: Int)
 
 internal fun displayRotationDegrees(surfaceRotation: Int): Int = when (surfaceRotation) {

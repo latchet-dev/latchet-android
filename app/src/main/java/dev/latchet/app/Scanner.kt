@@ -29,8 +29,11 @@ internal sealed interface ScanResult {
 }
 
 // A single preview buffer bounds work even on a slow phone.
-internal class Scanner(context: Context, val result: (ScanResult) -> Unit) :
-    FrameLayout(context), SurfaceHolder.Callback {
+internal class Scanner(
+    context: Context,
+    val onTorchAvailabilityChanged: (Boolean) -> Unit = {},
+    val result: (ScanResult) -> Unit,
+) : FrameLayout(context), SurfaceHolder.Callback {
     private val surfaceView = SurfaceView(context)
     private val surfaceClipRect = Rect()
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
@@ -42,6 +45,8 @@ internal class Scanner(context: Context, val result: (ScanResult) -> Unit) :
     private var previewWidth = 0
     private var previewHeight = 0
     private var lastInvalidAtMs: Long? = null
+    private var torchSupported = false
+    private var torchEnabled = false
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
@@ -127,6 +132,7 @@ internal class Scanner(context: Context, val result: (ScanResult) -> Unit) :
             device.setDisplayOrientation(orientation)
 
             val params = device.parameters
+            val hasTorch = supportsTorch(params.supportedFlashModes)
             if ("continuous-picture" in params.supportedFocusModes.orEmpty()) {
                 params.focusMode = "continuous-picture"
             }
@@ -137,6 +143,9 @@ internal class Scanner(context: Context, val result: (ScanResult) -> Unit) :
                 params.setPreviewSize(best.width, best.height)
             }
             device.parameters = params
+            torchSupported = hasTorch
+            torchEnabled = false
+            post { onTorchAvailabilityChanged(torchSupported) }
 
             val activeSize = device.parameters.previewSize
             previewWidth = activeSize.width
@@ -195,8 +204,37 @@ internal class Scanner(context: Context, val result: (ScanResult) -> Unit) :
         releaseCamera()
     }
 
+    fun setTorchEnabled(enabled: Boolean): Boolean {
+        val device = camera ?: return false
+        return try {
+            val params = device.parameters
+            val mode = nextFlashMode(enabled, params.supportedFlashModes) ?: return false
+            params.flashMode = mode
+            device.parameters = params
+            torchEnabled = enabled
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun releaseCamera() {
-        camera?.release()
+        val device = camera
+        if (device != null && torchEnabled) {
+            try {
+                val params = device.parameters
+                nextFlashMode(enabled = false, params.supportedFlashModes)?.let { mode ->
+                    params.flashMode = mode
+                    device.parameters = params
+                }
+            } catch (_: Exception) {
+                // Best-effort flash shutoff before releasing camera hardware.
+            }
+        }
+        torchEnabled = false
+        torchSupported = false
+        post { onTorchAvailabilityChanged(false) }
+        device?.release()
         camera = null
         worker?.shutdown()
         worker = null
