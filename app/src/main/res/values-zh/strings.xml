@@ -73,7 +73,6 @@
     <string name="port">端口</string>
     <string name="port_example">例如 22</string>
     <string name="test">测试</string>
-    <string name="testing">正在测试…</string>
     <string name="port_invalid">请输入 1 到 65535 之间的端口。</string>
     <string name="dial_ok">%1$d 端口可以连接，用时 %2$d ms。</string>
     <string name="dial_not_published">那台设备没有发布这个端口。先在它上面运行 latchet expose add。</string>
