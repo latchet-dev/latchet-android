@@ -108,6 +108,10 @@ internal data class Vpn(
     /** The error code that ended the VPN. */
     val code: String? = null,
     val networks: List<Screen> = emptyList(),
+    /** Whether Android Always-on VPN is active for this service. */
+    val alwaysOn: Boolean = false,
+    /** Whether Android Block connections without VPN (lockdown) is active for this service. */
+    val lockdown: Boolean = false,
 ) {
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
     val idle get() = !active && phase != Phase.STOPPING

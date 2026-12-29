@@ -222,6 +222,7 @@ internal fun failure(code: String?) = when (code) {
     "node_limit" -> R.string.full
     "version_unsupported" -> R.string.outdated
     ALREADY_JOINED -> R.string.already_joined
+    UNENROLLED -> R.string.always_on_unenrolled
     else -> R.string.failure
 }
 
@@ -373,6 +374,7 @@ internal const val PREF_EXIT_LEGACY = "exit"
 internal const val PREF_EXIT_MODE = "exit_mode"
 internal const val PREF_EXIT_KEY = "exit_key"
 internal const val PREF_EXIT_NAME = "exit_name"
+internal const val PREF_ASKED_NOTIFICATIONS = "asked_notifications"
 
 internal fun Context.networkPrefs(): SharedPreferences =
     getSharedPreferences(PREF_NETWORK_STORE, Context.MODE_PRIVATE)
@@ -650,6 +652,23 @@ internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagn
     }
 }
 
+/** Sanitized diagnostics report line for Android Always-on VPN state. */
+internal fun alwaysOnReportLine(vpn: Vpn): String =
+    "always_on: ${vpn.alwaysOn}, lockdown=${vpn.lockdown}"
+
+/** Whether Android lockdown is blocking ordinary internet traffic because no exit node is selected. */
+internal fun isLockdownWithoutExit(vpn: Vpn, exitSelection: ExitSelection): Boolean =
+    vpn.alwaysOn && vpn.lockdown && !exitSelection.enabled
+
+/** Supporting text resource for the Always-on VPN row on the Status screen. */
+internal fun alwaysOnStatusRes(vpn: Vpn, exitSelection: ExitSelection = ExitSelection.None): Int = when {
+    vpn.code == UNENROLLED -> R.string.always_on_unenrolled
+    isLockdownWithoutExit(vpn, exitSelection) -> R.string.always_on_lockdown_no_exit
+    vpn.alwaysOn && vpn.lockdown -> R.string.always_on_lockdown
+    vpn.alwaysOn -> R.string.always_on_active
+    else -> R.string.always_on_manage
+}
+
 /** Sanitized diagnostics report line for exit routing, omitting all device names, keys, and addresses. */
 internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
     val state = when (exitState(screen, selection)) {
@@ -769,7 +788,7 @@ internal data class TilePresentation(
     val subtitleText: String? = null,
 )
 
-internal enum class TileAction { START, STOP, OPEN_APP, NONE }
+internal enum class TileAction { START, STOP, CONFIRM_STOP, OPEN_APP, NONE }
 
 internal fun tilePresentation(
     vpn: Vpn,
@@ -808,6 +827,7 @@ internal fun tileClickAction(
     vpnConsented: Boolean,
 ): TileAction = when {
     vpn.phase == Phase.STOPPING -> TileAction.NONE
+    vpn.active && vpn.lockdown -> TileAction.CONFIRM_STOP
     vpn.active -> TileAction.STOP
     networks.isNotEmpty() && networks.all(::requiresForget) -> TileAction.OPEN_APP
     enrolled && vpnConsented -> TileAction.START

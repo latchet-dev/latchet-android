@@ -128,6 +128,10 @@ class Main : ComponentActivity() {
         if (it) go(Route.Scan(model.route)) else model.problem = R.string.camera
     }
 
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // Everything continues working if notifications are declined.
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         enableEdgeToEdge()
@@ -137,6 +141,12 @@ class Main : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Connection.uiVisible.value = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncAlwaysOnState()
+        Connection.requestRefresh()
     }
 
     override fun onStop() {
@@ -163,7 +173,9 @@ class Main : ComponentActivity() {
         join.close()
         if (shouldReturnHomeOnConnect(model.route, join.pending != null)) go(Route.Home)
         Connection.joinCode.value = null
-        if (Connection.vpn.value.idle) Connection.vpn.value = Vpn(Phase.CONNECTING)
+        if (Connection.vpn.value.idle) {
+            Connection.vpn.value = Connection.vpn.value.copy(phase = Phase.CONNECTING, code = null, networks = emptyList())
+        }
         Connection.join = join.pending
         join.pending = null
         startForegroundService(Intent(this, Tunnel::class.java))
@@ -175,6 +187,47 @@ class Main : ComponentActivity() {
             startActivity(intent)
         } catch (_: ActivityNotFoundException) {
             // Keep the camera permission message visible when Settings cannot be opened.
+        }
+    }
+
+    private fun syncAlwaysOnState() {
+        val current = Connection.vpn.value
+        if (current.idle) {
+            if (current.alwaysOn || current.lockdown) {
+                Connection.vpn.value = current.copy(alwaysOn = false, lockdown = false)
+            }
+            return
+        }
+        // VpnService.isAlwaysOn() and isLockdownEnabled() return false whenever no TUN interface
+        // is established, so only query live values while connected.
+        if (current.phase != Phase.CONNECTED) return
+        val (alwaysOn, lockdown) = try {
+            val service = VpnService()
+            service.isAlwaysOn to service.isLockdownEnabled
+        } catch (_: RuntimeException) {
+            return
+        }
+        if (current.alwaysOn != alwaysOn || current.lockdown != lockdown) {
+            Connection.vpn.value = current.copy(alwaysOn = alwaysOn, lockdown = lockdown)
+        }
+    }
+
+    private fun requestNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        if (prefs.getBoolean(PREF_ASKED_NOTIFICATIONS, false)) return
+        prefs.edit().putBoolean(PREF_ASKED_NOTIFICATIONS, true).apply()
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun openVpnSettings() {
+        for (action in listOf(Settings.ACTION_VPN_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS)) {
+            try {
+                startActivity(Intent(action))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Try the next settings fallback.
+            }
         }
     }
 
@@ -208,7 +261,9 @@ class Main : ComponentActivity() {
     private fun clearFailure() {
         model.problem = null
         Connection.joinCode.value = null
-        if (Connection.vpn.value.phase == Phase.ERROR) Connection.vpn.value = Vpn()
+        if (Connection.vpn.value.phase == Phase.ERROR) {
+            Connection.vpn.value = Connection.vpn.value.copy(phase = Phase.OFFLINE, code = null, networks = emptyList())
+        }
     }
 
     private fun scan() {
@@ -260,6 +315,9 @@ class Main : ComponentActivity() {
         val saved by saved()
         val networks = networkScreens(vpn, saved.networks)
         val snack = remember { SnackbarHostState() }
+        LaunchedEffect(vpn.phase) {
+            if (vpn.phase == Phase.CONNECTED) requestNotificationPermissionOnce()
+        }
         BackHandler(model.route != Route.Home) { model.back() }
         AnimatedContent(
             targetState = model.route,
@@ -384,7 +442,7 @@ class Main : ComponentActivity() {
     private fun JoinOptions(failure: Int?, code: String?) {
         val problem = if (join.form == null) model.problem else null
         val error = problem ?: failure
-        val errorCode = code.takeIf { problem == null && failure != null }
+        val errorCode = code.takeIf { problem == null && failure != null && it != UNENROLLED }
         Column(Modifier.fillMaxWidth()) {
             Button(onClick = ::sign, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                 Icon(painterResource(R.drawable.ic_account), null, Modifier.size(20.dp))
@@ -535,6 +593,32 @@ class Main : ComponentActivity() {
                         leadingContent = { Glyph(R.drawable.ic_power) },
                         trailingContent = { Switch(on, onCheckedChange = set) },
                         modifier = Modifier.clickable { set(!on) },
+                    )
+                }
+                item {
+                    val alwaysOnWarning = vpn.code == UNENROLLED || isLockdownWithoutExit(vpn, saved.exit.selection)
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.always_on_vpn)) },
+                        supportingContent = {
+                            Text(
+                                stringResource(alwaysOnStatusRes(vpn, saved.exit.selection)),
+                                color = if (alwaysOnWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        leadingContent = {
+                            Glyph(
+                                R.drawable.ic_shield,
+                                if (alwaysOnWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        trailingContent = {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        modifier = Modifier.clickable { openVpnSettings() },
                     )
                 }
             }
@@ -924,10 +1008,18 @@ class Main : ComponentActivity() {
             if (vpn.phase == Phase.CONNECTED) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
             tween(260), label = "vpn",
         )
+        var confirmingDisconnect by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(on, vpn.lockdown) {
+            if (!on || !vpn.lockdown) confirmingDisconnect = false
+        }
         val toggle: () -> Unit = {
             model.problem = null
             Connection.joinCode.value = null
-            if (on) stop() else prepare(null)
+            when {
+                on && vpn.lockdown -> confirmingDisconnect = true
+                on -> stop()
+                else -> prepare(null)
+            }
         }
         Card(
             colors = CardDefaults.cardColors(containerColor = container),
@@ -994,6 +1086,25 @@ class Main : ComponentActivity() {
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 )
             }
+        }
+        if (confirmingDisconnect && on && vpn.lockdown) {
+            AlertDialog(
+                onDismissRequest = { confirmingDisconnect = false },
+                title = { Text(stringResource(R.string.disconnect_lockdown_title)) },
+                text = { Text(stringResource(R.string.disconnect_lockdown_hint)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmingDisconnect = false
+                            stop()
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) { Text(stringResource(R.string.disconnect)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmingDisconnect = false }) { Text(stringResource(R.string.cancel)) }
+                },
+            )
         }
     }
 
@@ -1571,6 +1682,7 @@ class Main : ComponentActivity() {
                                 "vpn: ${vpn.phase.name.lowercase()}, code=${vpn.code ?: "-"}, networks=${networks.size}",
                                 "private_dns: ${if (current.privateDnsServer != null) "strict" else "off_or_automatic"}",
                                 "autostart: ${prefs.getBoolean(PREF_AUTOSTART, false)}",
+                                alwaysOnReportLine(vpn),
                             ).plus(shown.flatMapIndexed { index, screen -> networkReport(index + 1, screen, exit.on(screen.id)) })
                                 .joinToString("\n")
                             copy(report)
