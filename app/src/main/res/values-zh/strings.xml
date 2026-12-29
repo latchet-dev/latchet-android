@@ -65,6 +65,10 @@
     <string name="latency">延迟</string>
     <string name="tags">标签</string>
     <string name="back">返回</string>
+    <string name="published_services">已发布的服务</string>
+    <string name="service_unavailable">不可用</string>
+    <string name="service_udp">UDP</string>
+    <string name="copy_service_endpoint">复制 %s 地址</string>
     <string name="test_port">测试端口</string>
     <string name="port">端口</string>
     <string name="port_example">例如 22</string>
@@ -79,6 +83,16 @@
     <string name="dial_unreachable">连不上那台设备。它可能已离线，或者途中的网络挡住了连接。</string>
     <string name="dial_off">打开 VPN 后才能测试。</string>
     <string name="dial_failed">测试没有完成，请重试。</string>
+    <string name="ping_device">Ping 设备</string>
+    <string name="ping_title">Ping %s</string>
+    <string name="ping_progress">第 %1$d / %2$d 次 ping</string>
+    <string name="ping_progress_avg">第 %1$d / %2$d 次 ping · 平均 %3$d ms</string>
+    <string name="ping_row_with_path">#%1$d · %2$s · %3$d ms</string>
+    <string name="ping_row_no_path">#%1$d · %2$d ms</string>
+    <string name="ping_row_error">#%1$d · %2$s</string>
+    <string name="ping_timeout">等待回复超时。</string>
+    <string name="ping_stop">停止</string>
+    <string name="ping_again">再次 Ping</string>
     <string name="diagnose">诊断</string>
     <string name="autostart">开机后自动连接</string>
     <string name="always_on_vpn">始终开启 VPN</string>

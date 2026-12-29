@@ -233,6 +233,46 @@ class MainViewModelTest {
         }
     }
 
+    @Test fun testServicePortPopulatesPortAndRunsProbeImmediately() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var clock = 500L
+        var dialedTarget: String? = null
+        var dialedPort: Int? = null
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { clock },
+        )
+        try {
+            model.go(Route.Peer("peer-1"))
+
+            // Non-active peer key is ignored.
+            assertFalse(model.testServicePortWith("peer-other", 443) { _, _ -> })
+            assertEquals("", model.peerProbe.port)
+
+            // Null dial (VPN off) populates port and reports dial_off.
+            assertFalse(model.testServicePortWith("peer-1", 443, null))
+            assertEquals("443", model.peerProbe.port)
+            assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.outcome)
+            assertFalse(model.peerProbe.testing)
+
+            // Valid dial populates port, runs immediately, and records reachability.
+            assertTrue(model.testServicePortWith("peer-1", 22) { target, port ->
+                dialedTarget = target
+                dialedPort = port
+                clock += 14L
+            })
+            assertEquals("22", model.peerProbe.port)
+            assertEquals("peer-1", dialedTarget)
+            assertEquals(22, dialedPort)
+            assertFalse(model.peerProbe.testing)
+            assertEquals(ProbeOutcome.Reachable(22, 14L), model.peerProbe.outcome)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun leavingPeerOrSwitchingPeerCancelsInFlightProbeAndResetsState() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val probeStarted = CompletableDeferred<Unit>()
@@ -761,5 +801,263 @@ class MainViewModelTest {
         assertNull(peerFallbackError(PeerFallbackKind.DISCONNECTED, offline, null))
         assertNull(peerFallbackError(PeerFallbackKind.RECONNECTING, connecting, R.string.denied))
         assertNull(peerFallbackError(PeerFallbackKind.UNAVAILABLE, connected, R.string.denied))
+    }
+
+    @Test fun peerPingStreamsTenProbesTracksLatencyAndPathUpgradeAndRefreshes() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var clock = 1000L
+        var refreshes = 0
+        val waits = mutableListOf<Long>()
+        val peer = PeerStatus(
+            peer = Peer(key = "peer-1", name = "home-server", ip6 = "fd00::1"),
+            online = true,
+            path = "relay",
+            rttMs = 40L,
+        )
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { clock },
+        )
+        try {
+            model.openPeer(peer)
+            var count = 0
+            var livePath: String? = "relay"
+            val started = model.startPingWith(
+                key = "peer-1",
+                ping = {
+                    count++
+                    clock += if (count <= 2) 40L else 20L
+                    // Simulate probe 3 moving the connection to direct before async refresh completes.
+                    livePath = if (count <= 2) "relay" else "direct"
+                },
+                pathOf = {
+                    clock += 5L // Status read time must not be counted in ping elapsedMs.
+                    livePath
+                },
+                refresh = { refreshes++ },
+                wait = { ms -> waits += ms },
+            )
+            assertTrue(started)
+            assertTrue(model.peerPing.open)
+            assertFalse(model.peerPing.running)
+            assertEquals(PING_COUNT, model.peerPing.sent)
+            assertEquals(PING_COUNT, refreshes)
+            assertEquals(PING_COUNT - 1, waits.size)
+            assertTrue(waits.all { it == PING_INTERVAL_MS })
+            assertEquals(PING_COUNT, model.peerPing.probes.size)
+            // Probes are stored newest-first; probe 3 must already record "direct" despite stale snapshot.
+            assertEquals(10, model.peerPing.probes.first().index)
+            assertEquals(1, model.peerPing.probes.last().index)
+            assertEquals(
+                listOf("direct", "direct", "direct", "direct", "direct", "direct", "direct", "direct", "relay", "relay"),
+                model.peerPing.probes.map { it.path },
+            )
+            assertEquals(20L, model.peerPing.latestMs)
+            assertEquals(24L, model.peerPing.avgMs)
+            assertEquals(1f, model.peerPing.progress, 0.001f)
+            assertNull(model.peerPing.errorRes)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun peerPingKeepsProbeWhenStatusReadFailsAndDoesNotPatchRowsInSyncPeerSnapshot() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var clock = 500L
+        val peer = PeerStatus(
+            peer = Peer(key = "peer-1", name = "home-server", ip6 = "fd00::1"),
+            online = true,
+            path = null,
+            rttMs = null,
+        )
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { clock },
+        )
+        try {
+            model.openPeer(peer)
+            var calls = 0
+            assertTrue(model.startPingWith(
+                key = "peer-1",
+                ping = {
+                    calls++
+                    clock += 15L
+                },
+                pathOf = { throw IllegalStateException("status failed") },
+                wait = { model.stopPing() },
+            ))
+            assertEquals(1, calls)
+            assertEquals(1, model.peerPing.probes.size)
+            assertEquals(PeerPingProbe(index = 1, elapsedMs = 15L, path = null), model.peerPing.probes.first())
+
+            // Later snapshot updates must not retroactively patch recorded probe rows.
+            model.syncPeerSnapshot(listOf(peer.copy(path = "direct", rttMs = 15L)))
+            assertNull(model.peerPing.probes.first().path)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun peerPingMapsErrorsAndStopsOnDisconnectedVpn() = runBlocking {
+        assertEquals(R.string.dial_paused, pingErrorMessage(LatchetException(1, "peer_paused", "paused", "")))
+        assertEquals(R.string.dial_unreachable, pingErrorMessage(LatchetException(1, "peer_unreachable", "down", "")))
+        assertEquals(R.string.ping_timeout, pingErrorMessage(LatchetException(3, "timeout", "timed out", "")))
+        assertEquals(R.string.dial_off, pingErrorMessage(LatchetException(1, "not_running", "off", "")))
+        assertEquals(R.string.dial_off, pingErrorMessage(LatchetException(1, "cancelled", "cancelled", "")))
+        assertEquals(R.string.dial_failed, pingErrorMessage(LatchetException(1, "weird", "failed", "")))
+        assertEquals(R.string.dial_off, pingErrorMessage(IllegalStateException("closed")))
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { 0L },
+        )
+        try {
+            model.go(Route.Peer("peer-1"))
+
+            // Null ping (VPN off) opens sheet with dial_off and runs no native probe.
+            assertFalse(model.startPingWith("peer-1", null))
+            assertTrue(model.peerPing.open)
+            assertFalse(model.peerPing.running)
+            assertEquals(R.string.dial_off, model.peerPing.errorRes)
+            assertTrue(model.peerPing.probes.isEmpty())
+
+            // Timeout and peer_paused are recorded per probe; not_running stops the loop early.
+            var calls = 0
+            assertTrue(model.startPingWith(
+                key = "peer-1",
+                ping = {
+                    when (++calls) {
+                        1 -> throw LatchetException(3, "timeout", "timed out", "")
+                        2 -> throw LatchetException(1, "peer_paused", "paused", "")
+                        else -> throw LatchetException(1, "not_running", "stopped", "")
+                    }
+                },
+                wait = {},
+            ))
+            assertEquals(3, calls)
+            assertFalse(model.peerPing.running)
+            assertEquals(3, model.peerPing.sent)
+            assertEquals(
+                listOf(R.string.dial_off, R.string.dial_paused, R.string.ping_timeout),
+                model.peerPing.probes.map { it.errorRes },
+            )
+            assertNull(model.peerPing.latestMs)
+            assertNull(model.peerPing.avgMs)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun peerPingCancelsOnStopDismissNavigationAndPeerLoss() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Default,
+            nowMs = { 0L },
+        )
+        val peerA = PeerStatus(Peer(key = "peer-a", name = "alpha", ip6 = "fd00::1"), online = true, path = "direct", rttMs = 10L)
+        try {
+            // 1. Stop cancels active ping but keeps sheet open with results so far.
+            model.openPeer(peerA)
+            val started1 = CompletableDeferred<Unit>()
+            val cancelled1 = CompletableDeferred<Unit>()
+            assertTrue(model.startPingWith(
+                key = "peer-a",
+                ping = {
+                    started1.complete(Unit)
+                    try {
+                        CompletableDeferred<Unit>().await()
+                    } catch (e: CancellationException) {
+                        cancelled1.complete(Unit)
+                        throw e
+                    }
+                },
+            ))
+            withTimeout(2000) { started1.await() }
+            assertTrue(model.peerPing.open)
+            assertTrue(model.peerPing.running)
+
+            model.stopPing()
+            withTimeout(2000) { cancelled1.await() }
+            assertTrue(model.peerPing.open)
+            assertFalse(model.peerPing.running)
+
+            // 2. Dismiss cancels active ping and closes the sheet.
+            val started2 = CompletableDeferred<Unit>()
+            val cancelled2 = CompletableDeferred<Unit>()
+            assertTrue(model.startPingWith(
+                key = "peer-a",
+                ping = {
+                    started2.complete(Unit)
+                    try {
+                        CompletableDeferred<Unit>().await()
+                    } catch (e: CancellationException) {
+                        cancelled2.complete(Unit)
+                        throw e
+                    }
+                },
+            ))
+            withTimeout(2000) { started2.await() }
+            model.dismissPing()
+            withTimeout(2000) { cancelled2.await() }
+            assertFalse(model.peerPing.open)
+            assertFalse(model.peerPing.running)
+
+            // 3. Losing the live peer cancels ping and clears state.
+            val started3 = CompletableDeferred<Unit>()
+            val cancelled3 = CompletableDeferred<Unit>()
+            assertTrue(model.startPingWith(
+                key = "peer-a",
+                ping = {
+                    started3.complete(Unit)
+                    try {
+                        CompletableDeferred<Unit>().await()
+                    } catch (e: CancellationException) {
+                        cancelled3.complete(Unit)
+                        throw e
+                    }
+                },
+            ))
+            withTimeout(2000) { started3.await() }
+            model.syncPeerSnapshot(emptyList())
+            withTimeout(2000) { cancelled3.await() }
+            assertFalse(model.peerPing.open)
+            assertFalse(model.peerPing.running)
+            assertTrue(model.peerPing.probes.isEmpty())
+
+            // 4. Switching peers or leaving PeerPage cancels ping and clears stale state.
+            model.syncPeerSnapshot(listOf(peerA))
+            val started4 = CompletableDeferred<Unit>()
+            val cancelled4 = CompletableDeferred<Unit>()
+            assertTrue(model.startPingWith(
+                key = "peer-a",
+                ping = {
+                    started4.complete(Unit)
+                    try {
+                        CompletableDeferred<Unit>().await()
+                    } catch (e: CancellationException) {
+                        cancelled4.complete(Unit)
+                        throw e
+                    }
+                },
+            ))
+            withTimeout(2000) { started4.await() }
+            model.go(Route.Peer("peer-b"))
+            withTimeout(2000) { cancelled4.await() }
+            assertEquals(PeerPingState(key = "peer-b"), model.peerPing)
+
+            model.go(Route.Home)
+            assertEquals(PeerPingState(), model.peerPing)
+        } finally {
+            scope.cancel()
+        }
     }
 }
