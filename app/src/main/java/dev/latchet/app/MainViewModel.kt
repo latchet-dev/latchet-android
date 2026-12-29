@@ -127,7 +127,7 @@ internal fun peerTitle(state: PeerPageState, fallbackTitle: String): String =
     state.snapshot?.peer?.name?.takeIf { it.isNotBlank() } ?: fallbackTitle
 
 internal fun shouldReturnHomeOnConnect(route: Route, hasPendingJoin: Boolean): Boolean =
-    hasPendingJoin || route !is Route.Peer
+    hasPendingJoin || (route !is Route.Peer && route !is Route.ExitNode)
 
 internal suspend fun probePort(
     dial: suspend (String, Int) -> Unit,

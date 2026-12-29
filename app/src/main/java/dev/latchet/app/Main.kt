@@ -728,12 +728,11 @@ class Main : ComponentActivity() {
             ExitState.Lost -> stringResource(R.string.exit_lost) to true
             ExitState.Forgotten -> stringResource(R.string.exit_forgotten) to true
             ExitState.Waiting -> when {
-                !picker -> stringResource(R.string.exit_waiting)
-                selection == ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto)
                 selection is ExitSelection.Pinned -> stringResource(
                     R.string.exit_waiting_pinned,
                     pinnedDisplayName(shown, selection),
                 )
+                picker && selection == ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto)
                 else -> stringResource(R.string.exit_waiting)
             } to false
             null -> (if (picker) stringResource(R.string.exit_mode_off) else "") to false
@@ -770,7 +769,9 @@ class Main : ComponentActivity() {
     @Composable
     private fun ExitNodePage(networks: List<Screen>, choice: ExitChoice, snack: SnackbarHostState) {
         val chooseExit = exitSetter(snack)
-        val offering = networks.filter { it.exits.isNotEmpty() || choice.on(it.id).enabled }
+        val offering = networks.filter {
+            (!(it.idle || it.phase == Phase.STOPPING) && it.exits.isNotEmpty()) || choice.on(it.id).enabled
+        }
         Scaffold(
             topBar = { Bar(stringResource(R.string.exit_node), model::back) },
             snackbarHost = { SnackbarHost(snack) },
@@ -792,7 +793,7 @@ class Main : ComponentActivity() {
                         ),
                     )
                 }
-                if (offering.isEmpty()) {
+                if (offering.isEmpty() && networks.any { it.phase == Phase.CONNECTED }) {
                     item(key = "divider") {
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                     }
@@ -819,7 +820,8 @@ class Main : ComponentActivity() {
         named: Boolean,
         chooseExit: (ExitChoice) -> Unit,
     ) {
-        val firstOnline = screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true }
+        val disconnected = screen.idle || screen.phase == Phase.STOPPING
+        val firstOnline = if (!disconnected) screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true } else null
         val rows = exitRows(screen, selection)
         if (named) item(key = "network:${screen.id}") {
             Text(
@@ -847,7 +849,7 @@ class Main : ComponentActivity() {
                 ),
             )
         }
-        if (!named) {
+        if (!named && (screen.phase == Phase.CONNECTED || rows.isNotEmpty())) {
             item(key = "divider") {
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
@@ -855,14 +857,28 @@ class Main : ComponentActivity() {
                 Subheader(R.string.exit_available)
             }
         }
+        if (screen.phase == Phase.CONNECTED && rows.isEmpty()) {
+            item(key = "empty:${screen.id}") {
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            stringResource(R.string.exit_none_available),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                )
+            }
+        }
         items(rows, key = { "exit:${screen.id}:${it.key ?: it.name}" }) { row ->
-            val online = row.offered && row.peer?.online == true
+            val online = row.offered && !row.waiting && row.peer?.online == true
             val subtitle = exitRowSubtitle(
                 offered = row.offered,
                 peer = row.peer,
                 peerSummary = { summary(it, ::getString) },
                 withdrawn = { getString(R.string.exit_withdrawn) },
                 offline = { getString(R.string.peer_offline) },
+                waiting = row.waiting,
+                waitingText = { getString(R.string.exit_waiting) },
             )
             val enabled = online && row.key != null
             ListItem(
