@@ -2387,6 +2387,9 @@ class Main : ComponentActivity() {
                             torchSupported = available
                             if (!available) torchEnabled = false
                         },
+                        onTorchStateChanged = { enabled ->
+                            torchEnabled = enabled
+                        },
                     ) { outcome ->
                         runOnUiThread {
                             when (val action = scanAction(outcome)) {
@@ -2429,8 +2432,7 @@ class Main : ComponentActivity() {
                 if (torchSupported) {
                     IconButton(
                         onClick = {
-                            val next = !torchEnabled
-                            torchEnabled = if (scanner?.setTorchEnabled(next) == true) next else false
+                            scanner?.setTorchEnabled(!torchEnabled)
                         },
                         modifier = Modifier
                             .size(48.dp)
