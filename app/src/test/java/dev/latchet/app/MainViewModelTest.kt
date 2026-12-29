@@ -3,29 +3,20 @@ package dev.latchet.app
 import android.app.Activity
 import android.content.Context
 import dev.latchet.LatchetException
-import dev.latchet.Network
-import dev.latchet.NodeStats
 import dev.latchet.Peer
 import dev.latchet.PeerStatus
-import dev.latchet.Status
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 class MainViewModelTest {
 
@@ -1066,208 +1057,6 @@ class MainViewModelTest {
             model.go(Route.Home)
             assertEquals(PeerPingState(), model.peerPing)
         } finally {
-            scope.cancel()
-        }
-    }
-
-    private fun testStatus(
-        networkId: String,
-        peerKey: String,
-        path: String?,
-        rttMs: Long? = 20L,
-        mapVersion: Long = 1L,
-    ) = Status(
-        state = "registered",
-        nodeId = "self-$networkId",
-        name = "pixel",
-        ip6 = "fd00::10",
-        network = Network(id = networkId, suffix = "$networkId.internal", name = "Net $networkId"),
-        mapVersion = mapVersion,
-        peers = listOf(
-            PeerStatus(
-                peer = Peer(key = peerKey, name = "home-server", ip6 = "fd00::1"),
-                online = true,
-                path = path,
-                rttMs = rttMs,
-            ),
-        ),
-        stats = NodeStats(0, 0, 0, 0, 0),
-        attempt = 0,
-        delayMs = 0,
-        code = null,
-    )
-
-    @Test fun peerPingReadsStatusOncePerProbeAndDeliversSameSnapshotToCallback() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        var clock = 1000L
-        val peer = PeerStatus(
-            peer = Peer(key = "peer-1", name = "home-server", ip6 = "fd00::1"),
-            online = true,
-            path = "relay",
-            rttMs = 40L,
-        )
-        val model = MainViewModel(
-            testScope = scope,
-            mainDispatcher = Dispatchers.Unconfined,
-            ioDispatcher = Dispatchers.Unconfined,
-            nowMs = { clock },
-        )
-        val refreshEvents = AtomicInteger(0)
-        val refreshCollector = launch(Dispatchers.Unconfined) {
-            Connection.refreshRequests.collect { refreshEvents.incrementAndGet() }
-        }
-        try {
-            model.openPeer(peer)
-            var pingCalls = 0
-            var statusCalls = 0
-            val created = mutableListOf<Status>()
-            val delivered = mutableListOf<Pair<String, Status>>()
-
-            val started = model.startPingWith(
-                key = "peer-1",
-                ping = {
-                    pingCalls++
-                    clock += if (pingCalls <= 2) 40L else 20L
-                },
-                statusOf = {
-                    statusCalls++
-                    clock += 5L // Status read time must not be counted in elapsedMs.
-                    val path = if (statusCalls <= 2) "relay" else "direct"
-                    testStatus("net-1", "peer-1", path, mapVersion = statusCalls.toLong()).also { created += it }
-                },
-                onStatus = { status -> delivered += "net-1" to status },
-                wait = {},
-            )
-
-            assertTrue(started)
-            assertEquals(PING_COUNT, pingCalls)
-            assertEquals(PING_COUNT, statusCalls)
-            assertEquals(PING_COUNT, delivered.size)
-            assertEquals(0, refreshEvents.get())
-            for (i in 0 until PING_COUNT) {
-                assertEquals("net-1", delivered[i].first)
-                assertSame("Probe ${i + 1} must hand off the exact Status snapshot", created[i], delivered[i].second)
-            }
-            assertEquals(
-                listOf("direct", "direct", "direct", "direct", "direct", "direct", "direct", "direct", "relay", "relay"),
-                model.peerPing.probes.map { it.path },
-            )
-            assertEquals(20L, model.peerPing.latestMs)
-            assertEquals(24L, model.peerPing.avgMs)
-
-            // Failed ping or failed status read must not invoke onStatus.
-            delivered.clear()
-            var failProbeCalls = 0
-            assertTrue(model.startPingWith(
-                key = "peer-1",
-                ping = {
-                    if (++failProbeCalls == 1) throw LatchetException(3, "timeout", "timed out", "")
-                    clock += 12L
-                },
-                statusOf = { throw IllegalStateException("status failed") },
-                onStatus = { status -> delivered += "net-1" to status },
-                wait = { if (failProbeCalls >= 2) model.stopPing() },
-            ))
-            assertTrue(delivered.isEmpty())
-            assertEquals(2, model.peerPing.probes.size)
-            assertEquals(PeerPingProbe(index = 2, elapsedMs = 12L, path = null), model.peerPing.probes[0])
-            assertEquals(PeerPingProbe(index = 1, errorRes = R.string.ping_timeout), model.peerPing.probes[1])
-        } finally {
-            refreshCollector.cancel()
-            scope.cancel()
-        }
-    }
-
-    @Test fun peerPingAcrossEightActiveNetworksPerformsTenStatusCallsAndTenPublishes() = runBlocking {
-        val networkIds = (1..MAX_NETWORKS).map { "net-$it" }
-        val targetNetwork = networkIds.first()
-        val uiVisible = MutableStateFlow(true)
-        val screenInteractive = MutableStateFlow(true)
-        val statusCalls = ConcurrentHashMap<String, AtomicInteger>()
-        networkIds.forEach { statusCalls[it] = AtomicInteger(0) }
-        val publishCalls = AtomicInteger(0)
-        val initialDone = networkIds.associateWith { CompletableDeferred<Unit>() }
-        val globalWakeDone = networkIds.associateWith { CompletableDeferred<Unit>() }
-
-        val monitorJobs = networkIds.map { id ->
-            launch {
-                monitorStatus(
-                    uiVisible = uiVisible,
-                    screenInteractive = screenInteractive,
-                    nativeEvents = emptyFlow(),
-                    refreshRequests = Connection.refreshRequests.forNetwork(id),
-                    wait = { awaitCancellation() },
-                ) {
-                    val count = statusCalls.getValue(id).incrementAndGet()
-                    publishCalls.incrementAndGet()
-                    if (count == 1) initialDone.getValue(id).complete(Unit)
-                    if (count == 2) globalWakeDone.getValue(id).complete(Unit)
-                }
-            }
-        }
-
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val model = MainViewModel(
-            testScope = scope,
-            mainDispatcher = Dispatchers.Unconfined,
-            ioDispatcher = Dispatchers.Unconfined,
-            nowMs = { 1000L },
-        )
-        val peer = PeerStatus(
-            peer = Peer(key = "peer-1", name = "home-server", ip6 = "fd00::1"),
-            online = true,
-            path = "relay",
-            rttMs = 30L,
-        )
-        Connection.applyStatus = { id, status ->
-            if (id in networkIds && phase(status.state) != Phase.ERROR) {
-                publishCalls.incrementAndGet()
-            }
-        }
-        try {
-            withTimeout(5_000) {
-                initialDone.values.forEach { it.await() }
-            }
-            // Reset counters after initial startup refreshes so only ping-time activity is measured.
-            networkIds.forEach { statusCalls.getValue(it).set(0) }
-            publishCalls.set(0)
-
-            model.openPeer(peer)
-            var probe = 0
-            val started = model.startPingWith(
-                key = "peer-1",
-                ping = { probe++ },
-                statusOf = {
-                    statusCalls.getValue(targetNetwork).incrementAndGet()
-                    testStatus(targetNetwork, "peer-1", if (probe <= 2) "relay" else "direct")
-                },
-                onStatus = { status -> Connection.applyStatus?.invoke(targetNetwork, status) },
-                wait = {},
-            )
-            assertTrue(started)
-            delay(50)
-
-            val totalStatusCalls = networkIds.sumOf { statusCalls.getValue(it).get() }
-            assertEquals("10 probes across 8 networks must invoke node.status() exactly 10 times", PING_COUNT, totalStatusCalls)
-            assertEquals(PING_COUNT, statusCalls.getValue(targetNetwork).get())
-            for (other in networkIds.drop(1)) {
-                assertEquals("Unrelated network $other must perform zero status calls during ping", 0, statusCalls.getValue(other).get())
-            }
-            assertTrue("10 probes across 8 networks must trigger at most 10 publishes", publishCalls.get() <= PING_COUNT)
-            assertEquals(PING_COUNT, publishCalls.get())
-
-            // Verify an unscoped global refresh still wakes all 8 networks (confirming the test catches regressions).
-            networkIds.forEach { statusCalls.getValue(it).set(1) }
-            Connection.requestRefresh()
-            withTimeout(5_000) {
-                globalWakeDone.values.forEach { it.await() }
-            }
-            for (id in networkIds) {
-                assertEquals("Global refresh must wake network $id", 2, statusCalls.getValue(id).get())
-            }
-        } finally {
-            Connection.applyStatus = null
-            monitorJobs.forEach { it.cancel() }
             scope.cancel()
         }
     }

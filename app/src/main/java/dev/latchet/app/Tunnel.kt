@@ -57,8 +57,6 @@ internal object Connection {
     @Volatile var leave: (suspend (String) -> Unit)? = null
     /** Reposts the ongoing VPN notification after POST_NOTIFICATIONS is granted. */
     @Volatile var repostNotification: (() -> Unit)? = null
-    /** Applies a status snapshot already fetched for one active network. */
-    @Volatile var applyStatus: ((String, Status) -> Unit)? = null
     val refreshRequests = MutableSharedFlow<String?>(
         extraBufferCapacity = MAX_NETWORKS,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -279,7 +277,6 @@ class Tunnel : VpnService() {
         /** Set once the system sends the network's traffic to the interface. */
         var carried = false
         var status: Status? = null
-        var mapVersion: Long? = null
         var label = pending?.network.orEmpty()
         var code: String? = null
         var failed = false
@@ -361,7 +358,6 @@ class Tunnel : VpnService() {
                     // Forgetting another network must not stop the VPN, also before the first one is ready.
                     Connection.leave = ::leave
                     Connection.repostNotification = ::repostNotification
-                    Connection.applyStatus = ::applyStatus
                     started.await()
                     Connection.applyExit = { choice ->
                         applyExitSelection(
@@ -441,7 +437,6 @@ class Tunnel : VpnService() {
                         synchronized(lock) { ended }?.let { throw it }
                     } while (again)
                 } finally {
-                    Connection.applyStatus = null
                     Connection.repostNotification = null
                     Connection.applyExit = null
                     Connection.leave = null
@@ -522,7 +517,6 @@ class Tunnel : VpnService() {
                     if (!Packet.add(handle, node)) throw Ended(null)
                     member.network = network
                     member.node = node
-                    member.mapVersion = first.mapVersion
                     member.lost = false
                     Connection.nodes += member.id to node
                 }
@@ -545,6 +539,7 @@ class Tunnel : VpnService() {
                             }
                         }
                         try {
+                            var version = first.mapVersion
                             monitorStatus(
                                 uiVisible = Connection.uiVisible,
                                 screenInteractive = screenInteractive,
@@ -554,7 +549,12 @@ class Tunnel : VpnService() {
                                 val status = node.status()
                                 if (phase(status.state) == Phase.ERROR) throw Ended(status.code)
                                 currentCoroutineContext().ensureActive()
-                                applyStatus(member, status)
+                                if (version != status.mapVersion) {
+                                    reload()
+                                    version = status.mapVersion
+                                }
+                                save(member, status)
+                                update(member, status)
                             }
                         } finally {
                             power.cancel()
@@ -564,7 +564,6 @@ class Tunnel : VpnService() {
                     synchronized(lock) {
                         member.node = null
                         member.status = null
-                        member.mapVersion = null
                         member.carried = false
                         member.exits = emptyList()
                         Connection.nodes -= member.id
@@ -573,27 +572,6 @@ class Tunnel : VpnService() {
                     reload()
                 }
             }
-        }
-
-        private fun applyStatus(id: String, status: Status) {
-            if (phase(status.state) == Phase.ERROR) return
-            val member = synchronized(lock) {
-                if (ended != null) return
-                members.firstOrNull { it.id == id && it.node != null && !it.failed }
-            } ?: return
-            applyStatus(member, status)
-        }
-
-        private fun applyStatus(member: Member, status: Status) {
-            val mapChanged = synchronized(lock) {
-                if (ended != null || member.node == null || member.failed || member !in members) return
-                val changed = member.mapVersion != null && member.mapVersion != status.mapVersion
-                member.mapVersion = status.mapVersion
-                changed
-            }
-            if (mapChanged) reload()
-            save(member, status)
-            update(member, status)
         }
 
         private fun save(member: Member, status: Status) {
@@ -608,7 +586,6 @@ class Tunnel : VpnService() {
 
         private fun update(member: Member, status: Status) {
             synchronized(lock) {
-                if (ended != null || member.node == null || member.failed || member !in members) return
                 member.status = status
                 member.code = status.code
                 if (phase(status.state) == Phase.CONNECTED) member.failures = 0
@@ -711,7 +688,7 @@ class Tunnel : VpnService() {
                     if (group !== this || Connection.vpn.value.phase == Phase.STOPPING) return@execute
                     Connection.vpn.value = vpn
                     refreshPinnedName(vpn, choice)
-                    updateNotification(vpn, choice)
+                    updateNotification(vpn, readExitChoice(prefs))
                 }
             }
         }

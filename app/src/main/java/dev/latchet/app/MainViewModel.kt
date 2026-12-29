@@ -9,7 +9,6 @@ import androidx.lifecycle.viewModelScope
 import dev.latchet.LatchetException
 import dev.latchet.Node
 import dev.latchet.PeerStatus
-import dev.latchet.Status
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -434,12 +433,12 @@ internal class MainViewModel internal constructor(
         key: String,
         node: Node?,
         networkId: String,
-        onStatus: (String, Status) -> Unit = { id, status -> Connection.applyStatus?.invoke(id, status) },
+        refresh: () -> Unit = { Connection.requestRefresh(networkId) },
     ): Boolean = startPingWith(
         key = key,
         ping = node?.let { n -> { target -> n.ping(target, PING_TIMEOUT) } },
-        statusOf = node?.let { n -> { n.status() } },
-        onStatus = { status -> onStatus(networkId, status) },
+        pathOf = node?.let { n -> { target -> n.status().peers.firstOrNull { it.peer.key == target }?.path } } ?: { null },
+        refresh = refresh,
     )
 
     internal fun startPingWith(
@@ -448,8 +447,6 @@ internal class MainViewModel internal constructor(
         pathOf: suspend (String) -> String? = { null },
         refresh: () -> Unit = {},
         wait: suspend (Long) -> Unit = { delay(it) },
-        statusOf: (suspend () -> Status)? = null,
-        onStatus: (Status) -> Unit = {},
     ): Boolean {
         if (peerPing.key != key) return false
         pingJob?.cancel()
@@ -477,52 +474,26 @@ internal class MainViewModel internal constructor(
             try {
                 for (index in 1..PING_COUNT) {
                     if (pingSeq != seq || peerPing.key != key || !peerPing.open) break
-                    val (probe, snapshot) = withContext(ioDispatcher) {
+                    val probe = withContext(ioDispatcher) {
                         val started = nowMs()
                         try {
                             ping(key)
                             val elapsed = (nowMs() - started).coerceAtLeast(0L)
-                            val status = if (statusOf != null) {
-                                try {
-                                    statusOf()
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Throwable) {
-                                    null
-                                }
-                            } else {
-                                null
-                            }
-                            val path = if (statusOf != null) {
-                                status?.peers?.firstOrNull { it.peer.key == key }?.path
-                            } else {
-                                try {
-                                    pathOf(key)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Throwable) {
-                                    null
-                                }
-                            }
-                            PeerPingProbe(index = index, elapsedMs = elapsed, path = path) to status
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            PeerPingProbe(index = index, errorRes = pingErrorMessage(e)) to null
-                        }
-                    }
-                    if (pingSeq != seq || peerPing.key != key || !peerPing.open) break
-                    if (snapshot != null) {
-                        withContext(ioDispatcher) {
-                            try {
-                                onStatus(snapshot)
+                            val path = try {
+                                pathOf(key)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Throwable) {
-                                // Best-effort status handoff; keep streaming ping probes.
+                                null
                             }
+                            PeerPingProbe(index = index, elapsedMs = elapsed, path = path)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            PeerPingProbe(index = index, errorRes = pingErrorMessage(e))
                         }
                     }
+                    if (pingSeq != seq || peerPing.key != key || !peerPing.open) break
                     refresh()
                     peerPing = peerPing.copy(
                         sent = index,
