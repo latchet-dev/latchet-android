@@ -1586,6 +1586,85 @@ class StateTest {
         }
     }
 
+    @Test fun reconnectSummaryAggregatesConnectingNetworkCauses() {
+        val connecting = Vpn(Phase.CONNECTING)
+        val n1Unreachable = Screen(Phase.CONNECTING, code = "server_unreachable", id = FIRST_NETWORK)
+        val n2Unreachable = Screen(Phase.CONNECTING, code = "server_unreachable", id = "2")
+        val n2Plain = Screen(Phase.CONNECTING, code = null, id = "2")
+        val n2Outdated = Screen(Phase.CONNECTING, code = "version_unsupported", id = "2")
+        val n2Removed = Screen(Phase.ERROR, code = "node_removed", id = "2")
+
+        // Single network preserves exact cause behavior.
+        assertEquals(
+            ReconnectSummary(reconnecting = true, cause = R.string.server_unreachable),
+            reconnectSummary(connecting, listOf(n1Unreachable)),
+        )
+        assertEquals(
+            ReconnectSummary(reconnecting = false, cause = null),
+            reconnectSummary(connecting, listOf(n2Plain)),
+        )
+
+        // Multiple networks sharing one reconnect cause show Reconnecting and the shared cause.
+        assertEquals(
+            ReconnectSummary(reconnecting = true, cause = R.string.server_unreachable),
+            reconnectSummary(connecting, listOf(n1Unreachable, n2Unreachable)),
+        )
+        assertEquals(
+            ReconnectSummary(reconnecting = true, cause = R.string.server_unreachable),
+            reconnectSummary(connecting, listOf(n1Unreachable, n2Plain)),
+        )
+        assertEquals(
+            ReconnectSummary(reconnecting = true, cause = R.string.server_unreachable),
+            reconnectSummary(connecting, listOf(n1Unreachable, n2Removed)),
+        )
+
+        // Distinct causes still show Reconnecting without a contradictory single cause.
+        assertEquals(
+            ReconnectSummary(reconnecting = true, cause = null),
+            reconnectSummary(connecting, listOf(n1Unreachable, n2Outdated)),
+        )
+
+        // When the VPN is already connected or offline, Switchboard does not show Reconnecting.
+        assertEquals(
+            ReconnectSummary(reconnecting = false, cause = null),
+            reconnectSummary(Vpn(Phase.CONNECTED), listOf(Screen(Phase.CONNECTED, id = FIRST_NETWORK), n2Unreachable)),
+        )
+        assertEquals(
+            ReconnectSummary(reconnecting = false, cause = null),
+            reconnectSummary(Vpn(Phase.OFFLINE), listOf(n1Unreachable)),
+        )
+    }
+
+    @Test fun switchboardErrorMatchesSingleAndMultiNetworkRecovery() {
+        val removed1 = Screen(Phase.ERROR, code = "node_removed", id = FIRST_NETWORK)
+        val expired2 = Screen(Phase.ERROR, code = "node_expired", id = "2")
+        val outdated2 = Screen(Phase.ERROR, code = "version_unsupported", id = "2")
+
+        // Local problem always takes precedence.
+        assertEquals(R.string.denied, switchboardError(Vpn(Phase.CONNECTED), listOf(removed1, expired2), R.string.denied))
+
+        // Connected VPN has no Switchboard error (join errors live in JoinErrorBanner).
+        assertNull(switchboardError(Vpn(Phase.CONNECTED), listOf(Screen(Phase.CONNECTED, id = FIRST_NETWORK), Screen(Phase.CONNECTED, id = "2")), null))
+
+        // Single-network error preserves its exact failure string.
+        assertEquals(
+            R.string.removed,
+            switchboardError(Vpn(Phase.ERROR, "node_removed"), listOf(removed1), null),
+        )
+
+        // Multi-network ERROR where all failed networks require Forget directs users to per-row Forget actions.
+        assertEquals(
+            R.string.networks_require_forget,
+            switchboardError(Vpn(Phase.ERROR, "node_removed"), listOf(removed1, expired2), null),
+        )
+
+        // Multi-network ERROR with another failure cause keeps the VPN failure message.
+        assertEquals(
+            R.string.removed,
+            switchboardError(Vpn(Phase.ERROR, "node_removed"), listOf(removed1, outdated2), null),
+        )
+    }
+
     // A device in one network, as the tile and the notification see it.
     private fun notificationState(
         screen: Screen,

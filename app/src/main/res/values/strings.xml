@@ -181,4 +181,7 @@
     <string name="refused_hint">Another network on this device already uses these names or addresses, so they lead there.</string>
     <string name="exit_lost">The network of this exit node can’t be reached, so nothing reaches the internet. Choose another exit node or turn this off.</string>
     <string name="exit_forgotten">You forgot the network of this exit node, so nothing reaches the internet. Choose another exit node or turn this off.</string>
+    <string name="dismiss">Dismiss</string>
+    <string name="forget_short">Forget</string>
+    <string name="networks_require_forget">Your saved networks can no longer connect. Forget the affected networks below, then join again.</string>
 </resources>
