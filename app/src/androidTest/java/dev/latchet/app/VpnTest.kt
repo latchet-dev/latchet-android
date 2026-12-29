@@ -7,6 +7,9 @@ import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -252,6 +255,9 @@ class VpnTest {
             try {
                 request.write("HEAD / HTTP/1.1\r\nHost: 1.1.1.1\r\n\r\n".toByteArray())
                 request.flush()
+                // Reading would wait for ever without an answer: the output ends only after the input is closed.
+                val ready = StructPollfd().apply { fd = output.fileDescriptor; events = OsConstants.POLLIN.toShort() }
+                assertEquals("no answer through the exit node", 1, Os.poll(arrayOf(ready), 20000))
                 assertEquals('H'.code, answer.read())
                 assertTrue(runShell("pgrep -f 1.1.1.1").isNotBlank())
 

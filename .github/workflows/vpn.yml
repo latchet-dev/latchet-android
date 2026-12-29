@@ -79,6 +79,7 @@ jobs:
           done
           echo "the emulator did not finish booting"; tail -30 "$RUNNER_TEMP/emulator.log"; exit 1
       - name: Check the scanner, forgetting a network, private DNS and TCP from another UID
+        timeout-minutes: 40
         run: |
           apk=app/build/outputs/apk
           adb install -t "$apk/debug/app-x86_64-debug.apk"
@@ -92,8 +93,14 @@ jobs:
           adb shell run-as dev.latchet.app mkdir -p no_backup
           adb shell -T run-as dev.latchet.app sh -c "'cat > no_backup/lab-key'" < "$RUNNER_TEMP/network/join.token"
           adb shell -T run-as dev.latchet.app sh -c "'cat > no_backup/lab-key-2'" < "$RUNNER_TEMP/network2/join.token"
-          adb shell am instrument -w -e class dev.latchet.app.VpnTest dev.latchet.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/vpn.log"
+          # A test that hangs fails with the place it waits at.
+          adb shell am instrument -w -e timeout_msec 300000 -e class dev.latchet.app.VpnTest dev.latchet.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/vpn.log"
           grep -F 'OK (8 tests)' "$RUNNER_TEMP/vpn.log"
+      - name: Show the logs of the app and the networks
+        if: failure()
+        run: |
+          adb logcat -d -v time | grep -iE 'latchet|TestRunner|AndroidRuntime|Vpn' | tail -300 || true
+          tail -n 60 "$RUNNER_TEMP"/network*/server.log "$RUNNER_TEMP"/network*/node.log || true
       - name: Stop the networks
         if: always()
         run: |
