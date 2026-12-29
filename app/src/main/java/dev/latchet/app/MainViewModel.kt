@@ -330,6 +330,15 @@ internal class MainViewModel internal constructor(
         peerProbe = peerProbe.copy(port = value.filter(Char::isDigit).take(5))
     }
 
+    fun testServicePort(key: String, port: Int, node: Node?): Boolean =
+        testServicePortWith(key, port, node?.let { n -> { target, p -> n.dial(target, p, 10.seconds).close() } })
+
+    internal fun testServicePortWith(key: String, port: Int, dial: (suspend (String, Int) -> Unit)?): Boolean {
+        if (peerProbe.key != key || peerProbe.testing) return false
+        peerProbe = peerProbe.copy(port = port.toString())
+        return startProbeWith(key, dial)
+    }
+
     fun startProbe(key: String, node: Node?): Boolean =
         startProbeWith(key, node?.let { n -> { target, port -> n.dial(target, port, 10.seconds).close() } })
 

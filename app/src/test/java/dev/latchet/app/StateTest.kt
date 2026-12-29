@@ -3,6 +3,7 @@ package dev.latchet.app
 import android.view.Surface
 import dev.latchet.NativeEvent
 import dev.latchet.Peer
+import dev.latchet.PeerService
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
 import kotlinx.coroutines.CompletableDeferred
@@ -59,6 +60,19 @@ class StateTest {
         assertNull(peerDnsName("", "home-net"))
         assertNull(peerDnsName("build-box", ""))
         assertNull(peerDnsName("build-box", "home-net", shared = true))
+    }
+
+    @Test fun peerServiceFormattingHandlesDnsIpv6AndProtocols() {
+        val ssh = PeerService(proto = "tcp", port = 22, available = true)
+        val mdns = PeerService(proto = "udp", port = 5353, available = null)
+        assertEquals("tcp:22", peerServiceLabel(ssh))
+        assertEquals("udp:5353", peerServiceLabel(mdns))
+        assertTrue(isTcpService(ssh))
+        assertFalse(isTcpService(mdns))
+        assertEquals("build-box.home-net:22", peerServiceEndpoint("build-box.home-net", "fd7a:115c:a1e0::2", 22))
+        assertEquals("[fd7a:115c:a1e0::2]:22", peerServiceEndpoint(null, "fd7a:115c:a1e0::2", 22))
+        assertEquals("[fd7a:115c:a1e0::2]:5353", peerServiceEndpoint("", "fd7a:115c:a1e0::2", 5353))
+        assertNull(peerServiceEndpoint(null, "", 22))
     }
 
     @Test fun onlyHostedKeysAreLookedUpAndOnlyByHash() {

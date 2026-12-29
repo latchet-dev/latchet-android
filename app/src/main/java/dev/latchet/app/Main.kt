@@ -84,6 +84,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.latchet.Latchet
+import dev.latchet.PeerService
 import dev.latchet.PeerStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1281,9 +1282,16 @@ class Main : ComponentActivity() {
         val testing = active && probeState.testing
         val outcome = if (active) probeState.outcome else null
         val keyboard = LocalSoftwareKeyboardController.current
+        val activeNode = Connection.nodes[screen.id]
+        val canTestService = pageState is PeerPageState.Live && activeNode != null
         val run: () -> Unit = {
-            if (model.startProbe(key, Connection.nodes[screen.id])) keyboard?.hide()
+            if (model.startProbe(key, activeNode)) keyboard?.hide()
         }
+        val runService: (Int) -> Unit = { servicePort ->
+            if (model.testServicePort(key, servicePort, activeNode)) keyboard?.hide()
+        }
+        val shownPeer = pageState.snapshot
+        val shownDnsName = shownPeer?.let { peerDnsName(it.peer.name, screen.suffix, shared = it.peer.shared) }
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(title, model::back) }) { padding ->
             LazyColumn(
                 contentPadding = padding,
@@ -1393,6 +1401,20 @@ class Main : ComponentActivity() {
                         }
                     }
                 }
+                if (shownPeer != null) {
+                    item(key = "published_services_header") { Subheader(R.string.published_services) }
+                    item(key = "published_services_list") {
+                        PublishedServicesSection(
+                            services = shownPeer.services,
+                            dnsName = shownDnsName,
+                            ip6 = shownPeer.peer.ip6,
+                            canTest = canTestService,
+                            testing = testing,
+                            onCopy = copy,
+                            onTest = runService,
+                        )
+                    }
+                }
                 item { Subheader(R.string.test_port) }
                 item {
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Top) {
@@ -1424,6 +1446,101 @@ class Main : ComponentActivity() {
                             headlineContent = { Text(probeOutcomeText(shown)) },
                             leadingContent = { Glyph(if (shown.good) R.drawable.ic_pass else R.drawable.ic_fail, if (shown.good) okColor else MaterialTheme.colorScheme.error) },
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun PublishedServicesSection(
+        services: List<PeerService>,
+        dnsName: String?,
+        ip6: String,
+        canTest: Boolean,
+        testing: Boolean,
+        onCopy: (String) -> Unit,
+        onTest: (Int) -> Unit,
+    ) {
+        if (services.isEmpty()) {
+            Text(
+                stringResource(R.string.no_published_services),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            return
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        ) {
+            Column {
+                services.forEachIndexed { index, service ->
+                    if (index > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    }
+                    val label = peerServiceLabel(service)
+                    val endpoint = peerServiceEndpoint(dnsName, ip6, service.port)
+                    val isTcp = isTcpService(service)
+                    val udpLabel = stringResource(R.string.service_udp)
+                    val subtitle = when {
+                        endpoint != null && !isTcp -> "$endpoint · $udpLabel"
+                        endpoint != null -> endpoint
+                        !isTcp -> udpLabel
+                        else -> null
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (subtitle != null) {
+                                Text(
+                                    subtitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (service.available == false) {
+                                Text(
+                                    stringResource(R.string.service_unavailable),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = warnColor,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
+                        if (endpoint != null) {
+                            IconButton(onClick = { onCopy(endpoint) }) {
+                                Icon(
+                                    painterResource(R.drawable.ic_copy),
+                                    contentDescription = stringResource(R.string.copy_service_endpoint, label),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (isTcp) {
+                            FilledTonalButton(
+                                onClick = { onTest(service.port) },
+                                enabled = canTest && !testing,
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text(stringResource(R.string.test))
+                            }
+                        }
                     }
                 }
             }

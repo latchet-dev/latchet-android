@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.view.Surface
 import dev.latchet.NativeEvent
+import dev.latchet.PeerService
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
 import kotlinx.coroutines.CoroutineStart
@@ -255,6 +256,16 @@ internal suspend fun disconnectAndForget(
 /** The name other devices in the same network use for a device. A shared one has no name there. */
 internal fun peerDnsName(name: String, suffix: String, shared: Boolean = false): String? =
     if (shared || name.isBlank() || suffix.isBlank()) null else "$name.$suffix"
+
+internal fun peerServiceLabel(service: PeerService): String = "${service.proto}:${service.port}"
+
+internal fun peerServiceEndpoint(dnsName: String?, ip6: String, port: Int): String? = when {
+    !dnsName.isNullOrBlank() -> "$dnsName:$port"
+    ip6.isNotBlank() -> "[$ip6]:$port"
+    else -> null
+}
+
+internal fun isTcpService(service: PeerService): Boolean = service.proto.equals("tcp", ignoreCase = true)
 
 internal fun privateRoute(ip: ByteArray, prefix: Int): Boolean {
     val a = ip[0].toInt() and 255

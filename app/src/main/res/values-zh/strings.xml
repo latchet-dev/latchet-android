@@ -63,6 +63,11 @@
     <string name="latency">延迟</string>
     <string name="tags">标签</string>
     <string name="back">返回</string>
+    <string name="published_services">已发布的服务</string>
+    <string name="no_published_services">没有已发布的服务。</string>
+    <string name="service_unavailable">不可用</string>
+    <string name="service_udp">UDP</string>
+    <string name="copy_service_endpoint">复制 %s 地址</string>
     <string name="test_port">测试端口</string>
     <string name="port">端口</string>
     <string name="port_example">例如 22</string>

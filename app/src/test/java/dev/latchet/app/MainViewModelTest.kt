@@ -233,6 +233,46 @@ class MainViewModelTest {
         }
     }
 
+    @Test fun testServicePortPopulatesPortAndRunsProbeImmediately() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var clock = 500L
+        var dialedTarget: String? = null
+        var dialedPort: Int? = null
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { clock },
+        )
+        try {
+            model.go(Route.Peer("peer-1"))
+
+            // Non-active peer key is ignored.
+            assertFalse(model.testServicePortWith("peer-other", 443) { _, _ -> })
+            assertEquals("", model.peerProbe.port)
+
+            // Null dial (VPN off) populates port and reports dial_off.
+            assertFalse(model.testServicePortWith("peer-1", 443, null))
+            assertEquals("443", model.peerProbe.port)
+            assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.outcome)
+            assertFalse(model.peerProbe.testing)
+
+            // Valid dial populates port, runs immediately, and records reachability.
+            assertTrue(model.testServicePortWith("peer-1", 22) { target, port ->
+                dialedTarget = target
+                dialedPort = port
+                clock += 14L
+            })
+            assertEquals("22", model.peerProbe.port)
+            assertEquals("peer-1", dialedTarget)
+            assertEquals(22, dialedPort)
+            assertFalse(model.peerProbe.testing)
+            assertEquals(ProbeOutcome.Reachable(22, 14L), model.peerProbe.outcome)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun leavingPeerOrSwitchingPeerCancelsInFlightProbeAndResetsState() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val probeStarted = CompletableDeferred<Unit>()
