@@ -1687,6 +1687,142 @@ class StateTest {
         )
     }
 
+    @Test fun formatDiagnosticsReportIncludesAllSectionsAndOmitsSensitiveData() {
+        val secretKey = "deadbeef".repeat(8)
+        val secretPeerKey = "cafebabe".repeat(8)
+        val secretDns = "dns.secret-corp.example"
+        val secretDeviceName = "secret-pixel-9"
+        val secretNetworkName = "secret-office"
+        val secretSuffix = "secret.internal"
+        val secretIp = "fd7a:115c::42"
+        val secretPeerIp = "fd7a:115c::99"
+        val secretPeerName = "secret-home-gw"
+        val secretRelayPeer = "secret-laptop"
+
+        val screen1 = Screen(
+            phase = Phase.CONNECTED,
+            id = "net-1",
+            name = secretDeviceName,
+            network = secretNetworkName,
+            suffix = secretSuffix,
+            ip6 = secretIp,
+            peers = listOf(
+                PeerStatus(Peer(name = secretPeerName, key = secretKey, ip6 = secretPeerIp, tags = listOf("exit")), true, "direct", null),
+                PeerStatus(Peer(name = secretRelayPeer, key = secretPeerKey, ip6 = "fd7a:115c::100", tags = emptyList()), true, "relay", null),
+                PeerStatus(Peer(name = "secret-offline", key = "11".repeat(32), ip6 = "fd7a:115c::101", tags = emptyList()), false, null, null),
+            ),
+            exits = listOf(secretPeerName),
+            exiting = true,
+            refused = listOf(Refused("10.0.0.0/8", "secret-owner")),
+        )
+        val screen2 = Screen(
+            phase = Phase.CONNECTING,
+            code = "server_unreachable",
+            id = "net-2",
+            name = "secret-second-device",
+            network = "secret-lab",
+            suffix = "lab.internal",
+            ip6 = "fd7a:115c::43",
+        )
+        val vpn = Vpn(
+            phase = Phase.CONNECTED,
+            code = null,
+            networks = listOf(screen1, screen2),
+            alwaysOn = true,
+            lockdown = true,
+        )
+        val exit = ExitChoice("net-1", ExitSelection.Pinned(secretKey, secretPeerName))
+
+        val report = formatDiagnosticsReport(
+            version = "0.14.2",
+            commit = "abc1234",
+            androidRelease = "14",
+            sdkInt = 34,
+            manufacturer = "Google",
+            model = "Pixel 9",
+            network = NetworkSnapshot(kind = "wifi", validated = true, privateDnsServer = secretDns),
+            vpn = vpn,
+            networkCount = 2,
+            autostart = true,
+            shown = listOf(screen1, screen2),
+            exit = exit,
+        )
+
+        assertEquals(
+            listOf(
+                "Latchet 0.14.2 (abc1234) Android app",
+                "Android 14 (API 34), Google Pixel 9",
+                "network: wifi, validated=true",
+                "vpn: connected, code=-, networks=2",
+                "private_dns: strict",
+                "autostart: true",
+                "always_on: true, lockdown=true",
+                "network 1: connected, code=-, refused=1",
+                "  peers: 3 visible, 2 online, 1 direct, 1 relay",
+                "  exit: wanted=true, mode=pinned, active=true, blocked=false, state=through, offered=1",
+                "network 2: connecting, code=server_unreachable, refused=0",
+                "  peers: 0 visible, 0 online, 0 direct, 0 relay",
+                "  exit: wanted=false, mode=none, active=false, blocked=false, state=off, offered=0",
+            ).joinToString("\n"),
+            report,
+        )
+
+        for (secret in listOf(
+            secretKey,
+            secretPeerKey,
+            secretDns,
+            secretDeviceName,
+            secretNetworkName,
+            secretSuffix,
+            secretIp,
+            secretPeerIp,
+            secretPeerName,
+            secretRelayPeer,
+            "secret-offline",
+            "secret-second-device",
+            "secret-lab",
+            "10.0.0.0/8",
+        )) {
+            assertFalse("report must not leak '$secret':\n$report", report.contains(secret))
+        }
+    }
+
+    @Test fun formatDiagnosticsReportHandlesOfflineAndAutomaticPrivateDns() {
+        val vpn = Vpn(phase = Phase.OFFLINE, code = "network_down")
+        val shown = listOf(Screen(vpn.phase, code = vpn.code))
+
+        val report = formatDiagnosticsReport(
+            version = "0.14.2",
+            commit = "abc1234",
+            androidRelease = "13",
+            sdkInt = 33,
+            manufacturer = "Samsung",
+            model = "SM-S911B",
+            network = NetworkSnapshot(),
+            vpn = vpn,
+            networkCount = 0,
+            autostart = false,
+            shown = shown,
+            exit = ExitChoice(),
+        )
+
+        assertEquals(
+            listOf(
+                "Latchet 0.14.2 (abc1234) Android app",
+                "Android 13 (API 33), Samsung SM-S911B",
+                "network: none, validated=false",
+                "vpn: offline, code=network_down, networks=0",
+                "private_dns: off_or_automatic",
+                "autostart: false",
+                "always_on: false, lockdown=false",
+                "network 1: offline, code=network_down, refused=0",
+                "  peers: 0 visible, 0 online, 0 direct, 0 relay",
+                "  exit: wanted=false, mode=none, active=false, blocked=false, state=off, offered=0",
+            ).joinToString("\n"),
+            report,
+        )
+    }
+
     // A device in one network, as the tile and the notification see it.
     private fun notificationState(
         screen: Screen,

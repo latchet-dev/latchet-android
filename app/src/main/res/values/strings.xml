@@ -110,6 +110,9 @@
     <string name="check_dns">Private DNS</string>
     <string name="dns_hint">Device names may not resolve while Private DNS points at %s. Set Private DNS to Automatic in Settings, or use addresses.</string>
     <string name="version">Version</string>
+    <string name="share_report">Share diagnostics</string>
+    <string name="share_report_subject">Latchet diagnostics</string>
+    <string name="share_report_unavailable">No app available to share diagnostics.</string>
     <string name="copy_report">Copy diagnostics</string>
     <string name="report_hint">Doesn’t include keys, device names or addresses.</string>
     <string name="troubleshooting">Troubleshooting</string>

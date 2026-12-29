@@ -110,6 +110,9 @@
     <string name="check_dns">私人 DNS</string>
     <string name="dns_hint">私人 DNS 设为 %s 时，设备名称可能解析不了。在系统设置里把私人 DNS 改为自动，或者直接用地址。</string>
     <string name="version">版本</string>
+    <string name="share_report">分享诊断信息</string>
+    <string name="share_report_subject">Latchet 诊断信息</string>
+    <string name="share_report_unavailable">没有可用于分享诊断信息的应用。</string>
     <string name="copy_report">复制诊断信息</string>
     <string name="report_hint">不含密钥、设备名称和地址。</string>
     <string name="troubleshooting">排查问题</string>
