@@ -1,7 +1,6 @@
 package dev.latchet.app
 
 import android.net.DnsResolver
-import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.*
 import dev.latchet.Latchet

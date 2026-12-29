@@ -73,7 +73,6 @@
     <string name="port">Port</string>
     <string name="port_example">For example, 22</string>
     <string name="test">Test</string>
-    <string name="testing">Testing…</string>
     <string name="port_invalid">Enter a port from 1 to 65535.</string>
     <string name="dial_ok">Port %1$d is reachable (%2$d ms).</string>
     <string name="dial_not_published">That device doesn’t publish this port. Run latchet expose add on it first.</string>
