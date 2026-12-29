@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,6 +78,48 @@ internal data class PeerProbeState(
     val testing: Boolean = false,
     val outcome: ProbeOutcome? = null,
 )
+
+internal const val PING_COUNT = 10
+internal const val PING_INTERVAL_MS = 1_000L
+internal val PING_TIMEOUT = 10.seconds
+
+internal data class PeerPingProbe(
+    val index: Int,
+    val elapsedMs: Long? = null,
+    val path: String? = null,
+    val errorRes: Int? = null,
+) {
+    val ok: Boolean get() = errorRes == null && elapsedMs != null
+}
+
+internal data class PeerPingState(
+    val key: String = "",
+    val open: Boolean = false,
+    val running: Boolean = false,
+    val sent: Int = 0,
+    val total: Int = PING_COUNT,
+    val probes: List<PeerPingProbe> = emptyList(),
+    val errorRes: Int? = null,
+) {
+    val latestMs: Long? get() = probes.firstOrNull { it.ok }?.elapsedMs
+    val avgMs: Long? get() {
+        val values = probes.mapNotNull { if (it.ok) it.elapsedMs else null }
+        return if (values.isEmpty()) null else values.sum() / values.size
+    }
+    val progress: Float get() = if (total <= 0) 0f else (sent.toFloat() / total).coerceIn(0f, 1f)
+}
+
+internal fun pingErrorMessage(error: Throwable): Int = when (error) {
+    is LatchetException -> when (error.code) {
+        "peer_paused" -> R.string.dial_paused
+        "peer_unreachable" -> R.string.dial_unreachable
+        "timeout" -> R.string.ping_timeout
+        "not_running", "cancelled", "closed" -> R.string.dial_off
+        else -> R.string.dial_failed
+    }
+    is CancellationException -> throw error
+    else -> R.string.dial_off
+}
 
 internal enum class PeerFallbackKind {
     DISCONNECTED,
@@ -178,6 +221,8 @@ internal class MainViewModel internal constructor(
         private set
     var peerProbe by mutableStateOf(PeerProbeState())
         private set
+    var peerPing by mutableStateOf(PeerPingState())
+        private set
     var peerSnapshot by mutableStateOf<PeerStatus?>(null)
         private set
     var peerFilter by mutableStateOf(PeerFilter())
@@ -189,6 +234,8 @@ internal class MainViewModel internal constructor(
     private var loginSeq = 0L
     private var probeJob: Job? = null
     private var probeSeq = 0L
+    private var pingJob: Job? = null
+    private var pingSeq = 0L
     private var peerLive = false
     /** The network whose page the filter was typed on. */
     private var filtered: String? = null
@@ -210,6 +257,10 @@ internal class MainViewModel internal constructor(
             probeJob?.cancel()
             probeJob = null
             peerProbe = if (next is Route.Peer) PeerProbeState(key = next.key) else PeerProbeState()
+            pingSeq++
+            pingJob?.cancel()
+            pingJob = null
+            peerPing = if (next is Route.Peer) PeerPingState(key = next.key) else PeerPingState()
             peerSnapshot = null
             peerLive = false
         }
@@ -238,6 +289,7 @@ internal class MainViewModel internal constructor(
         } else if (peerLive) {
             peerLive = false
             clearPeerProbe()
+            clearPeerPing()
         }
     }
 
@@ -247,6 +299,15 @@ internal class MainViewModel internal constructor(
         probeJob = null
         if (peerProbe.testing || peerProbe.outcome != null) {
             peerProbe = peerProbe.copy(testing = false, outcome = null)
+        }
+    }
+
+    private fun clearPeerPing() {
+        pingSeq++
+        pingJob?.cancel()
+        pingJob = null
+        if (peerPing.open || peerPing.running || peerPing.probes.isNotEmpty() || peerPing.errorRes != null) {
+            peerPing = PeerPingState(key = peerPing.key)
         }
     }
 
@@ -330,6 +391,15 @@ internal class MainViewModel internal constructor(
         peerProbe = peerProbe.copy(port = value.filter(Char::isDigit).take(5))
     }
 
+    fun testServicePort(key: String, port: Int, node: Node?): Boolean =
+        testServicePortWith(key, port, node?.let { n -> { target, p -> n.dial(target, p, 10.seconds).close() } })
+
+    internal fun testServicePortWith(key: String, port: Int, dial: (suspend (String, Int) -> Unit)?): Boolean {
+        if (peerProbe.key != key || peerProbe.testing) return false
+        peerProbe = peerProbe.copy(port = port.toString())
+        return startProbeWith(key, dial)
+    }
+
     fun startProbe(key: String, node: Node?): Boolean =
         startProbeWith(key, node?.let { n -> { target, port -> n.dial(target, port, 10.seconds).close() } })
 
@@ -357,5 +427,107 @@ internal class MainViewModel internal constructor(
             }
         }
         return true
+    }
+
+    fun startPing(
+        key: String,
+        node: Node?,
+        networkId: String,
+        refresh: () -> Unit = { Connection.requestRefresh(networkId) },
+    ): Boolean = startPingWith(
+        key = key,
+        ping = node?.let { n -> { target -> n.ping(target, PING_TIMEOUT) } },
+        pathOf = node?.let { n -> { target -> n.status().peers.firstOrNull { it.peer.key == target }?.path } } ?: { null },
+        refresh = refresh,
+    )
+
+    internal fun startPingWith(
+        key: String,
+        ping: (suspend (String) -> Unit)?,
+        pathOf: suspend (String) -> String? = { null },
+        refresh: () -> Unit = {},
+        wait: suspend (Long) -> Unit = { delay(it) },
+    ): Boolean {
+        if (peerPing.key != key) return false
+        pingJob?.cancel()
+        pingJob = null
+        val seq = ++pingSeq
+        if (ping == null) {
+            peerPing = PeerPingState(
+                key = key,
+                open = true,
+                running = false,
+                errorRes = R.string.dial_off,
+            )
+            return false
+        }
+        peerPing = PeerPingState(
+            key = key,
+            open = true,
+            running = true,
+            sent = 0,
+            total = PING_COUNT,
+            probes = emptyList(),
+            errorRes = null,
+        )
+        pingJob = scope.launch(mainDispatcher) {
+            try {
+                for (index in 1..PING_COUNT) {
+                    if (pingSeq != seq || peerPing.key != key || !peerPing.open) break
+                    val probe = withContext(ioDispatcher) {
+                        val started = nowMs()
+                        try {
+                            ping(key)
+                            val elapsed = (nowMs() - started).coerceAtLeast(0L)
+                            val path = try {
+                                pathOf(key)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            PeerPingProbe(index = index, elapsedMs = elapsed, path = path)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            PeerPingProbe(index = index, errorRes = pingErrorMessage(e))
+                        }
+                    }
+                    if (pingSeq != seq || peerPing.key != key || !peerPing.open) break
+                    refresh()
+                    peerPing = peerPing.copy(
+                        sent = index,
+                        probes = listOf(probe) + peerPing.probes,
+                        errorRes = probe.errorRes,
+                    )
+                    if (probe.errorRes == R.string.dial_off) break
+                    if (index < PING_COUNT) wait(PING_INTERVAL_MS)
+                }
+            } finally {
+                if (pingSeq == seq && peerPing.key == key) {
+                    peerPing = peerPing.copy(running = false)
+                    pingJob = null
+                }
+            }
+        }
+        return true
+    }
+
+    fun stopPing() {
+        pingSeq++
+        pingJob?.cancel()
+        pingJob = null
+        if (peerPing.running) {
+            peerPing = peerPing.copy(running = false)
+        }
+    }
+
+    fun dismissPing() {
+        pingSeq++
+        pingJob?.cancel()
+        pingJob = null
+        if (peerPing.open || peerPing.running) {
+            peerPing = peerPing.copy(open = false, running = false)
+        }
     }
 }

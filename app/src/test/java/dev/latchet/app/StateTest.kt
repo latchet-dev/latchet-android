@@ -3,6 +3,7 @@ package dev.latchet.app
 import android.view.Surface
 import dev.latchet.NativeEvent
 import dev.latchet.Peer
+import dev.latchet.PeerService
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
 import kotlinx.coroutines.CompletableDeferred
@@ -59,6 +60,19 @@ class StateTest {
         assertNull(peerDnsName("", "home-net"))
         assertNull(peerDnsName("build-box", ""))
         assertNull(peerDnsName("build-box", "home-net", shared = true))
+    }
+
+    @Test fun peerServiceFormattingHandlesDnsIpv6AndProtocols() {
+        val ssh = PeerService(proto = "tcp", port = 22, available = true)
+        val mdns = PeerService(proto = "udp", port = 5353, available = null)
+        assertEquals("tcp:22", peerServiceLabel(ssh))
+        assertEquals("udp:5353", peerServiceLabel(mdns))
+        assertTrue(isTcpService(ssh))
+        assertFalse(isTcpService(mdns))
+        assertEquals("build-box.home-net:22", peerServiceEndpoint("build-box.home-net", "fd7a:115c:a1e0::2", 22))
+        assertEquals("[fd7a:115c:a1e0::2]:22", peerServiceEndpoint(null, "fd7a:115c:a1e0::2", 22))
+        assertEquals("[fd7a:115c:a1e0::2]:5353", peerServiceEndpoint("", "fd7a:115c:a1e0::2", 5353))
+        assertNull(peerServiceEndpoint(null, "", 22))
     }
 
     @Test fun onlyHostedKeysAreLookedUpAndOnlyByHash() {
@@ -590,6 +604,84 @@ class StateTest {
         withTimeout(5_000) { tileRefreshDone.await() }
         job.cancel()
         assertEquals(2, refreshes.get())
+    }
+
+    @Test fun refreshRequestsFilteredByNetworkWakeOnlyTargetedMonitorAndNullWakesAll() = runBlocking {
+        val uiVisible = MutableStateFlow(false)
+        val screenInteractive = MutableStateFlow(true)
+        val refreshRequests = MutableSharedFlow<String?>(
+            extraBufferCapacity = MAX_NETWORKS,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+        val refreshesA = AtomicInteger(0)
+        val refreshesB = AtomicInteger(0)
+        val initialA = CompletableDeferred<Unit>()
+        val initialB = CompletableDeferred<Unit>()
+        val targetedA = CompletableDeferred<Unit>()
+        val targetedB = CompletableDeferred<Unit>()
+        val globalA = CompletableDeferred<Unit>()
+        val globalB = CompletableDeferred<Unit>()
+
+        val jobA = launch {
+            monitorStatus(
+                uiVisible = uiVisible,
+                screenInteractive = screenInteractive,
+                nativeEvents = emptyFlow(),
+                refreshRequests = refreshRequests.forNetwork("net-1"),
+                wait = { fail("background monitor must not schedule a poll timer") },
+            ) {
+                when (refreshesA.incrementAndGet()) {
+                    1 -> initialA.complete(Unit)
+                    2 -> targetedA.complete(Unit)
+                    3 -> globalA.complete(Unit)
+                }
+            }
+        }
+        val jobB = launch {
+            monitorStatus(
+                uiVisible = uiVisible,
+                screenInteractive = screenInteractive,
+                nativeEvents = emptyFlow(),
+                refreshRequests = refreshRequests.forNetwork("net-2"),
+                wait = { fail("background monitor must not schedule a poll timer") },
+            ) {
+                when (refreshesB.incrementAndGet()) {
+                    1 -> initialB.complete(Unit)
+                    2 -> targetedB.complete(Unit)
+                    3 -> globalB.complete(Unit)
+                }
+            }
+        }
+
+        try {
+            withTimeout(5_000) {
+                initialA.await()
+                initialB.await()
+            }
+
+            assertTrue(refreshRequests.tryEmit("net-1"))
+            withTimeout(5_000) { targetedA.await() }
+            delay(50)
+            assertEquals(2, refreshesA.get())
+            assertEquals(1, refreshesB.get())
+
+            assertTrue(refreshRequests.tryEmit("net-2"))
+            withTimeout(5_000) { targetedB.await() }
+            delay(50)
+            assertEquals(2, refreshesA.get())
+            assertEquals(2, refreshesB.get())
+
+            assertTrue(refreshRequests.tryEmit(null))
+            withTimeout(5_000) {
+                globalA.await()
+                globalB.await()
+            }
+            assertEquals(3, refreshesA.get())
+            assertEquals(3, refreshesB.get())
+        } finally {
+            jobA.cancel()
+            jobB.cancel()
+        }
     }
 
     @Test fun cancellingMonitorClosesNativeEventSubscriptionCleanly() = runBlocking {

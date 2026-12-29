@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.view.Surface
 import dev.latchet.NativeEvent
+import dev.latchet.PeerService
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
 import kotlinx.coroutines.CoroutineStart
@@ -16,7 +17,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -298,6 +301,16 @@ internal suspend fun disconnectAndForget(
 /** The name other devices in the same network use for a device. A shared one has no name there. */
 internal fun peerDnsName(name: String, suffix: String, shared: Boolean = false): String? =
     if (shared || name.isBlank() || suffix.isBlank()) null else "$name.$suffix"
+
+internal fun peerServiceLabel(service: PeerService): String = "${service.proto}:${service.port}"
+
+internal fun peerServiceEndpoint(dnsName: String?, ip6: String, port: Int): String? = when {
+    !dnsName.isNullOrBlank() -> "$dnsName:$port"
+    ip6.isNotBlank() -> "[$ip6]:$port"
+    else -> null
+}
+
+internal fun isTcpService(service: PeerService): Boolean = service.proto.equals("tcp", ignoreCase = true)
 
 internal fun privateRoute(ip: ByteArray, prefix: Int): Boolean {
     val a = ip[0].toInt() and 255
@@ -891,6 +904,10 @@ internal fun pollIntervalMs(uiVisible: Boolean, screenInteractive: Boolean): Lon
 
 internal fun shouldRefreshOnEvent(event: NativeEvent): Boolean =
     event.kind == "control" || event.kind == "netmap" || event.kind == "lagged"
+
+/** Filters refresh requests for [networkId]; `null` targets every active network. */
+internal fun Flow<String?>.forNetwork(networkId: String): Flow<Unit> =
+    filter { target -> target == null || target == networkId }.map { }
 
 /**
  * Drives VPN status refreshes from native events in the background and periodic polling only

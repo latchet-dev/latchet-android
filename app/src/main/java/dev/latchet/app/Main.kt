@@ -93,6 +93,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import dev.latchet.Latchet
+import dev.latchet.PeerService
 import dev.latchet.PeerStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -161,6 +162,7 @@ class Main : ComponentActivity() {
 
     override fun onStop() {
         Connection.uiVisible.value = false
+        if (!isChangingConfigurations) model.stopPing()
         super.onStop()
     }
 
@@ -1453,11 +1455,41 @@ class Main : ComponentActivity() {
         val port = if (active) probeState.port else ""
         val testing = active && probeState.testing
         val outcome = if (active) probeState.outcome else null
+        val pingState = model.peerPing
         val keyboard = LocalSoftwareKeyboardController.current
+        val activeNode = Connection.nodes[screen.id]
+        val canTestService = pageState is PeerPageState.Live && activeNode != null
         val run: () -> Unit = {
-            if (model.startProbe(key, Connection.nodes[screen.id])) keyboard?.hide()
+            if (model.startProbe(key, activeNode)) keyboard?.hide()
         }
-        Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(title, model::back) }) { padding ->
+        val runService: (Int) -> Unit = { servicePort ->
+            if (model.testServicePort(key, servicePort, activeNode)) keyboard?.hide()
+        }
+        val runPing: () -> Unit = {
+            keyboard?.hide()
+            model.startPing(key, activeNode, screen.id)
+        }
+        val shownPeer = pageState.snapshot
+        val shownDnsName = shownPeer?.let { peerDnsName(it.peer.name, screen.suffix, shared = it.peer.shared) }
+        Scaffold(
+            snackbarHost = { SnackbarHost(snack) },
+            topBar = {
+                Bar(
+                    title = title,
+                    back = model::back,
+                    actions = {
+                        if (pageState is PeerPageState.Live) {
+                            IconButton(onClick = runPing) {
+                                Icon(
+                                    painterResource(R.drawable.ic_ping),
+                                    contentDescription = stringResource(R.string.ping_device),
+                                )
+                            }
+                        }
+                    },
+                )
+            },
+        ) { padding ->
             LazyColumn(
                 contentPadding = padding,
                 modifier = Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
@@ -1566,6 +1598,20 @@ class Main : ComponentActivity() {
                         }
                     }
                 }
+                if (shownPeer != null && shownPeer.services.isNotEmpty()) {
+                    item(key = "published_services_header") { Subheader(R.string.published_services) }
+                    item(key = "published_services_list") {
+                        PublishedServicesSection(
+                            services = shownPeer.services,
+                            dnsName = shownDnsName,
+                            ip6 = shownPeer.peer.ip6,
+                            canTest = canTestService,
+                            testing = testing,
+                            onCopy = copy,
+                            onTest = runService,
+                        )
+                    }
+                }
                 item { Subheader(R.string.test_port) }
                 item {
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Top) {
@@ -1597,6 +1643,291 @@ class Main : ComponentActivity() {
                             headlineContent = { Text(probeOutcomeText(shown)) },
                             leadingContent = { Glyph(if (shown.good) R.drawable.ic_pass else R.drawable.ic_fail, if (shown.good) okColor else MaterialTheme.colorScheme.error) },
                         )
+                    }
+                }
+            }
+        }
+        if (pageState is PeerPageState.Live && pingState.open && pingState.key == key) {
+            PeerPingSheet(
+                peer = pageState.peer,
+                state = pingState,
+                onStop = model::stopPing,
+                onPingAgain = runPing,
+                onDismiss = model::dismissPing,
+            )
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun PeerPingSheet(
+        peer: PeerStatus,
+        state: PeerPingState,
+        onStop: () -> Unit,
+        onPingAgain: () -> Unit,
+        onDismiss: () -> Unit,
+    ) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val pathLabel = when {
+            peer.path != null -> pathText(peer.path, ::getString)
+            peer.online -> stringResource(R.string.online)
+            peer.paused -> stringResource(R.string.paused)
+            else -> stringResource(R.string.peer_offline)
+        }
+        val pathColor = when {
+            peer.path == "direct" -> okColor
+            !peer.online -> MaterialTheme.colorScheme.error
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { BottomSheetDefaults.DragHandle() },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.ping_title, peer.peer.name),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = pathLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = pathColor,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    val latest = state.latestMs
+                    Text(
+                        text = if (latest != null) stringResource(R.string.ms, latest) else "—",
+                        style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.alignByBaseline(),
+                    )
+                    val avg = state.avgMs
+                    val summary = if (avg != null) {
+                        stringResource(R.string.ping_progress_avg, state.sent, state.total, avg)
+                    } else {
+                        stringResource(R.string.ping_progress, state.sent, state.total)
+                    }
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.alignByBaseline(),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                if (state.running && state.sent == 0) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { state.progress },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
+                if (state.probes.isEmpty() && state.errorRes != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Glyph(R.drawable.ic_fail, MaterialTheme.colorScheme.error)
+                            Text(
+                                text = stringResource(state.errorRes),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(20.dp))
+                } else if (state.probes.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                        ) {
+                            items(state.probes, key = { it.index }) { probe ->
+                                val rowText = when {
+                                    probe.errorRes != null -> stringResource(
+                                        R.string.ping_row_error,
+                                        probe.index,
+                                        stringResource(probe.errorRes),
+                                    )
+                                    probe.path != null -> stringResource(
+                                        R.string.ping_row_with_path,
+                                        probe.index,
+                                        pathText(probe.path, ::getString),
+                                        probe.elapsedMs ?: 0L,
+                                    )
+                                    else -> stringResource(
+                                        R.string.ping_row_no_path,
+                                        probe.index,
+                                        probe.elapsedMs ?: 0L,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = rowText,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                        color = if (probe.ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    )
+                                    Glyph(
+                                        if (probe.ok) R.drawable.ic_pass else R.drawable.ic_fail,
+                                        if (probe.ok) okColor else MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                if (probe != state.probes.last()) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(20.dp))
+                }
+                FilledTonalButton(
+                    onClick = if (state.running) onStop else onPingAgain,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Text(
+                        text = stringResource(if (state.running) R.string.ping_stop else R.string.ping_again),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun PublishedServicesSection(
+        services: List<PeerService>,
+        dnsName: String?,
+        ip6: String,
+        canTest: Boolean,
+        testing: Boolean,
+        onCopy: (String) -> Unit,
+        onTest: (Int) -> Unit,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        ) {
+            Column {
+                services.forEachIndexed { index, service ->
+                    if (index > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    }
+                    val label = peerServiceLabel(service)
+                    val endpoint = peerServiceEndpoint(dnsName, ip6, service.port)
+                    val isTcp = isTcpService(service)
+                    val udpLabel = stringResource(R.string.service_udp)
+                    val subtitle = when {
+                        endpoint != null && !isTcp -> "$endpoint · $udpLabel"
+                        endpoint != null -> endpoint
+                        !isTcp -> udpLabel
+                        else -> null
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (subtitle != null) {
+                                Text(
+                                    subtitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (service.available == false) {
+                                Text(
+                                    stringResource(R.string.service_unavailable),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = warnColor,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
+                        if (endpoint != null) {
+                            IconButton(onClick = { onCopy(endpoint) }) {
+                                Icon(
+                                    painterResource(R.drawable.ic_copy),
+                                    contentDescription = stringResource(R.string.copy_service_endpoint, label),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (isTcp) {
+                            FilledTonalButton(
+                                onClick = { onTest(service.port) },
+                                enabled = canTest && !testing,
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text(stringResource(R.string.test))
+                            }
+                        }
                     }
                 }
             }
@@ -2056,6 +2387,9 @@ class Main : ComponentActivity() {
                             torchSupported = available
                             if (!available) torchEnabled = false
                         },
+                        onTorchStateChanged = { enabled ->
+                            torchEnabled = enabled
+                        },
                     ) { outcome ->
                         runOnUiThread {
                             when (val action = scanAction(outcome)) {
@@ -2098,8 +2432,7 @@ class Main : ComponentActivity() {
                 if (torchSupported) {
                     IconButton(
                         onClick = {
-                            val next = !torchEnabled
-                            torchEnabled = if (scanner?.setTorchEnabled(next) == true) next else false
+                            scanner?.setTorchEnabled(!torchEnabled)
                         },
                         modifier = Modifier
                             .size(48.dp)
