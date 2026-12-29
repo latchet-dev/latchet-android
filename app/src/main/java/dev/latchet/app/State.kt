@@ -222,6 +222,7 @@ internal fun failure(code: String?) = when (code) {
     "node_limit" -> R.string.full
     "version_unsupported" -> R.string.outdated
     ALREADY_JOINED -> R.string.already_joined
+    UNENROLLED -> R.string.always_on_unenrolled
     else -> R.string.failure
 }
 
@@ -471,10 +472,9 @@ internal fun pinnedDisplayName(screen: Screen, selection: ExitSelection.Pinned):
         ?.peer?.name?.takeIf { it.isNotBlank() }
         ?: selection.name
 
-/** Opens the exit picker only when the network offers several exits (or a pinned exit was withdrawn while another remains). */
+/** Opens the exit picker when the network offers several exits or a specific exit is pinned. */
 internal fun useExitPicker(screen: Screen, selection: ExitSelection): Boolean =
-    screen.exits.size > 1 ||
-        (selection is ExitSelection.Pinned && screen.exits.isNotEmpty() && offeredExitPeer(screen, selection.key) == null)
+    screen.exits.size > 1 || selection is ExitSelection.Pinned
 
 /** One router row in the exit node picker. */
 internal data class ExitRow(
@@ -483,18 +483,23 @@ internal data class ExitRow(
     val peer: PeerStatus?,
     val offered: Boolean,
     val selected: Boolean,
+    val waiting: Boolean = false,
 )
 
-/** Builds picker rows for all offered exits plus any withdrawn pinned exit, matching selection by node key. */
+/** Builds picker rows for all offered exits plus any saved pinned exit, matching selection by node key. */
 internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> = buildList {
-    for (name in screen.exits) {
-        val peer = exitPeer(screen, name)
-        val key = peer?.peer?.key?.takeIf { it.isNotBlank() }
-        val selected = selection is ExitSelection.Pinned && key != null && selection.key == key
-        add(ExitRow(key = key, name = name, peer = peer, offered = true, selected = selected))
+    val waiting = screen.phase == Phase.OFFLINE || screen.phase == Phase.STOPPING
+    val disconnected = waiting || screen.phase == Phase.ERROR
+    if (!disconnected) {
+        for (name in screen.exits) {
+            val peer = exitPeer(screen, name)
+            val key = peer?.peer?.key?.takeIf { it.isNotBlank() }
+            val selected = selection is ExitSelection.Pinned && key != null && selection.key == key
+            add(ExitRow(key = key, name = name, peer = peer, offered = true, selected = selected))
+        }
     }
     if (selection is ExitSelection.Pinned && none { it.selected }) {
-        val peer = screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key }
+        val peer = if (!disconnected) screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key } else null
         add(
             ExitRow(
                 key = selection.key,
@@ -502,19 +507,23 @@ internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> =
                 peer = peer,
                 offered = false,
                 selected = true,
+                waiting = waiting,
             ),
         )
     }
 }
 
-/** Subtitle for an exit row in the picker: withdrawn exits must not display live peer path/latency. */
+/** Subtitle for an exit row in the picker: waiting and withdrawn exits must not display live peer path/latency. */
 internal fun exitRowSubtitle(
     offered: Boolean,
     peer: dev.latchet.PeerStatus?,
     peerSummary: (dev.latchet.PeerStatus) -> String,
     withdrawn: () -> String,
     offline: () -> String,
+    waiting: Boolean = false,
+    waitingText: () -> String = { "" },
 ): String = when {
+    waiting -> waitingText()
     !offered -> withdrawn()
     peer != null -> peerSummary(peer)
     else -> offline()
@@ -704,6 +713,7 @@ internal fun isLockdownWithoutExit(vpn: Vpn, exitSelection: ExitSelection): Bool
 
 /** Supporting text resource for the Always-on VPN row on the Status screen. */
 internal fun alwaysOnStatusRes(vpn: Vpn, exitSelection: ExitSelection = ExitSelection.None): Int = when {
+    vpn.code == UNENROLLED -> R.string.always_on_unenrolled
     isLockdownWithoutExit(vpn, exitSelection) -> R.string.always_on_lockdown_no_exit
     vpn.alwaysOn && vpn.lockdown -> R.string.always_on_lockdown
     vpn.alwaysOn -> R.string.always_on_active
@@ -829,7 +839,7 @@ internal data class TilePresentation(
     val subtitleText: String? = null,
 )
 
-internal enum class TileAction { START, STOP, OPEN_APP, NONE }
+internal enum class TileAction { START, STOP, CONFIRM_STOP, OPEN_APP, NONE }
 
 internal fun tilePresentation(
     vpn: Vpn,
@@ -868,6 +878,7 @@ internal fun tileClickAction(
     vpnConsented: Boolean,
 ): TileAction = when {
     vpn.phase == Phase.STOPPING -> TileAction.NONE
+    vpn.active && vpn.lockdown -> TileAction.CONFIRM_STOP
     vpn.active -> TileAction.STOP
     networks.isNotEmpty() && networks.all(::requiresForget) -> TileAction.OPEN_APP
     enrolled && vpnConsented -> TileAction.START

@@ -193,8 +193,14 @@ class Main : ComponentActivity() {
 
     private fun syncAlwaysOnState() {
         val current = Connection.vpn.value
+        if (current.idle) {
+            if (current.alwaysOn || current.lockdown) {
+                Connection.vpn.value = current.copy(alwaysOn = false, lockdown = false)
+            }
+            return
+        }
         // VpnService.isAlwaysOn() and isLockdownEnabled() return false whenever no TUN interface
-        // is established, so only overwrite cached state while connected.
+        // is established, so only query live values while connected.
         if (current.phase != Phase.CONNECTED) return
         val (alwaysOn, lockdown) = try {
             val service = VpnService()
@@ -448,7 +454,7 @@ class Main : ComponentActivity() {
     private fun JoinOptions(failure: Int?, code: String?) {
         val problem = if (join.form == null) model.problem else null
         val error = problem ?: failure
-        val errorCode = code.takeIf { problem == null && failure != null }
+        val errorCode = code.takeIf { problem == null && failure != null && it != UNENROLLED }
         Column(Modifier.fillMaxWidth()) {
             Button(onClick = ::sign, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                 Icon(painterResource(R.drawable.ic_account), null, Modifier.size(20.dp))
@@ -602,19 +608,19 @@ class Main : ComponentActivity() {
                     )
                 }
                 item {
-                    val lockdownBlocked = isLockdownWithoutExit(vpn, saved.exit.selection)
+                    val alwaysOnWarning = vpn.code == UNENROLLED || isLockdownWithoutExit(vpn, saved.exit.selection)
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.always_on_vpn)) },
                         supportingContent = {
                             Text(
                                 stringResource(alwaysOnStatusRes(vpn, saved.exit.selection)),
-                                color = if (lockdownBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (alwaysOnWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                         leadingContent = {
                             Glyph(
                                 R.drawable.ic_shield,
-                                if (lockdownBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                if (alwaysOnWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                         trailingContent = {
@@ -818,12 +824,11 @@ class Main : ComponentActivity() {
             ExitState.Lost -> stringResource(R.string.exit_lost) to true
             ExitState.Forgotten -> stringResource(R.string.exit_forgotten) to true
             ExitState.Waiting -> when {
-                !picker -> stringResource(R.string.exit_waiting)
-                selection == ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto)
                 selection is ExitSelection.Pinned -> stringResource(
                     R.string.exit_waiting_pinned,
                     pinnedDisplayName(shown, selection),
                 )
+                picker && selection == ExitSelection.Auto -> stringResource(R.string.exit_waiting_auto)
                 else -> stringResource(R.string.exit_waiting)
             } to false
             null -> (if (picker) stringResource(R.string.exit_mode_off) else "") to false
@@ -860,7 +865,9 @@ class Main : ComponentActivity() {
     @Composable
     private fun ExitNodePage(networks: List<Screen>, choice: ExitChoice, snack: SnackbarHostState) {
         val chooseExit = exitSetter(snack)
-        val offering = networks.filter { it.exits.isNotEmpty() || choice.on(it.id).enabled }
+        val offering = networks.filter {
+            (!(it.idle || it.phase == Phase.STOPPING) && it.exits.isNotEmpty()) || choice.on(it.id).enabled
+        }
         Scaffold(
             topBar = { Bar(stringResource(R.string.exit_node), model::back) },
             snackbarHost = { SnackbarHost(snack) },
@@ -882,7 +889,7 @@ class Main : ComponentActivity() {
                         ),
                     )
                 }
-                if (offering.isEmpty()) {
+                if (offering.isEmpty() && networks.any { it.phase == Phase.CONNECTED }) {
                     item(key = "divider") {
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                     }
@@ -909,7 +916,8 @@ class Main : ComponentActivity() {
         named: Boolean,
         chooseExit: (ExitChoice) -> Unit,
     ) {
-        val firstOnline = screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true }
+        val disconnected = screen.idle || screen.phase == Phase.STOPPING
+        val firstOnline = if (!disconnected) screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true } else null
         val rows = exitRows(screen, selection)
         if (named) item(key = "network:${screen.id}") {
             Text(
@@ -937,7 +945,7 @@ class Main : ComponentActivity() {
                 ),
             )
         }
-        if (!named) {
+        if (!named && (screen.phase == Phase.CONNECTED || rows.isNotEmpty())) {
             item(key = "divider") {
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
@@ -945,14 +953,28 @@ class Main : ComponentActivity() {
                 Subheader(R.string.exit_available)
             }
         }
+        if (screen.phase == Phase.CONNECTED && rows.isEmpty()) {
+            item(key = "empty:${screen.id}") {
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            stringResource(R.string.exit_none_available),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                )
+            }
+        }
         items(rows, key = { "exit:${screen.id}:${it.key ?: it.name}" }) { row ->
-            val online = row.offered && row.peer?.online == true
+            val online = row.offered && !row.waiting && row.peer?.online == true
             val subtitle = exitRowSubtitle(
                 offered = row.offered,
                 peer = row.peer,
                 peerSummary = { summary(it, ::getString) },
                 withdrawn = { getString(R.string.exit_withdrawn) },
                 offline = { getString(R.string.peer_offline) },
+                waiting = row.waiting,
+                waitingText = { getString(R.string.exit_waiting) },
             )
             val enabled = online && row.key != null
             ListItem(
@@ -998,10 +1020,18 @@ class Main : ComponentActivity() {
             if (vpn.phase == Phase.CONNECTED) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
             tween(260), label = "vpn",
         )
+        var confirmingDisconnect by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(on, vpn.lockdown) {
+            if (!on || !vpn.lockdown) confirmingDisconnect = false
+        }
         val toggle: () -> Unit = {
             model.problem = null
             Connection.joinCode.value = null
-            if (on) stop() else prepare(null)
+            when {
+                on && vpn.lockdown -> confirmingDisconnect = true
+                on -> stop()
+                else -> prepare(null)
+            }
         }
         Card(
             colors = CardDefaults.cardColors(containerColor = container),
@@ -1068,6 +1098,25 @@ class Main : ComponentActivity() {
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 )
             }
+        }
+        if (confirmingDisconnect && on && vpn.lockdown) {
+            AlertDialog(
+                onDismissRequest = { confirmingDisconnect = false },
+                title = { Text(stringResource(R.string.disconnect_lockdown_title)) },
+                text = { Text(stringResource(R.string.disconnect_lockdown_hint)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmingDisconnect = false
+                            stop()
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) { Text(stringResource(R.string.disconnect)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmingDisconnect = false }) { Text(stringResource(R.string.cancel)) }
+                },
+            )
         }
     }
 

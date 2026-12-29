@@ -602,10 +602,13 @@ class MainViewModelTest {
         assertEquals("Device", peerTitle(noMatch, "Device"))
     }
 
-    @Test fun reconnectWithoutPendingJoinStaysOnPeerRoute() {
+    @Test fun reconnectWithoutPendingJoinStaysOnPeerAndExitNodeRoutes() {
         assertFalse(shouldReturnHomeOnConnect(Route.Peer("peer-1"), hasPendingJoin = false))
         assertTrue(shouldReturnHomeOnConnect(Route.Peer("peer-1"), hasPendingJoin = true))
+        assertFalse(shouldReturnHomeOnConnect(Route.ExitNode, hasPendingJoin = false))
+        assertTrue(shouldReturnHomeOnConnect(Route.ExitNode, hasPendingJoin = true))
         assertTrue(shouldReturnHomeOnConnect(Route.Home, hasPendingJoin = false))
+        assertTrue(shouldReturnHomeOnConnect(Route.Diagnose, hasPendingJoin = false))
         assertTrue(shouldReturnHomeOnConnect(Route.Sign(), hasPendingJoin = true))
         assertTrue(shouldReturnHomeOnConnect(Route.Scan(), hasPendingJoin = false))
     }

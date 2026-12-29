@@ -84,7 +84,11 @@
     <string name="always_on_active">已开启</string>
     <string name="always_on_lockdown">已开启（阻止无 VPN 连接）</string>
     <string name="always_on_lockdown_no_exit">已开启“阻止无 VPN 连接”。未选择出口节点时无法访问互联网，选择出口节点即可恢复。</string>
+    <string name="always_on_unenrolled">请先加入网络，再开启始终开启 VPN。</string>
     <string name="always_on_manage">在系统设置中管理</string>
+    <string name="disconnect">断开</string>
+    <string name="disconnect_lockdown_title">断开 VPN？</string>
+    <string name="disconnect_lockdown_hint">系统设置中已开启“阻止无 VPN 连接”。断开后将无法访问互联网，直到重新连接或在系统设置中关闭该选项。</string>
     <string name="check_network">设备网络</string>
     <string name="net_wifi">Wi-Fi</string>
     <string name="net_cell">移动数据</string>

@@ -957,7 +957,7 @@ class StateTest {
         assertEquals(listOf("native", "persist:$pinnedEu", "reload"), order)
     }
 
-    @Test fun exitPickerOpensOnlyWhenSeveralExitsExistOrPinnedWasWithdrawn() {
+    @Test fun exitPickerOpensForMultipleExitsOrAnyPinnedSelectionAcrossAllPhases() {
         val key1 = "11".repeat(32)
         val key2 = "22".repeat(32)
         fun peer(name: String, key: String) =
@@ -970,21 +970,93 @@ class StateTest {
             exits = listOf("gw1", "gw2"),
             peers = listOf(peer("gw1", key1), peer("gw2", key2)),
         )
-        val noExits = Screen(Phase.CONNECTED, exits = emptyList())
 
-        assertFalse(useExitPicker(noExits, ExitSelection.None))
-        assertFalse(useExitPicker(noExits, ExitSelection.Auto))
-        assertFalse(useExitPicker(noExits, ExitSelection.Pinned(key1, "gw1")))
+        for (phase in Phase.entries) {
+            val noExits = Screen(phase, exits = emptyList())
+            assertFalse("None with no exits in $phase", useExitPicker(noExits, ExitSelection.None))
+            assertFalse("Auto with no exits in $phase", useExitPicker(noExits, ExitSelection.Auto))
+            assertTrue("Pinned with no exits in $phase", useExitPicker(noExits, ExitSelection.Pinned(key1, "gw1")))
+        }
+
         assertFalse(useExitPicker(oneExit, ExitSelection.None))
         assertFalse(useExitPicker(oneExit, ExitSelection.Auto))
-        assertFalse(useExitPicker(oneExit, ExitSelection.Pinned(key1, "gw1")))
-        // A renamed single exit still matches by node key, keeping the simple switch.
-        assertFalse(useExitPicker(renamedOneExit, ExitSelection.Pinned(key1, "gw1")))
-        // If the pinned exit was withdrawn while another exit is offered, picker lets user switch.
+        assertTrue(useExitPicker(oneExit, ExitSelection.Pinned(key1, "gw1")))
+        assertTrue(useExitPicker(renamedOneExit, ExitSelection.Pinned(key1, "gw1")))
         assertTrue(useExitPicker(oneExit, ExitSelection.Pinned(key2, "gw2")))
         assertTrue(useExitPicker(twoExits, ExitSelection.None))
         assertTrue(useExitPicker(twoExits, ExitSelection.Auto))
         assertTrue(useExitPicker(twoExits, ExitSelection.Pinned(key1, "gw1")))
+    }
+
+    @Test fun exitRowsAndSubtitleReflectPhaseAcrossAllPhases() {
+        val key1 = "11".repeat(32)
+        val key2 = "22".repeat(32)
+        val pinned = ExitSelection.Pinned(key1, "office-gw")
+        val onlinePeer1 = PeerStatus(Peer(name = "office-gw", key = key1, ip6 = "", tags = emptyList()), true, "direct", 12)
+        val onlinePeer2 = PeerStatus(Peer(name = "home-gw", key = key2, ip6 = "", tags = emptyList()), true, "direct", 18)
+
+        for (phase in Phase.entries) {
+            val waiting = phase == Phase.OFFLINE || phase == Phase.STOPPING
+            val disconnected = waiting || phase == Phase.ERROR
+
+            // With no offered exits: None/Auto have no rows, Pinned keeps its saved row.
+            val emptyScreen = Screen(phase = phase, exits = emptyList())
+            assertTrue("None has no rows in $phase", exitRows(emptyScreen, ExitSelection.None).isEmpty())
+            assertTrue("Auto has no rows in $phase", exitRows(emptyScreen, ExitSelection.Auto).isEmpty())
+
+            val pinnedRows = exitRows(emptyScreen, pinned)
+            assertEquals("Pinned keeps saved row in $phase", 1, pinnedRows.size)
+            val row = pinnedRows.single()
+            assertEquals(key1, row.key)
+            assertEquals("office-gw", row.name)
+            assertTrue(row.selected)
+            assertFalse(row.offered)
+            assertEquals(waiting, row.waiting)
+
+            val subtitle = exitRowSubtitle(
+                offered = row.offered,
+                peer = onlinePeer1,
+                peerSummary = { "Direct · ${it.rttMs} ms" },
+                withdrawn = { "No longer an exit node" },
+                offline = { "Offline" },
+                waiting = row.waiting,
+                waitingText = { "Takes effect once connected" },
+            )
+            if (waiting) {
+                assertEquals("Takes effect once connected", subtitle)
+            } else {
+                assertEquals("No longer an exit node", subtitle)
+            }
+
+            // With known offered exits (e.g. while connected, reconnecting, or paused):
+            // CONNECTING and CONNECTED keep all offered exits visible and switchable.
+            val populatedScreen = Screen(
+                phase = phase,
+                exits = listOf("office-gw", "home-gw"),
+                peers = listOf(onlinePeer1, onlinePeer2),
+            )
+            val populatedRows = exitRows(populatedScreen, pinned)
+            if (disconnected) {
+                assertEquals("Disconnected hides stale exits in $phase", 1, populatedRows.size)
+                assertEquals(waiting, populatedRows.single().waiting)
+                assertFalse(populatedRows.single().offered)
+            } else {
+                assertEquals("Active phase keeps offered exits in $phase", 2, populatedRows.size)
+                assertTrue(populatedRows.all { it.offered && !it.waiting })
+                assertEquals(
+                    "Direct · 12 ms",
+                    exitRowSubtitle(
+                        offered = populatedRows[0].offered,
+                        peer = populatedRows[0].peer,
+                        peerSummary = { "Direct · ${it.rttMs} ms" },
+                        withdrawn = { "No longer an exit node" },
+                        offline = { "Offline" },
+                        waiting = populatedRows[0].waiting,
+                        waitingText = { "Takes effect once connected" },
+                    ),
+                )
+            }
+        }
     }
 
     @Test fun withdrawnExitDoesNotShowDirectLatencySubtitle() {
@@ -1473,6 +1545,17 @@ class StateTest {
         assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
         assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), pinned))
         assertFalse(isLockdownWithoutExit(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
+        assertEquals(R.string.always_on_unenrolled, alwaysOnStatusRes(Vpn(phase = Phase.ERROR, code = UNENROLLED), ExitSelection.None))
+        assertEquals(R.string.always_on_unenrolled, failure(UNENROLLED))
+    }
+
+    @Test fun tileClickActionRequiresConfirmationWhenLockdownIsActive() {
+        val connected = Vpn(phase = Phase.CONNECTED, alwaysOn = true, lockdown = true)
+        val connecting = Vpn(phase = Phase.CONNECTING, alwaysOn = true, lockdown = true)
+        val connectedNoLockdown = Vpn(phase = Phase.CONNECTED, alwaysOn = true, lockdown = false)
+        assertEquals(TileAction.CONFIRM_STOP, tileClickAction(connected, emptyList(), enrolled = true, vpnConsented = true))
+        assertEquals(TileAction.CONFIRM_STOP, tileClickAction(connecting, emptyList(), enrolled = true, vpnConsented = true))
+        assertEquals(TileAction.STOP, tileClickAction(connectedNoLockdown, emptyList(), enrolled = true, vpnConsented = true))
     }
 
     @Test fun alwaysOnReportLineFormatsBooleansWithoutSensitiveData() {

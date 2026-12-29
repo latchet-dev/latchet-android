@@ -526,10 +526,11 @@ class VpnTest {
             assertTrue(connected.alwaysOn)
             assertTrue(VpnService().isAlwaysOn)
 
-            // Stopping the VPN while Always-on is enabled keeps Always-on state accurate.
+            // Stopping the VPN clears Always-on/lockdown flags because a stopped service cannot observe them.
             stopVpn(context)
             assertTrue(isAlwaysOnConfigured(context))
-            assertTrue(Connection.vpn.value.alwaysOn)
+            assertFalse(Connection.vpn.value.alwaysOn)
+            assertFalse(Connection.vpn.value.lockdown)
         } finally {
             runShell("cmd connectivity airplane-mode disable")
             runShell("svc wifi enable")
