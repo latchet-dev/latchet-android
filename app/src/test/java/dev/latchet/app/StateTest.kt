@@ -1397,6 +1397,46 @@ class StateTest {
         assertEquals(flashOff, nextFlashMode(enabled = false, supportedFlashModes = supported))
     }
 
+    @Test fun nv21BufferSizeComputesExactByteCountAndRejectsInvalidInputs() {
+        // 1280x720 at 12 bits/pixel (NV21) = 1,382,400 bytes.
+        assertEquals(1_382_400, nv21BufferSize(width = 1280, height = 720, bitsPerPixel = 12))
+        assertEquals(460_800, nv21BufferSize(width = 640, height = 480, bitsPerPixel = 12))
+        // Odd pixel counts round up to whole bytes so the buffer is never undersized.
+        assertEquals(2, nv21BufferSize(width = 1, height = 1, bitsPerPixel = 12))
+        assertEquals(5, nv21BufferSize(width = 3, height = 1, bitsPerPixel = 12))
+        // Non-positive dimensions or bpp return 0.
+        assertEquals(0, nv21BufferSize(width = 0, height = 720, bitsPerPixel = 12))
+        assertEquals(0, nv21BufferSize(width = 1280, height = -1, bitsPerPixel = 12))
+        assertEquals(0, nv21BufferSize(width = 1280, height = 720, bitsPerPixel = 0))
+        assertEquals(0, nv21BufferSize(width = 1280, height = 720, bitsPerPixel = -1))
+    }
+
+    @Test fun cameraSessionTokenInvalidatesSupersededSessionsMonotonically() {
+        val token = CameraSessionToken()
+        assertEquals(0L, token.current())
+        assertFalse(token.isCurrent(0L))
+        assertFalse(token.isCurrent(1L))
+
+        // First surfaceCreated opens session 1.
+        val firstOpen = token.advance()
+        assertEquals(1L, firstOpen)
+        assertEquals(firstOpen, token.current())
+        assertTrue(token.isCurrent(firstOpen))
+
+        // surfaceDestroyed invalidates session 1 so stale open/torch/orientation/decode callbacks are ignored.
+        val destroyed = token.advance()
+        assertTrue(destroyed > firstOpen)
+        assertFalse(token.isCurrent(firstOpen))
+        assertTrue(token.isCurrent(destroyed))
+
+        // Subsequent surfaceCreated opens session 3, invalidating both earlier tokens.
+        val secondOpen = token.advance()
+        assertTrue(secondOpen > destroyed)
+        assertFalse(token.isCurrent(firstOpen))
+        assertFalse(token.isCurrent(destroyed))
+        assertTrue(token.isCurrent(secondOpen))
+    }
+
     @Test fun exitDiagnosticMapsEveryExitStateVariant() {
         val gwKey = "aa".repeat(32)
         val pinned = ExitSelection.Pinned(gwKey, "home-gw")
