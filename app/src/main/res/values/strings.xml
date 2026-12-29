@@ -34,6 +34,8 @@
     <string name="forget_hint_active">This will disconnect the VPN and make this device leave the network. To use it again, join again.</string>
     <string name="aim">Point at the QR code</string>
     <string name="scan_not_join_qr">Not a join code. Scan a Latchet join QR code.</string>
+    <string name="torch_on">Turn on flashlight</string>
+    <string name="torch_off">Turn off flashlight</string>
     <string name="invalid">That’s not a join key. Join keys start with latchet1.</string>
     <string name="forget_failed">Couldn’t delete the saved network on this device. Try again.</string>
     <string name="join_action">Join</string>
@@ -184,4 +186,7 @@
     <string name="refused_hint">Another network on this device already uses these names or addresses, so they lead there.</string>
     <string name="exit_lost">The network of this exit node can’t be reached, so nothing reaches the internet. Choose another exit node or turn this off.</string>
     <string name="exit_forgotten">You forgot the network of this exit node, so nothing reaches the internet. Choose another exit node or turn this off.</string>
+    <string name="dismiss">Dismiss</string>
+    <string name="forget_short">Forget</string>
+    <string name="networks_require_forget">Your saved networks can no longer connect. Forget the affected networks below, then join again.</string>
 </resources>

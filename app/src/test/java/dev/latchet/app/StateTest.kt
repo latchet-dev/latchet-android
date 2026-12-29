@@ -1361,6 +1361,28 @@ class StateTest {
         assertTrue(shouldNotifyInvalidScan(nowMs = 2_500L, lastNotifiedMs = 1_000L))
     }
 
+    @Suppress("DEPRECATION")
+    @Test fun torchHelpersHandleNullUnsupportedAndSupportedFlashModes() {
+        val flashOff = android.hardware.Camera.Parameters.FLASH_MODE_OFF
+        val flashAuto = android.hardware.Camera.Parameters.FLASH_MODE_AUTO
+        val flashOn = android.hardware.Camera.Parameters.FLASH_MODE_ON
+        val flashTorch = android.hardware.Camera.Parameters.FLASH_MODE_TORCH
+
+        assertFalse(supportsTorch(null))
+        assertFalse(supportsTorch(emptyList()))
+        assertFalse(supportsTorch(listOf(flashOff, flashAuto)))
+        assertTrue(supportsTorch(listOf(flashOff, flashTorch)))
+
+        assertNull(nextFlashMode(enabled = true, supportedFlashModes = null))
+        assertNull(nextFlashMode(enabled = false, supportedFlashModes = null))
+        assertNull(nextFlashMode(enabled = true, supportedFlashModes = listOf(flashOff, flashOn)))
+        assertNull(nextFlashMode(enabled = false, supportedFlashModes = listOf(flashOff, flashOn)))
+
+        val supported = listOf(flashOff, flashAuto, flashTorch)
+        assertEquals(flashTorch, nextFlashMode(enabled = true, supportedFlashModes = supported))
+        assertEquals(flashOff, nextFlashMode(enabled = false, supportedFlashModes = supported))
+    }
+
     @Test fun exitDiagnosticMapsEveryExitStateVariant() {
         val gwKey = "aa".repeat(32)
         val pinned = ExitSelection.Pinned(gwKey, "home-gw")
@@ -1584,6 +1606,85 @@ class StateTest {
             assertFalse("report must not contain network name: $line", line.contains("secret-net"))
             assertFalse("report must not contain IP address: $line", line.contains("fd7a:115c::42"))
         }
+    }
+
+    @Test fun reconnectSummaryAggregatesConnectingNetworkCauses() {
+        val connecting = Vpn(Phase.CONNECTING)
+        val n1Unreachable = Screen(Phase.CONNECTING, code = "server_unreachable", id = FIRST_NETWORK)
+        val n2Unreachable = Screen(Phase.CONNECTING, code = "server_unreachable", id = "2")
+        val n2Plain = Screen(Phase.CONNECTING, code = null, id = "2")
+        val n2Outdated = Screen(Phase.CONNECTING, code = "version_unsupported", id = "2")
+        val n2Removed = Screen(Phase.ERROR, code = "node_removed", id = "2")
+
+        // Single network preserves exact cause behavior.
+        assertEquals(
+            ReconnectSummary(reconnecting = true, cause = R.string.server_unreachable),
+            reconnectSummary(connecting, listOf(n1Unreachable)),
+        )
+        assertEquals(
+            ReconnectSummary(reconnecting = false, cause = null),
+            reconnectSummary(connecting, listOf(n2Plain)),
+        )
+
+        // Multiple networks sharing one reconnect cause show Reconnecting and the shared cause.
+        assertEquals(
+            ReconnectSummary(reconnecting = true, cause = R.string.server_unreachable),
+            reconnectSummary(connecting, listOf(n1Unreachable, n2Unreachable)),
+        )
+        assertEquals(
+            ReconnectSummary(reconnecting = true, cause = R.string.server_unreachable),
+            reconnectSummary(connecting, listOf(n1Unreachable, n2Plain)),
+        )
+        assertEquals(
+            ReconnectSummary(reconnecting = true, cause = R.string.server_unreachable),
+            reconnectSummary(connecting, listOf(n1Unreachable, n2Removed)),
+        )
+
+        // Distinct causes still show Reconnecting without a contradictory single cause.
+        assertEquals(
+            ReconnectSummary(reconnecting = true, cause = null),
+            reconnectSummary(connecting, listOf(n1Unreachable, n2Outdated)),
+        )
+
+        // When the VPN is already connected or offline, Switchboard does not show Reconnecting.
+        assertEquals(
+            ReconnectSummary(reconnecting = false, cause = null),
+            reconnectSummary(Vpn(Phase.CONNECTED), listOf(Screen(Phase.CONNECTED, id = FIRST_NETWORK), n2Unreachable)),
+        )
+        assertEquals(
+            ReconnectSummary(reconnecting = false, cause = null),
+            reconnectSummary(Vpn(Phase.OFFLINE), listOf(n1Unreachable)),
+        )
+    }
+
+    @Test fun switchboardErrorMatchesSingleAndMultiNetworkRecovery() {
+        val removed1 = Screen(Phase.ERROR, code = "node_removed", id = FIRST_NETWORK)
+        val expired2 = Screen(Phase.ERROR, code = "node_expired", id = "2")
+        val outdated2 = Screen(Phase.ERROR, code = "version_unsupported", id = "2")
+
+        // Local problem always takes precedence.
+        assertEquals(R.string.denied, switchboardError(Vpn(Phase.CONNECTED), listOf(removed1, expired2), R.string.denied))
+
+        // Connected VPN has no Switchboard error (join errors live in JoinErrorBanner).
+        assertNull(switchboardError(Vpn(Phase.CONNECTED), listOf(Screen(Phase.CONNECTED, id = FIRST_NETWORK), Screen(Phase.CONNECTED, id = "2")), null))
+
+        // Single-network error preserves its exact failure string.
+        assertEquals(
+            R.string.removed,
+            switchboardError(Vpn(Phase.ERROR, "node_removed"), listOf(removed1), null),
+        )
+
+        // Multi-network ERROR where all failed networks require Forget directs users to per-row Forget actions.
+        assertEquals(
+            R.string.networks_require_forget,
+            switchboardError(Vpn(Phase.ERROR, "node_removed"), listOf(removed1, expired2), null),
+        )
+
+        // Multi-network ERROR with another failure cause keeps the VPN failure message.
+        assertEquals(
+            R.string.removed,
+            switchboardError(Vpn(Phase.ERROR, "node_removed"), listOf(removed1, outdated2), null),
+        )
     }
 
     @Test fun formatDiagnosticsReportIncludesAllSectionsAndOmitsSensitiveData() {

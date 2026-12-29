@@ -34,6 +34,8 @@
     <string name="forget_hint_active">这会断开 VPN 并让这台设备退出网络，之后要用需要重新加入。</string>
     <string name="aim">对准二维码</string>
     <string name="scan_not_join_qr">这不是加入二维码。请扫描 Latchet 加入二维码。</string>
+    <string name="torch_on">打开手电筒</string>
+    <string name="torch_off">关闭手电筒</string>
     <string name="invalid">这不是加入密钥。加入密钥以 latchet1 开头。</string>
     <string name="forget_failed">没能删除这台设备上保存的网络，请重试。</string>
     <string name="join_action">加入</string>
@@ -184,4 +186,7 @@
     <string name="refused_hint">这台设备上的其他网络已经在用这些名称或地址，访问它们会连到那个网络。</string>
     <string name="exit_lost">出口节点所在的网络连不上，现在上不了网。切换其他出口节点或关闭出口节点可以恢复。</string>
     <string name="exit_forgotten">出口节点所在的网络已经忘记，现在上不了网。切换其他出口节点或关闭出口节点可以恢复。</string>
+    <string name="dismiss">关闭</string>
+    <string name="forget_short">忘记</string>
+    <string name="networks_require_forget">已保存的网络都无法再连接。请在下方忘记受影响的网络，然后重新加入。</string>
 </resources>
