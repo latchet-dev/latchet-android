@@ -152,6 +152,7 @@ class Main : ComponentActivity() {
 
     override fun onStop() {
         Connection.uiVisible.value = false
+        if (!isChangingConfigurations) model.stopPing()
         super.onStop()
     }
 

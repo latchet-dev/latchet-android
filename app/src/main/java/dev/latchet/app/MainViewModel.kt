@@ -286,12 +286,6 @@ internal class MainViewModel internal constructor(
             }
             peerLive = true
             if (peerSnapshot != live) peerSnapshot = live
-            if (live.path != null && peerPing.key == active.key) {
-                val head = peerPing.probes.firstOrNull()
-                if (head != null && head.ok && head.path == null) {
-                    peerPing = peerPing.copy(probes = listOf(head.copy(path = live.path)) + peerPing.probes.drop(1))
-                }
-            }
         } else if (peerLive) {
             peerLive = false
             clearPeerProbe()
@@ -433,15 +427,16 @@ internal class MainViewModel internal constructor(
     ): Boolean = startPingWith(
         key = key,
         ping = node?.let { n -> { target -> n.ping(target, PING_TIMEOUT) } },
+        pathOf = node?.let { n -> { target -> n.status().peers.firstOrNull { it.peer.key == target }?.path } } ?: { null },
         refresh = refresh,
     )
 
     internal fun startPingWith(
         key: String,
         ping: (suspend (String) -> Unit)?,
+        pathOf: suspend (String) -> String? = { null },
         refresh: () -> Unit = {},
         wait: suspend (Long) -> Unit = { delay(it) },
-        currentPath: () -> String? = { peerSnapshot?.takeIf { it.peer.key == key }?.path },
     ): Boolean {
         if (peerPing.key != key) return false
         pingJob?.cancel()
@@ -468,28 +463,34 @@ internal class MainViewModel internal constructor(
         pingJob = scope.launch(mainDispatcher) {
             try {
                 for (index in 1..PING_COUNT) {
+                    if (pingSeq != seq || peerPing.key != key || !peerPing.open) break
                     val probe = withContext(ioDispatcher) {
                         val started = nowMs()
                         try {
                             ping(key)
                             val elapsed = (nowMs() - started).coerceAtLeast(0L)
-                            PeerPingProbe(index = index, elapsedMs = elapsed, path = currentPath())
+                            val path = try {
+                                pathOf(key)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            PeerPingProbe(index = index, elapsedMs = elapsed, path = path)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
-                            PeerPingProbe(index = index, path = currentPath(), errorRes = pingErrorMessage(e))
+                            PeerPingProbe(index = index, errorRes = pingErrorMessage(e))
                         }
                     }
                     if (pingSeq != seq || peerPing.key != key || !peerPing.open) break
                     refresh()
-                    val latestPath = currentPath() ?: probe.path
-                    val recorded = if (probe.path == null && latestPath != null) probe.copy(path = latestPath) else probe
                     peerPing = peerPing.copy(
                         sent = index,
-                        probes = listOf(recorded) + peerPing.probes,
-                        errorRes = recorded.errorRes,
+                        probes = listOf(probe) + peerPing.probes,
+                        errorRes = probe.errorRes,
                     )
-                    if (recorded.errorRes == R.string.dial_off) break
+                    if (probe.errorRes == R.string.dial_off) break
                     if (index < PING_COUNT) wait(PING_INTERVAL_MS)
                 }
             } finally {

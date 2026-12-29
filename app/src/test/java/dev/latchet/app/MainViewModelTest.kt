@@ -771,6 +771,64 @@ class MainViewModelTest {
         val peer = PeerStatus(
             peer = Peer(key = "peer-1", name = "home-server", ip6 = "fd00::1"),
             online = true,
+            path = "relay",
+            rttMs = 40L,
+        )
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { clock },
+        )
+        try {
+            model.openPeer(peer)
+            var count = 0
+            var livePath: String? = "relay"
+            val started = model.startPingWith(
+                key = "peer-1",
+                ping = {
+                    count++
+                    clock += if (count <= 2) 40L else 20L
+                    // Simulate probe 3 moving the connection to direct before async refresh completes.
+                    livePath = if (count <= 2) "relay" else "direct"
+                },
+                pathOf = {
+                    clock += 5L // Status read time must not be counted in ping elapsedMs.
+                    livePath
+                },
+                refresh = { refreshes++ },
+                wait = { ms -> waits += ms },
+            )
+            assertTrue(started)
+            assertTrue(model.peerPing.open)
+            assertFalse(model.peerPing.running)
+            assertEquals(PING_COUNT, model.peerPing.sent)
+            assertEquals(PING_COUNT, refreshes)
+            assertEquals(PING_COUNT - 1, waits.size)
+            assertTrue(waits.all { it == PING_INTERVAL_MS })
+            assertEquals(PING_COUNT, model.peerPing.probes.size)
+            // Probes are stored newest-first; probe 3 must already record "direct" despite stale snapshot.
+            assertEquals(10, model.peerPing.probes.first().index)
+            assertEquals(1, model.peerPing.probes.last().index)
+            assertEquals(
+                listOf("direct", "direct", "direct", "direct", "direct", "direct", "direct", "direct", "relay", "relay"),
+                model.peerPing.probes.map { it.path },
+            )
+            assertEquals(20L, model.peerPing.latestMs)
+            assertEquals(24L, model.peerPing.avgMs)
+            assertEquals(1f, model.peerPing.progress, 0.001f)
+            assertNull(model.peerPing.errorRes)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun peerPingKeepsProbeWhenStatusReadFailsAndDoesNotPatchRowsInSyncPeerSnapshot() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var clock = 500L
+        val peer = PeerStatus(
+            peer = Peer(key = "peer-1", name = "home-server", ip6 = "fd00::1"),
+            online = true,
             path = null,
             rttMs = null,
         )
@@ -782,38 +840,23 @@ class MainViewModelTest {
         )
         try {
             model.openPeer(peer)
-            var count = 0
-            val started = model.startPingWith(
+            var calls = 0
+            assertTrue(model.startPingWith(
                 key = "peer-1",
                 ping = {
-                    count++
-                    clock += if (count <= 2) 40L else 20L
+                    calls++
+                    clock += 15L
                 },
-                refresh = {
-                    refreshes++
-                    // Simulate idle peer discovering relay on probe 1 and upgrading to direct on probe 3.
-                    val newPath = if (count <= 2) "relay" else "direct"
-                    model.syncPeerSnapshot(listOf(peer.copy(path = newPath, rttMs = if (count <= 2) 40L else 20L)))
-                },
-                wait = { ms -> waits += ms },
-            )
-            assertTrue(started)
-            assertTrue(model.peerPing.open)
-            assertFalse(model.peerPing.running)
-            assertEquals(PING_COUNT, model.peerPing.sent)
-            assertEquals(PING_COUNT, refreshes)
-            assertEquals(PING_COUNT - 1, waits.size)
-            assertTrue(waits.all { it == PING_INTERVAL_MS })
-            assertEquals(PING_COUNT, model.peerPing.probes.size)
-            // Probes are stored newest-first.
-            assertEquals(10, model.peerPing.probes.first().index)
-            assertEquals(1, model.peerPing.probes.last().index)
-            assertEquals("direct", model.peerPing.probes.first().path)
-            assertEquals("relay", model.peerPing.probes.last().path)
-            assertEquals(20L, model.peerPing.latestMs)
-            assertEquals(24L, model.peerPing.avgMs)
-            assertEquals(1f, model.peerPing.progress, 0.001f)
-            assertNull(model.peerPing.errorRes)
+                pathOf = { throw IllegalStateException("status failed") },
+                wait = { model.stopPing() },
+            ))
+            assertEquals(1, calls)
+            assertEquals(1, model.peerPing.probes.size)
+            assertEquals(PeerPingProbe(index = 1, elapsedMs = 15L, path = null), model.peerPing.probes.first())
+
+            // Later snapshot updates must not retroactively patch recorded probe rows.
+            model.syncPeerSnapshot(listOf(peer.copy(path = "direct", rttMs = 15L)))
+            assertNull(model.peerPing.probes.first().path)
         } finally {
             scope.cancel()
         }
