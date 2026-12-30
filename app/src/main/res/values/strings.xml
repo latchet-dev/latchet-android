@@ -183,6 +183,8 @@
     <string name="clear_key">Clear</string>
     <string name="copy_dns_name">Copy DNS name</string>
     <string name="copy_address">Copy address</string>
+    <string name="copy_peer_dns_name">Copy %s DNS name</string>
+    <string name="copy_peer_address">Copy %s address</string>
     <string name="reconnect">Reconnect</string>
     <string name="back_to_devices">Back to devices</string>
     <string name="peer_disconnected_notice">VPN is off. Reconnect to see live status for this device.</string>

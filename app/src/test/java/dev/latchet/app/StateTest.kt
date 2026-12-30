@@ -62,6 +62,31 @@ class StateTest {
         assertNull(peerDnsName("build-box", "home-net", shared = true))
     }
 
+    @Test fun peerCopyTargetPrefersDnsNameAndFallsBackToIpv6() {
+        fun peer(name: String, ip6: String, shared: Boolean = false) =
+            PeerStatus(Peer(name = name, key = "k-$name", ip6 = ip6, tags = emptyList(), shared = shared), true, null, null)
+
+        assertEquals(
+            PeerCopyTarget("build-box.home-net", isDnsName = true),
+            peerCopyTarget(peer("build-box", "fd7a:115c:a1e0::2"), "home-net"),
+        )
+        assertEquals(
+            PeerCopyTarget("fd7a:115c:a1e0::2", isDnsName = false),
+            peerCopyTarget(peer("shared-db", "fd7a:115c:a1e0::2", shared = true), "home-net"),
+        )
+        assertEquals(
+            PeerCopyTarget("fd7a:115c:a1e0::2", isDnsName = false),
+            peerCopyTarget(peer("build-box", "fd7a:115c:a1e0::2"), ""),
+        )
+        assertEquals(
+            PeerCopyTarget("fd7a:115c:a1e0::2", isDnsName = false),
+            peerCopyTarget(peer("", "fd7a:115c:a1e0::2"), "home-net"),
+        )
+        assertNull(peerCopyTarget(peer("shared-db", "", shared = true), "home-net"))
+        assertNull(peerCopyTarget(peer("build-box", "   "), ""))
+        assertNull(peerCopyTarget(peer("", ""), "home-net"))
+    }
+
     @Test fun peerServiceFormattingHandlesDnsIpv6AndProtocols() {
         val ssh = PeerService(proto = "tcp", port = 22, available = true)
         val mdns = PeerService(proto = "udp", port = 5353, available = null)

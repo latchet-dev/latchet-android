@@ -556,6 +556,7 @@ class Main : ComponentActivity() {
         var confirmingId by rememberSaveable { mutableStateOf<String?>(null) }
         val error = switchboardError(vpn, networks, model.problem)
         val canAdd = networks.size < MAX_NETWORKS && !model.forgetting
+        val copy = Copier(snack)
         Scaffold(
             modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
             snackbarHost = { SnackbarHost(snack) },
@@ -634,7 +635,7 @@ class Main : ComponentActivity() {
                     item(key = "networks_end") { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
                 }
                 item { ExitNode(vpn, networks, saved.exit, snack) }
-                if (single?.phase == Phase.CONNECTED) devices(single, model.peerFilter)
+                if (single?.phase == Phase.CONNECTED) devices(single, model.peerFilter, copy)
                 if (networks.size <= 1) item { HorizontalDivider(Modifier.padding(top = 8.dp)) }
                 item {
                     ListItem(
@@ -812,6 +813,7 @@ class Main : ComponentActivity() {
         var confirming by rememberSaveable { mutableStateOf(false) }
         val label = screen.label.ifBlank { stringResource(R.string.network) }
         val saved = savedNetworks(prefs).any { it.id == screen.id }
+        val copy = Copier(snack)
         Scaffold(
             snackbarHost = { SnackbarHost(snack) },
             topBar = {
@@ -894,7 +896,7 @@ class Main : ComponentActivity() {
                         item(key = "refused_end") { HorizontalDivider(Modifier.padding(top = 8.dp)) }
                     }
                 }
-                if (screen.phase == Phase.CONNECTED) devices(screen, model.peerFilter)
+                if (screen.phase == Phase.CONNECTED) devices(screen, model.peerFilter, copy)
             }
         }
         if (confirming) ForgetDialog(label, false, { confirming = false }) { forgetNetwork(screen.id) }
@@ -1309,7 +1311,7 @@ class Main : ComponentActivity() {
         else -> R.string.online
     })
 
-    private fun LazyListScope.devices(screen: Screen, filter: PeerFilter) {
+    private fun LazyListScope.devices(screen: Screen, filter: PeerFilter, onCopy: (String) -> Unit) {
         val peers = screen.peers
         val filtered = filterPeers(peers, filter)
         item(key = "devices_header") {
@@ -1406,10 +1408,32 @@ class Main : ComponentActivity() {
             }
         } else {
             items(filtered.peers, key = { it.peer.key }) { peer ->
+                val copyTarget = peerCopyTarget(peer, screen.suffix)
                 ListItem(
                     headlineContent = { Text(peer.peer.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text(summary(peer, ::getString)) },
                     leadingContent = { Initial(peer.peer.name, peer.online) },
+                    trailingContent = copyTarget?.let { target ->
+                        {
+                            val copyLabel = if (peer.peer.name.isNotBlank()) {
+                                stringResource(
+                                    if (target.isDnsName) R.string.copy_peer_dns_name else R.string.copy_peer_address,
+                                    peer.peer.name,
+                                )
+                            } else {
+                                stringResource(
+                                    if (target.isDnsName) R.string.copy_dns_name else R.string.copy_address,
+                                )
+                            }
+                            IconButton(onClick = { onCopy(target.value) }) {
+                                Icon(
+                                    painterResource(R.drawable.ic_copy),
+                                    contentDescription = copyLabel,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    },
                     modifier = Modifier.clickable { model.openPeer(peer, screen.id) }.animateItem(),
                 )
             }
