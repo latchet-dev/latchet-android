@@ -603,8 +603,7 @@ internal data class ExitRow(
 
 /** Builds picker rows for all offered exits plus any saved pinned exit, matching selection by node key. */
 internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> = buildList {
-    val waiting = screen.phase == Phase.OFFLINE || screen.phase == Phase.STOPPING
-    val disconnected = waiting || screen.phase == Phase.ERROR
+    val disconnected = screen.idle || screen.phase == Phase.STOPPING
     if (!disconnected) {
         for (name in screen.exits) {
             val peer = exitPeer(screen, name)
@@ -614,15 +613,21 @@ internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> =
         }
     }
     if (selection is ExitSelection.Pinned && none { it.selected }) {
-        val peer = if (!disconnected) screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key } else null
+        // Traffic is held for an exit whose network dropped: that is an offline exit, not one about to start.
+        val lost = screen.exiting && screen.lost
+        val peer = if (!disconnected && !lost) {
+            screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key }
+        } else {
+            null
+        }
         add(
             ExitRow(
                 key = selection.key,
                 name = pinnedDisplayName(screen, selection),
                 peer = peer,
-                offered = false,
+                offered = lost,
                 selected = true,
-                waiting = waiting,
+                waiting = screen.phase != Phase.CONNECTED && !lost,
             ),
         )
     }
@@ -825,6 +830,39 @@ internal fun alwaysOnReportLine(vpn: Vpn): String =
 /** Whether Android lockdown is blocking ordinary internet traffic because no exit node is selected. */
 internal fun isLockdownWithoutExit(vpn: Vpn, exitSelection: ExitSelection): Boolean =
     vpn.alwaysOn && vpn.lockdown && !exitSelection.enabled
+
+internal enum class AlwaysOnAction { CHOOSE_EXIT, OPEN_VPN_SETTINGS }
+
+internal data class AlwaysOnDiagnostic(
+    val level: CheckLevel,
+    val valueRes: Int,
+    val hintRes: Int,
+    val actionLabelRes: Int,
+    val action: AlwaysOnAction,
+)
+
+/** Diagnostic check for Android Always-on VPN lockdown blocking internet traffic without an exit node. */
+internal fun alwaysOnDiagnostic(vpn: Vpn, networks: List<Screen>, exit: ExitChoice): AlwaysOnDiagnostic? {
+    if (!isLockdownWithoutExit(vpn, exit.selection)) return null
+    val hasOfferedExit = networks.any { it.active && it.exits.isNotEmpty() }
+    return if (hasOfferedExit) {
+        AlwaysOnDiagnostic(
+            level = CheckLevel.FAIL,
+            valueRes = R.string.always_on_lockdown,
+            hintRes = R.string.always_on_lockdown_no_exit,
+            actionLabelRes = R.string.always_on_choose_exit,
+            action = AlwaysOnAction.CHOOSE_EXIT,
+        )
+    } else {
+        AlwaysOnDiagnostic(
+            level = CheckLevel.FAIL,
+            valueRes = R.string.always_on_lockdown,
+            hintRes = R.string.always_on_lockdown_no_exit_settings,
+            actionLabelRes = R.string.open_settings,
+            action = AlwaysOnAction.OPEN_VPN_SETTINGS,
+        )
+    }
+}
 
 /** Supporting text resource for the Always-on VPN row on the Status screen. */
 internal fun alwaysOnStatusRes(vpn: Vpn, exitSelection: ExitSelection = ExitSelection.None): Int = when {

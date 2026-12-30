@@ -1163,8 +1163,8 @@ class StateTest {
         val onlinePeer2 = PeerStatus(Peer(name = "home-gw", key = key2, ip6 = "", tags = emptyList()), true, "direct", 18)
 
         for (phase in Phase.entries) {
-            val waiting = phase == Phase.OFFLINE || phase == Phase.STOPPING
-            val disconnected = waiting || phase == Phase.ERROR
+            val waiting = phase != Phase.CONNECTED
+            val disconnected = phase != Phase.CONNECTED && phase != Phase.CONNECTING
 
             // With no offered exits: None/Auto have no rows, Pinned keeps its saved row.
             val emptyScreen = Screen(phase = phase, exits = emptyList())
@@ -1205,7 +1205,7 @@ class StateTest {
             val populatedRows = exitRows(populatedScreen, pinned)
             if (disconnected) {
                 assertEquals("Disconnected hides stale exits in $phase", 1, populatedRows.size)
-                assertEquals(waiting, populatedRows.single().waiting)
+                assertTrue(populatedRows.single().waiting)
                 assertFalse(populatedRows.single().offered)
             } else {
                 assertEquals("Active phase keeps offered exits in $phase", 2, populatedRows.size)
@@ -1223,6 +1223,56 @@ class StateTest {
                     ),
                 )
             }
+        }
+
+        // While CONNECTING with other exits offered (without the pinned exit),
+        // the pinned fallback row still reports waiting = true rather than withdrawn.
+        val connectingOtherExits = Screen(
+            phase = Phase.CONNECTING,
+            exits = listOf("home-gw"),
+            peers = listOf(onlinePeer1, onlinePeer2),
+        )
+        val connectingRows = exitRows(connectingOtherExits, pinned)
+        assertEquals(2, connectingRows.size)
+        assertEquals("home-gw", connectingRows[0].name)
+        assertTrue(connectingRows[0].offered)
+        assertFalse(connectingRows[0].selected)
+        assertFalse(connectingRows[0].waiting)
+        assertEquals("office-gw", connectingRows[1].name)
+        assertFalse(connectingRows[1].offered)
+        assertTrue(connectingRows[1].selected)
+        assertTrue(connectingRows[1].waiting)
+        assertEquals(
+            "Takes effect once connected",
+            exitRowSubtitle(
+                offered = connectingRows[1].offered,
+                peer = connectingRows[1].peer,
+                peerSummary = { "Direct · ${it.rttMs} ms" },
+                withdrawn = { "No longer an exit node" },
+                offline = { "Offline" },
+                waiting = connectingRows[1].waiting,
+                waitingText = { "Takes effect once connected" },
+            ),
+        )
+    }
+
+    @Test fun pinnedExitOfALostNetworkIsOfflineNotWaiting() {
+        val pinned = ExitSelection.Pinned("aa".repeat(32), "office-gw")
+        for (phase in listOf(Phase.CONNECTING, Phase.ERROR)) {
+            val row = exitRows(Screen(phase = phase, exiting = true, lost = true), pinned).single()
+            assertTrue(row.selected)
+            assertEquals(
+                "Offline",
+                exitRowSubtitle(
+                    offered = row.offered,
+                    peer = row.peer,
+                    peerSummary = { "Direct" },
+                    withdrawn = { "No longer an exit node" },
+                    offline = { "Offline" },
+                    waiting = row.waiting,
+                    waitingText = { "Takes effect once connected" },
+                ),
+            )
         }
     }
 
@@ -1736,6 +1786,55 @@ class StateTest {
         assertFalse(isLockdownWithoutExit(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
         assertEquals(R.string.always_on_unenrolled, alwaysOnStatusRes(Vpn(phase = Phase.ERROR, code = UNENROLLED), ExitSelection.None))
         assertEquals(R.string.always_on_unenrolled, failure(UNENROLLED))
+    }
+
+    @Test fun alwaysOnDiagnosticFlagsLockdownWithoutExitAndPicksRecoveryAction() {
+        val lockdown = Vpn(phase = Phase.CONNECTED, alwaysOn = true, lockdown = true)
+        val noLockdown = Vpn(phase = Phase.CONNECTED, alwaysOn = true, lockdown = false)
+        val lockdownNotAlwaysOn = Vpn(phase = Phase.CONNECTED, alwaysOn = false, lockdown = true)
+        val withExit = Screen(Phase.CONNECTED, exits = listOf("home-gw"))
+        val connectingWithExit = Screen(Phase.CONNECTING, exits = listOf("home-gw"))
+        val withoutExit = Screen(Phase.CONNECTED, exits = emptyList())
+        val offlineWithExit = Screen(Phase.OFFLINE, exits = listOf("home-gw"))
+        val pinned = ExitChoice(selection = ExitSelection.Pinned("aa".repeat(32), "home-gw"))
+
+        assertEquals(
+            AlwaysOnDiagnostic(
+                level = CheckLevel.FAIL,
+                valueRes = R.string.always_on_lockdown,
+                hintRes = R.string.always_on_lockdown_no_exit,
+                actionLabelRes = R.string.always_on_choose_exit,
+                action = AlwaysOnAction.CHOOSE_EXIT,
+            ),
+            alwaysOnDiagnostic(lockdown, listOf(withoutExit, withExit), ExitChoice()),
+        )
+        assertEquals(
+            AlwaysOnAction.CHOOSE_EXIT,
+            alwaysOnDiagnostic(lockdown, listOf(connectingWithExit), ExitChoice())?.action,
+        )
+        assertEquals(
+            AlwaysOnDiagnostic(
+                level = CheckLevel.FAIL,
+                valueRes = R.string.always_on_lockdown,
+                hintRes = R.string.always_on_lockdown_no_exit_settings,
+                actionLabelRes = R.string.open_settings,
+                action = AlwaysOnAction.OPEN_VPN_SETTINGS,
+            ),
+            alwaysOnDiagnostic(lockdown, listOf(withoutExit), ExitChoice()),
+        )
+        assertEquals(
+            AlwaysOnAction.OPEN_VPN_SETTINGS,
+            alwaysOnDiagnostic(lockdown, emptyList(), ExitChoice())?.action,
+        )
+        assertEquals(
+            AlwaysOnAction.OPEN_VPN_SETTINGS,
+            alwaysOnDiagnostic(lockdown, listOf(offlineWithExit), ExitChoice())?.action,
+        )
+        assertNull(alwaysOnDiagnostic(lockdown, listOf(withExit), ExitChoice(selection = ExitSelection.Auto)))
+        assertNull(alwaysOnDiagnostic(lockdown, listOf(withExit), pinned))
+        assertNull(alwaysOnDiagnostic(noLockdown, listOf(withExit), ExitChoice()))
+        assertNull(alwaysOnDiagnostic(lockdownNotAlwaysOn, listOf(withExit), ExitChoice()))
+        assertNull(alwaysOnDiagnostic(Vpn(), listOf(withExit), ExitChoice()))
     }
 
     @Test fun tileClickActionRequiresConfirmationWhenLockdownIsActive() {
