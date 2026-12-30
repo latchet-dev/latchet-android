@@ -75,6 +75,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -436,8 +437,11 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun Glyph(id: Int, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) =
-        Icon(painterResource(id), null, tint = tint)
+    private fun Glyph(
+        id: Int,
+        tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier: Modifier = Modifier,
+    ) = Icon(painterResource(id), null, tint = tint, modifier = modifier)
 
     @Composable
     private fun Start(vpn: Vpn) {
@@ -1454,6 +1458,9 @@ class Main : ComponentActivity() {
         val active = probeState.key == key
         val port = if (active) probeState.port else ""
         val testing = active && probeState.testing
+        val testingServicePort = if (active) probeState.testingServicePort else null
+        val serviceOutcomes = if (active) probeState.serviceOutcomes else emptyMap()
+        val anyTesting = active && probeState.anyTesting
         val outcome = if (active) probeState.outcome else null
         val pingState = model.peerPing
         val keyboard = LocalSoftwareKeyboardController.current
@@ -1606,7 +1613,9 @@ class Main : ComponentActivity() {
                             dnsName = shownDnsName,
                             ip6 = shownPeer.peer.ip6,
                             canTest = canTestService,
-                            testing = testing,
+                            testingServicePort = testingServicePort,
+                            serviceOutcomes = serviceOutcomes,
+                            anyTesting = anyTesting,
                             onCopy = copy,
                             onTest = runService,
                         )
@@ -1622,13 +1631,13 @@ class Main : ComponentActivity() {
                             placeholder = { Text(stringResource(R.string.port_example)) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(onGo = { if (port.isNotEmpty() && !testing) run() }),
+                            keyboardActions = KeyboardActions(onGo = { if (port.isNotEmpty() && !anyTesting) run() }),
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(12.dp))
                         Button(
                             onClick = run,
-                            enabled = port.isNotEmpty() && !testing,
+                            enabled = port.isNotEmpty() && !anyTesting,
                             modifier = Modifier.padding(top = 8.dp).height(48.dp),
                         ) { Text(stringResource(R.string.test)) }
                     }
@@ -1854,7 +1863,9 @@ class Main : ComponentActivity() {
         dnsName: String?,
         ip6: String,
         canTest: Boolean,
-        testing: Boolean,
+        testingServicePort: Int?,
+        serviceOutcomes: Map<Int, ProbeOutcome>,
+        anyTesting: Boolean,
         onCopy: (String) -> Unit,
         onTest: (Int) -> Unit,
     ) {
@@ -1871,6 +1882,8 @@ class Main : ComponentActivity() {
                     val label = peerServiceLabel(service)
                     val endpoint = peerServiceEndpoint(dnsName, ip6, service.port)
                     val isTcp = isTcpService(service)
+                    val isTestingThis = isTcp && service.port == testingServicePort
+                    val serviceOutcome = if (isTcp) serviceOutcomes[service.port] else null
                     val udpLabel = stringResource(R.string.service_udp)
                     val subtitle = when {
                         endpoint != null && !isTcp -> "$endpoint · $udpLabel"
@@ -1880,7 +1893,7 @@ class Main : ComponentActivity() {
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = if (serviceOutcome != null) Alignment.Top else Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -1908,24 +1921,72 @@ class Main : ComponentActivity() {
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
-                        }
-                        if (endpoint != null) {
-                            IconButton(onClick = { onCopy(endpoint) }) {
-                                Icon(
-                                    painterResource(R.drawable.ic_copy),
-                                    contentDescription = stringResource(R.string.copy_service_endpoint, label),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            if (serviceOutcome != null) {
+                                val outcomeColor = if (serviceOutcome.good) okColor else MaterialTheme.colorScheme.error
+                                Row(
+                                    modifier = Modifier.padding(top = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Glyph(
+                                        id = if (serviceOutcome.good) R.drawable.ic_pass else R.drawable.ic_fail,
+                                        tint = outcomeColor,
+                                        modifier = Modifier.padding(top = 1.dp).size(16.dp),
+                                    )
+                                    Text(
+                                        text = probeOutcomeText(serviceOutcome),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = outcomeColor,
+                                    )
+                                }
                             }
                         }
-                        if (isTcp) {
-                            FilledTonalButton(
-                                onClick = { onTest(service.port) },
-                                enabled = canTest && !testing,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            ) {
-                                Text(stringResource(R.string.test))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (endpoint != null) {
+                                IconButton(onClick = { onCopy(endpoint) }) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_copy),
+                                        contentDescription = stringResource(R.string.copy_service_endpoint, label),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (isTcp) {
+                                FilledTonalButton(
+                                    onClick = { onTest(service.port) },
+                                    enabled = canTest && !anyTesting,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = if (isTestingThis) {
+                                        ButtonDefaults.filledTonalButtonColors(
+                                            disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                            disabledContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                    } else {
+                                        ButtonDefaults.filledTonalButtonColors()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            stringResource(R.string.test),
+                                            modifier = if (isTestingThis) {
+                                                Modifier.alpha(0f).clearAndSetSemantics {}
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        if (isTestingThis) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

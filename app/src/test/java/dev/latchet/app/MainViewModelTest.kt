@@ -233,7 +233,7 @@ class MainViewModelTest {
         }
     }
 
-    @Test fun testServicePortPopulatesPortAndRunsProbeImmediately() = runBlocking {
+    @Test fun testServicePortRecordsPerServiceOutcomesWithoutOverwritingManualPort() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         var clock = 500L
         var dialedTarget: String? = null
@@ -246,28 +246,153 @@ class MainViewModelTest {
         )
         try {
             model.go(Route.Peer("peer-1"))
+            model.updatePort("peer-1", "8080")
 
             // Non-active peer key is ignored.
             assertFalse(model.testServicePortWith("peer-other", 443) { _, _ -> })
-            assertEquals("", model.peerProbe.port)
+            assertEquals("8080", model.peerProbe.port)
+            assertTrue(model.peerProbe.serviceOutcomes.isEmpty())
 
-            // Null dial (VPN off) populates port and reports dial_off.
+            // Null dial (VPN off) reports dial_off on the tapped service port without touching manual port or outcome.
             assertFalse(model.testServicePortWith("peer-1", 443, null))
-            assertEquals("443", model.peerProbe.port)
-            assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.outcome)
-            assertFalse(model.peerProbe.testing)
+            assertEquals("8080", model.peerProbe.port)
+            assertNull(model.peerProbe.outcome)
+            assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.serviceOutcomes[443])
+            assertNull(model.peerProbe.testingServicePort)
+            assertFalse(model.peerProbe.anyTesting)
 
-            // Valid dial populates port, runs immediately, and records reachability.
+            // Valid dial runs immediately, preserves manual port, and records per-service reachability.
             assertTrue(model.testServicePortWith("peer-1", 22) { target, port ->
                 dialedTarget = target
                 dialedPort = port
                 clock += 14L
             })
-            assertEquals("22", model.peerProbe.port)
+            assertEquals("8080", model.peerProbe.port)
+            assertNull(model.peerProbe.outcome)
             assertEquals("peer-1", dialedTarget)
             assertEquals(22, dialedPort)
+            assertNull(model.peerProbe.testingServicePort)
+            assertFalse(model.peerProbe.anyTesting)
+            assertEquals(ProbeOutcome.Reachable(22, 14L), model.peerProbe.serviceOutcomes[22])
+            // Previous outcome on another service port is retained.
+            assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.serviceOutcomes[443])
+
+            // Testing a second service retains the first service's outcome and records its own error.
+            assertTrue(model.testServicePortWith("peer-1", 3000) { _, _ ->
+                throw LatchetException(1, "service_unavailable", "refused", "")
+            })
+            assertEquals(ProbeOutcome.Reachable(22, 14L), model.peerProbe.serviceOutcomes[22])
+            assertEquals(ProbeOutcome.Message(R.string.dial_unavailable), model.peerProbe.serviceOutcomes[3000])
+            assertEquals("8080", model.peerProbe.port)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun concurrentServiceAndManualProbesAreBlockedWhileAnyTesting() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val serviceStarted = CompletableDeferred<Unit>()
+        val finishService = CompletableDeferred<Unit>()
+        val manualStarted = CompletableDeferred<Unit>()
+        val finishManual = CompletableDeferred<Unit>()
+        var clock = 100L
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Default,
+            nowMs = { clock },
+        )
+        try {
+            model.go(Route.Peer("peer-1"))
+            model.updatePort("peer-1", "8080")
+
+            // Start an in-flight service probe on port 443.
+            assertTrue(model.testServicePortWith("peer-1", 443) { _, _ ->
+                serviceStarted.complete(Unit)
+                finishService.await()
+                clock += 25L
+            })
+            withTimeout(2000) { serviceStarted.await() }
+            assertEquals(443, model.peerProbe.testingServicePort)
             assertFalse(model.peerProbe.testing)
-            assertEquals(ProbeOutcome.Reachable(22, 14L), model.peerProbe.outcome)
+            assertTrue(model.peerProbe.anyTesting)
+
+            // Another service probe and a manual probe are both blocked while service probe is in flight.
+            assertFalse(model.testServicePortWith("peer-1", 22) { _, _ -> })
+            assertFalse(model.startProbeWith("peer-1") { _, _ -> })
+
+            finishService.complete(Unit)
+            withTimeout(2000) {
+                while (model.peerProbe.anyTesting) kotlinx.coroutines.delay(5)
+            }
+            assertNull(model.peerProbe.testingServicePort)
+            assertEquals(ProbeOutcome.Reachable(443, 25L), model.peerProbe.serviceOutcomes[443])
+
+            // Start an in-flight manual probe on port 8080.
+            assertTrue(model.startProbeWith("peer-1") { _, _ ->
+                manualStarted.complete(Unit)
+                finishManual.await()
+                clock += 10L
+            })
+            withTimeout(2000) { manualStarted.await() }
+            assertTrue(model.peerProbe.testing)
+            assertNull(model.peerProbe.testingServicePort)
+            assertTrue(model.peerProbe.anyTesting)
+
+            // Service probe is blocked while manual probe is in flight.
+            assertFalse(model.testServicePortWith("peer-1", 22) { _, _ -> })
+
+            finishManual.complete(Unit)
+            withTimeout(2000) {
+                while (model.peerProbe.anyTesting) kotlinx.coroutines.delay(5)
+            }
+            assertEquals(ProbeOutcome.Reachable(8080, 10L), model.peerProbe.outcome)
+            assertEquals(ProbeOutcome.Reachable(443, 25L), model.peerProbe.serviceOutcomes[443])
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun serviceProbeStateResetsOnDisconnectReconnectAndPeerChange() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var clock = 200L
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { clock },
+        )
+        val peer = PeerStatus(
+            peer = Peer(key = "peer-1", name = "build-box", ip6 = "fd00::1"),
+            online = true,
+            path = "direct",
+            rttMs = 14L,
+        )
+        try {
+            model.openPeer(peer)
+            model.updatePort("peer-1", "9000")
+            assertTrue(model.testServicePortWith("peer-1", 22) { _, _ -> clock += 12L })
+            assertEquals(ProbeOutcome.Reachable(22, 12L), model.peerProbe.serviceOutcomes[22])
+
+            // Disconnect clears serviceOutcomes while preserving manual port input.
+            model.syncPeerSnapshot(emptyList())
+            assertTrue(model.peerProbe.serviceOutcomes.isEmpty())
+            assertNull(model.peerProbe.testingServicePort)
+            assertEquals("9000", model.peerProbe.port)
+
+            // Tapping a service while disconnected records dial_off on that port.
+            assertFalse(model.testServicePortWith("peer-1", 443, null))
+            assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.serviceOutcomes[443])
+
+            // Peer returning live clears stale dial_off from serviceOutcomes.
+            model.syncPeerSnapshot(listOf(peer))
+            assertTrue(model.peerProbe.serviceOutcomes.isEmpty())
+
+            // Switching to another peer or leaving Route.Peer resets service probe state.
+            assertTrue(model.testServicePortWith("peer-1", 22) { _, _ -> clock += 8L })
+            assertEquals(ProbeOutcome.Reachable(22, 8L), model.peerProbe.serviceOutcomes[22])
+            model.go(Route.Peer("peer-2"))
+            assertEquals(PeerProbeState(key = "peer-2"), model.peerProbe)
         } finally {
             scope.cancel()
         }
