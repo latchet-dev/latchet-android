@@ -603,8 +603,7 @@ internal data class ExitRow(
 
 /** Builds picker rows for all offered exits plus any saved pinned exit, matching selection by node key. */
 internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> = buildList {
-    val waiting = screen.phase == Phase.OFFLINE || screen.phase == Phase.STOPPING
-    val disconnected = waiting || screen.phase == Phase.ERROR
+    val disconnected = screen.idle || screen.phase == Phase.STOPPING
     if (!disconnected) {
         for (name in screen.exits) {
             val peer = exitPeer(screen, name)
@@ -622,7 +621,7 @@ internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> =
                 peer = peer,
                 offered = false,
                 selected = true,
-                waiting = waiting,
+                waiting = screen.phase != Phase.CONNECTED,
             ),
         )
     }
