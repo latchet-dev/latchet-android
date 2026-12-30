@@ -1738,6 +1738,55 @@ class StateTest {
         assertEquals(R.string.always_on_unenrolled, failure(UNENROLLED))
     }
 
+    @Test fun alwaysOnDiagnosticFlagsLockdownWithoutExitAndPicksRecoveryAction() {
+        val lockdown = Vpn(phase = Phase.CONNECTED, alwaysOn = true, lockdown = true)
+        val noLockdown = Vpn(phase = Phase.CONNECTED, alwaysOn = true, lockdown = false)
+        val lockdownNotAlwaysOn = Vpn(phase = Phase.CONNECTED, alwaysOn = false, lockdown = true)
+        val withExit = Screen(Phase.CONNECTED, exits = listOf("home-gw"))
+        val connectingWithExit = Screen(Phase.CONNECTING, exits = listOf("home-gw"))
+        val withoutExit = Screen(Phase.CONNECTED, exits = emptyList())
+        val offlineWithExit = Screen(Phase.OFFLINE, exits = listOf("home-gw"))
+        val pinned = ExitChoice(selection = ExitSelection.Pinned("aa".repeat(32), "home-gw"))
+
+        assertEquals(
+            AlwaysOnDiagnostic(
+                level = CheckLevel.FAIL,
+                valueRes = R.string.always_on_lockdown,
+                hintRes = R.string.always_on_lockdown_no_exit,
+                actionLabelRes = R.string.always_on_choose_exit,
+                action = AlwaysOnAction.CHOOSE_EXIT,
+            ),
+            alwaysOnDiagnostic(lockdown, listOf(withoutExit, withExit), ExitChoice()),
+        )
+        assertEquals(
+            AlwaysOnAction.CHOOSE_EXIT,
+            alwaysOnDiagnostic(lockdown, listOf(connectingWithExit), ExitChoice())?.action,
+        )
+        assertEquals(
+            AlwaysOnDiagnostic(
+                level = CheckLevel.FAIL,
+                valueRes = R.string.always_on_lockdown,
+                hintRes = R.string.always_on_lockdown_no_exit_settings,
+                actionLabelRes = R.string.open_settings,
+                action = AlwaysOnAction.OPEN_VPN_SETTINGS,
+            ),
+            alwaysOnDiagnostic(lockdown, listOf(withoutExit), ExitChoice()),
+        )
+        assertEquals(
+            AlwaysOnAction.OPEN_VPN_SETTINGS,
+            alwaysOnDiagnostic(lockdown, emptyList(), ExitChoice())?.action,
+        )
+        assertEquals(
+            AlwaysOnAction.OPEN_VPN_SETTINGS,
+            alwaysOnDiagnostic(lockdown, listOf(offlineWithExit), ExitChoice())?.action,
+        )
+        assertNull(alwaysOnDiagnostic(lockdown, listOf(withExit), ExitChoice(selection = ExitSelection.Auto)))
+        assertNull(alwaysOnDiagnostic(lockdown, listOf(withExit), pinned))
+        assertNull(alwaysOnDiagnostic(noLockdown, listOf(withExit), ExitChoice()))
+        assertNull(alwaysOnDiagnostic(lockdownNotAlwaysOn, listOf(withExit), ExitChoice()))
+        assertNull(alwaysOnDiagnostic(Vpn(), listOf(withExit), ExitChoice()))
+    }
+
     @Test fun tileClickActionRequiresConfirmationWhenLockdownIsActive() {
         val connected = Vpn(phase = Phase.CONNECTED, alwaysOn = true, lockdown = true)
         val connecting = Vpn(phase = Phase.CONNECTING, alwaysOn = true, lockdown = true)

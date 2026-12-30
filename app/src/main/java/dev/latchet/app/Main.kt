@@ -2096,6 +2096,7 @@ class Main : ComponentActivity() {
         val shown = networks.ifEmpty { listOf(Screen(vpn.phase, code = vpn.code)) }
         val exitScreen = exitScreen(networks, exit)
         val exitCheck = exitScreen?.let { exitDiagnostic(it, exit.on(it.id)) }
+        val alwaysOnCheck = alwaysOnDiagnostic(vpn, networks, exit)
         val version = Regex("""\d+\.\d+\.\d+\S*""").find(Latchet.version)?.value ?: Latchet.version
         Scaffold(snackbarHost = { SnackbarHost(snack) }, topBar = { Bar(stringResource(R.string.diagnose), { go(Route.Home) }) }) { padding ->
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
@@ -2182,6 +2183,23 @@ class Main : ComponentActivity() {
                             onAction = if (check.canTurnOff) {
                                 { chooseExit(ExitChoice()) }
                             } else null,
+                        )
+                    }
+                }
+                alwaysOnCheck?.let { check ->
+                    item {
+                        Check(
+                            level = check.level,
+                            label = stringResource(R.string.always_on_vpn),
+                            value = stringResource(check.valueRes),
+                            hint = stringResource(check.hintRes),
+                            actionLabel = check.actionLabelRes,
+                            onAction = when (check.action) {
+                                AlwaysOnAction.CHOOSE_EXIT -> {
+                                    { go(Route.ExitNode) }
+                                }
+                                AlwaysOnAction.OPEN_VPN_SETTINGS -> ::openVpnSettings
+                            },
                         )
                     }
                 }
