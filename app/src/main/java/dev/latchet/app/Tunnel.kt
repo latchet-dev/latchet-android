@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -105,6 +106,66 @@ internal fun retryPause(failures: Int, code: String?): Long =
 internal fun rebuildWait(ageMs: Long, refused: Boolean, repeats: Int): Long {
     val spacing = (REBUILD_MS shl (repeats - 3).coerceIn(0, 10)).coerceAtMost(REBUILD_LONGEST_MS)
     return ((if (refused) REFUSED_MS else spacing) - ageMs).coerceAtLeast(0)
+}
+
+/**
+ * Computes the network metadata to persist for a running member and writes it only when changed,
+ * avoiding repeated SharedPreferences scans on steady-state status ticks.
+ */
+internal fun saveMemberMetadata(
+    prefs: SharedPreferences,
+    id: String,
+    before: SavedNetwork?,
+    pendingNetwork: String?,
+    status: Status,
+): SavedNetwork {
+    // A server that keeps no panel name leaves the one browser approval gave, if any.
+    val label = status.network?.name ?: before?.displayName ?: pendingNetwork
+    val suffix = status.network?.suffix ?: before?.suffix
+    val now = SavedNetwork(id, status.name, label, suffix)
+    if (now != before) saveNetwork(prefs, now)
+    return now
+}
+
+/** Keeps the name of the chosen router current for when it is gone, returning the effective choice. */
+internal fun refreshPinnedExitName(prefs: SharedPreferences, vpn: Vpn, choice: ExitChoice): ExitChoice {
+    val pinned = choice.selection as? ExitSelection.Pinned ?: return choice
+    val screen = vpn.networks.firstOrNull { it.id == choice.network } ?: return choice
+    val name = pinnedDisplayName(screen, pinned)
+    if (name == pinned.name) return choice
+    prefs.edit().putString(PREF_EXIT_NAME, name).apply()
+    return choice.copy(selection = pinned.copy(name = name))
+}
+
+/**
+ * Samples Binder IPC flags and exit preferences outside [lock], then snapshots in-memory state and
+ * enqueues the main-thread delivery under [lock] to preserve monotonic publish ordering.
+ */
+internal fun publishGroupState(
+    lock: Any,
+    isEstablished: () -> Boolean,
+    readAlwaysOn: () -> Boolean,
+    readLockdown: () -> Boolean,
+    readChoice: () -> ExitChoice,
+    updateSessionFlags: (alwaysOn: Boolean, lockdown: Boolean) -> Unit,
+    snapshotVpn: (ExitChoice) -> Vpn,
+    enqueueMain: (() -> Unit) -> Unit,
+    onMain: (Vpn, ExitChoice) -> Unit,
+) {
+    val sampledFlags = isEstablished()
+    val sampledAlwaysOn = if (sampledFlags) readAlwaysOn() else false
+    val sampledLockdown = if (sampledFlags) readLockdown() else false
+    val choice = readChoice()
+    // Posted under the lock too: an older state must not come after a newer one.
+    synchronized(lock) {
+        if (sampledFlags && isEstablished()) {
+            updateSessionFlags(sampledAlwaysOn, sampledLockdown)
+        }
+        val vpn = snapshotVpn(choice)
+        enqueueMain {
+            onMain(vpn, choice)
+        }
+    }
 }
 
 /**
@@ -263,7 +324,11 @@ class Tunnel : VpnService() {
     }
 
     /** A network on the VPN, or one that is trying to get there. */
-    private class Member(val id: String, val pending: PendingJoin?) {
+    private class Member(
+        val id: String,
+        val pending: PendingJoin?,
+        @Volatile var saved: SavedNetwork? = null,
+    ) {
         var node: Node? = null
         /** The interface was asked for once with what only a running node knows. */
         var shown = false
@@ -289,7 +354,9 @@ class Tunnel : VpnService() {
         private val prefs = networkPrefs()
         private val lock = Any()
         private val members: MutableList<Member> = savedNetworks(prefs).filter { it.id !in Starting.leaving }
-            .map { saved -> Member(saved.id, null).apply { label = memberLabel(saved.displayName, saved.suffix) } }.toMutableList()
+            .map { saved ->
+                Member(saved.id, null, saved = saved).apply { label = memberLabel(saved.displayName, saved.suffix) }
+            }.toMutableList()
         private val joins = Channel<PendingJoin>(Channel.UNLIMITED)
         /** Completes once a network is on the interface, or fails when none can be. */
         private val started = CompletableDeferred<Unit>()
@@ -587,12 +654,9 @@ class Tunnel : VpnService() {
         }
 
         private fun save(member: Member, status: Status) {
-            val before = savedNetworks(prefs).firstOrNull { it.id == member.id }
-            // A server that keeps no panel name leaves the one browser approval gave, if any.
-            val label = status.network?.name ?: before?.displayName ?: member.pending?.network
-            val suffix = status.network?.suffix ?: before?.suffix
-            val now = SavedNetwork(member.id, status.name, label, suffix)
-            if (now != before) saveNetwork(prefs, now)
+            val before = member.saved
+            val now = saveMemberMetadata(prefs, member.id, before, member.pending?.network, status)
+            if (now != before) member.saved = now
             synchronized(lock) { member.label = memberLabel(now.displayName, now.suffix) }
         }
 
@@ -686,23 +750,30 @@ class Tunnel : VpnService() {
         }
 
         fun publish() {
-            // Posted under the lock too: an older state must not come after a newer one.
-            synchronized(lock) {
-                if (established) {
-                    alwaysOnSession = isAlwaysOn
-                    lockdownSession = isLockdownEnabled
-                }
-                val choice = readExitChoice(prefs)
-                val networks = members.map { screen(it, choice) }
-                val phase = if (ended != null) Phase.ERROR else overallPhase(networks)
-                val vpn = Vpn(phase, ended?.code, networks, alwaysOn = alwaysOnSession, lockdown = lockdownSession)
-                mainExecutor.execute {
-                    if (group !== this || Connection.vpn.value.phase == Phase.STOPPING) return@execute
-                    Connection.vpn.value = vpn
-                    refreshPinnedName(vpn, choice)
-                    updateNotification(vpn, readExitChoice(prefs))
-                }
-            }
+            publishGroupState(
+                lock = lock,
+                isEstablished = { established },
+                readAlwaysOn = { isAlwaysOn },
+                readLockdown = { isLockdownEnabled },
+                readChoice = { readExitChoice(prefs) },
+                updateSessionFlags = { alwaysOn, lockdown ->
+                    alwaysOnSession = alwaysOn
+                    lockdownSession = lockdown
+                },
+                snapshotVpn = { choice ->
+                    val networks = members.map { screen(it, choice) }
+                    val phase = if (ended != null) Phase.ERROR else overallPhase(networks)
+                    Vpn(phase, ended?.code, networks, alwaysOn = alwaysOnSession, lockdown = lockdownSession)
+                },
+                enqueueMain = { task -> mainExecutor.execute(task) },
+                onMain = { vpn, choice ->
+                    if (group === this && Connection.vpn.value.phase != Phase.STOPPING) {
+                        Connection.vpn.value = vpn
+                        val updatedChoice = refreshPinnedName(vpn, choice)
+                        updateNotification(vpn, updatedChoice)
+                    }
+                },
+            )
         }
 
         private fun screen(member: Member, choice: ExitChoice): Screen {
@@ -729,12 +800,8 @@ class Tunnel : VpnService() {
         }
 
         /** Keeps the name of the chosen router current for when it is gone. */
-        private fun refreshPinnedName(vpn: Vpn, choice: ExitChoice) {
-            val pinned = choice.selection as? ExitSelection.Pinned ?: return
-            val screen = vpn.networks.firstOrNull { it.id == choice.network } ?: return
-            val name = pinnedDisplayName(screen, pinned)
-            if (name != pinned.name) prefs.edit().putString(PREF_EXIT_NAME, name).apply()
-        }
+        private fun refreshPinnedName(vpn: Vpn, choice: ExitChoice): ExitChoice =
+            refreshPinnedExitName(prefs, vpn, choice)
 
         private fun postNotification(state: NotificationState) {
             notifyIfPermitted(
