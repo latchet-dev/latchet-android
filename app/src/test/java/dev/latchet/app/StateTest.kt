@@ -1163,8 +1163,8 @@ class StateTest {
         val onlinePeer2 = PeerStatus(Peer(name = "home-gw", key = key2, ip6 = "", tags = emptyList()), true, "direct", 18)
 
         for (phase in Phase.entries) {
-            val waiting = phase == Phase.OFFLINE || phase == Phase.STOPPING
-            val disconnected = waiting || phase == Phase.ERROR
+            val waiting = phase != Phase.CONNECTED
+            val disconnected = phase != Phase.CONNECTED && phase != Phase.CONNECTING
 
             // With no offered exits: None/Auto have no rows, Pinned keeps its saved row.
             val emptyScreen = Screen(phase = phase, exits = emptyList())
@@ -1205,7 +1205,7 @@ class StateTest {
             val populatedRows = exitRows(populatedScreen, pinned)
             if (disconnected) {
                 assertEquals("Disconnected hides stale exits in $phase", 1, populatedRows.size)
-                assertEquals(waiting, populatedRows.single().waiting)
+                assertTrue(populatedRows.single().waiting)
                 assertFalse(populatedRows.single().offered)
             } else {
                 assertEquals("Active phase keeps offered exits in $phase", 2, populatedRows.size)
@@ -1224,6 +1224,36 @@ class StateTest {
                 )
             }
         }
+
+        // While CONNECTING with other exits offered (without the pinned exit),
+        // the pinned fallback row still reports waiting = true rather than withdrawn.
+        val connectingOtherExits = Screen(
+            phase = Phase.CONNECTING,
+            exits = listOf("home-gw"),
+            peers = listOf(onlinePeer1, onlinePeer2),
+        )
+        val connectingRows = exitRows(connectingOtherExits, pinned)
+        assertEquals(2, connectingRows.size)
+        assertEquals("home-gw", connectingRows[0].name)
+        assertTrue(connectingRows[0].offered)
+        assertFalse(connectingRows[0].selected)
+        assertFalse(connectingRows[0].waiting)
+        assertEquals("office-gw", connectingRows[1].name)
+        assertFalse(connectingRows[1].offered)
+        assertTrue(connectingRows[1].selected)
+        assertTrue(connectingRows[1].waiting)
+        assertEquals(
+            "Takes effect once connected",
+            exitRowSubtitle(
+                offered = connectingRows[1].offered,
+                peer = connectingRows[1].peer,
+                peerSummary = { "Direct · ${it.rttMs} ms" },
+                withdrawn = { "No longer an exit node" },
+                offline = { "Offline" },
+                waiting = connectingRows[1].waiting,
+                waitingText = { "Takes effect once connected" },
+            ),
+        )
     }
 
     @Test fun withdrawnExitDoesNotShowDirectLatencySubtitle() {
