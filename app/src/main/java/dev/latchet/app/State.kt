@@ -204,6 +204,8 @@ internal data class Screen(
     val lost: Boolean = false,
     /** What another network on this device has already. */
     val refused: List<Refused> = emptyList(),
+    /** Whether this saved network is enabled (false when paused by the user). */
+    val enabled: Boolean = true,
 ) {
     val active get() = phase == Phase.CONNECTED || phase == Phase.CONNECTING
     val idle get() = !active && phase != Phase.STOPPING
@@ -484,6 +486,7 @@ internal const val PREF_NETWORK_STORE = "network"
 internal const val PREF_NAME = "name"
 internal const val PREF_DISPLAY_NAME = "displayName"
 internal const val PREF_SUFFIX = "suffix"
+internal const val PREF_ENABLED = "enabled"
 internal const val PREF_AUTOSTART = "autostart"
 internal const val PREF_EXIT_LEGACY = "exit"
 internal const val PREF_EXIT_MODE = "exit_mode"
@@ -663,12 +666,17 @@ internal sealed interface ExitState {
     data object Lost : ExitState
     /** Exit routing is on and its network was forgotten, so nothing reaches the internet until the user chooses. */
     data object Forgotten : ExitState
+    /** Exit routing is on and its network is paused, so nothing reaches the internet until the user resumes or turns it off. */
+    data object Paused : ExitState
     data object Waiting : ExitState
 }
 
 internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
     if (selection.enabled && screen.id == FORGOTTEN_NETWORK) {
         return if (screen.phase == Phase.CONNECTED) ExitState.Forgotten else ExitState.Waiting
+    }
+    if (selection.enabled && !screen.enabled) {
+        return if (screen.phase == Phase.CONNECTED) ExitState.Paused else ExitState.Waiting
     }
     if (selection.enabled && screen.exiting && screen.lost) return ExitState.Lost
     val firstOnline = screen.exits.firstOrNull { name -> exitPeer(screen, name)?.online == true }
@@ -699,7 +707,7 @@ internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
 
 internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
     when (exitState(screen, selection)) {
-        ExitState.Missing, ExitState.Lost, ExitState.Forgotten, is ExitState.Unreachable, is ExitState.Withdrawn -> true
+        ExitState.Missing, ExitState.Lost, ExitState.Forgotten, ExitState.Paused, is ExitState.Unreachable, is ExitState.Withdrawn -> true
         else -> false
     }
 
@@ -803,6 +811,12 @@ internal fun exitDiagnostic(screen: Screen, selection: ExitSelection): ExitDiagn
             hintRes = R.string.exit_forgotten,
             canTurnOff = true,
         )
+        ExitState.Paused -> ExitDiagnostic(
+            level = CheckLevel.FAIL,
+            valueRes = R.string.exit_check_unavailable,
+            hintRes = R.string.exit_paused,
+            canTurnOff = true,
+        )
         ExitState.Waiting -> ExitDiagnostic(
             level = if (screen.active) CheckLevel.WARN else CheckLevel.IDLE,
             valueRes = R.string.exit_check_waiting,
@@ -885,6 +899,7 @@ internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
         ExitState.Missing -> "missing"
         ExitState.Lost -> "lost"
         ExitState.Forgotten -> "forgotten"
+        ExitState.Paused -> "paused"
     }
     val mode = when (selection) {
         ExitSelection.None -> "none"
@@ -899,8 +914,9 @@ internal fun networkReport(number: Int, screen: Screen, selection: ExitSelection
     val online = screen.peers.count { it.online }
     val direct = screen.peers.count { it.online && it.path == "direct" }
     val relay = screen.peers.count { it.online && it.path == "relay" }
+    val state = if (!screen.enabled) "paused" else screen.phase.name.lowercase()
     return listOf(
-        "network $number: ${screen.phase.name.lowercase()}, code=${screen.code ?: "-"}, refused=${screen.refused.size}",
+        "network $number: $state, code=${screen.code ?: "-"}, refused=${screen.refused.size}",
         "  peers: ${screen.peers.size} visible, $online online, $direct direct, $relay relay",
         "  " + exitReportLine(screen, selection),
     )

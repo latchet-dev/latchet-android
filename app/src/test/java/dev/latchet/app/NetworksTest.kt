@@ -341,6 +341,222 @@ class NetworksTest {
         assertEquals("3 conflicts (in use by Office, lab.internal)", format(multiple))
         assertEquals("1 conflict (in use by another network)", format(generic))
     }
+
+    @Test fun savedNetworkEnabledDefaultsToTrueAndPersistsAcrossUpdates() {
+        // Legacy install without PREF_ENABLED defaults to enabled = true.
+        prefs.edit().putString(PREF_NAME, "pixel-9").putString(PREF_DISPLAY_NAME, "Studio")
+            .putString(PREF_SUFFIX, "studio-2").apply()
+        assertEquals(listOf(studio.copy(enabled = true)), savedNetworks(prefs))
+
+        saveNetwork(prefs, home)
+        setNetworkEnabled(prefs, "2", false)
+        assertEquals(listOf(studio.copy(enabled = true), home.copy(enabled = false)), savedNetworks(prefs))
+
+        // Saving a network with preserved enabled flag keeps it paused.
+        saveNetwork(prefs, home.copy(displayName = "Home 2", enabled = false))
+        assertEquals(false, savedNetworks(prefs).first { it.id == "2" }.enabled)
+
+        // Removing the enabled network re-enables the sole remaining network for single-network mode.
+        removeNetwork(prefs, FIRST_NETWORK)
+        assertEquals(listOf(home.copy(displayName = "Home 2", enabled = true)), savedNetworks(prefs))
+        assertFalse(prefs.contains(PREF_ENABLED))
+    }
+
+    @Test fun pausedNetworksAlwaysShowOfflineInNetworkScreens() {
+        val pausedHome = home.copy(enabled = false)
+        val saved = listOf(studio, pausedHome)
+        val connectedVpn = Vpn(Phase.CONNECTED, networks = listOf(Screen(Phase.CONNECTED, id = FIRST_NETWORK)))
+        val screens = networkScreens(connectedVpn, saved)
+
+        assertEquals(2, screens.size)
+        assertEquals(Phase.CONNECTED, screens[0].phase)
+        assertTrue(screens[0].enabled)
+        assertEquals(Phase.OFFLINE, screens[1].phase)
+        assertFalse(screens[1].enabled)
+        assertEquals("Home", screens[1].label)
+
+        // Even during CONNECTING or ERROR, a paused network remains OFFLINE with enabled = false.
+        val connectingScreens = networkScreens(Vpn(Phase.CONNECTING), saved)
+        assertEquals(Phase.CONNECTING, connectingScreens[0].phase)
+        assertEquals(Phase.OFFLINE, connectingScreens[1].phase)
+        assertFalse(connectingScreens[1].enabled)
+    }
+
+    @Test fun pausingTheExitNetworkKeepsExitRoutingFailClosed() {
+        val gateway = PeerStatus(Peer(name = "gw", key = "aa", ip6 = "", tags = emptyList()), true, null, null)
+        val activeOther = Screen(Phase.CONNECTED, id = "2", network = "Home", peers = listOf(gateway), exits = listOf("gw"))
+        val pausedExit = Screen(Phase.OFFLINE, id = FIRST_NETWORK, network = "Work", enabled = false)
+        val choice = ExitChoice(FIRST_NETWORK, ExitSelection.Auto)
+
+        // Full UI list (includes paused network).
+        val uiExit = checkNotNull(exitScreen(listOf(pausedExit, activeOther), choice))
+        assertEquals(FIRST_NETWORK, uiExit.id)
+        assertFalse(uiExit.enabled)
+        assertEquals(ExitState.Paused, exitState(uiExit, choice.on(uiExit.id)))
+        assertTrue(vpnExitBlocked(listOf(pausedExit, activeOther), choice))
+        assertEquals(R.string.exit_paused, exitDiagnostic(uiExit, choice.on(uiExit.id))?.hintRes)
+        assertTrue(checkNotNull(exitDiagnostic(uiExit, choice.on(uiExit.id))).canTurnOff)
+        assertTrue(exitReportLine(uiExit, choice.on(uiExit.id)).contains("blocked=true, state=paused"))
+
+        // Tunnel notification list (vpn.networks omits paused members).
+        val tunnelVpn = Vpn(Phase.CONNECTED, networks = listOf(activeOther))
+        assertTrue(vpnExitBlocked(tunnelVpn.networks, choice))
+        assertEquals(
+            NotificationState(R.string.notify_exit_blocked, showDisableExit = true),
+            notificationState(tunnelVpn, choice),
+        )
+
+        // While VPN is offline, paused exit network is waiting, not blocked.
+        val offline = listOf(pausedExit, activeOther.copy(phase = Phase.OFFLINE))
+        val offlineExit = checkNotNull(exitScreen(offline, choice))
+        assertEquals(ExitState.Waiting, exitState(offlineExit, choice.on(offlineExit.id)))
+        assertFalse(vpnExitBlocked(offline, choice))
+    }
+
+    @Test fun refusalsAndGroupingPreserveOwnerIdsForInlinePause() {
+        val entries = listOf(
+            RefusalEntry(kind = "dns", value = "corp.internal", owner = "net-work"),
+            RefusalEntry(kind = "route", value = "10.20.0.0/16", owner = "net-work"),
+            RefusalEntry(kind = "ipv6", value = "", owner = "net-unknown"),
+        )
+        val mapped = refusals(
+            items = entries,
+            exiting = false,
+            ownerId = { if (it == "net-work") "2" else null },
+            label = { if (it == "net-work") "Work" else null },
+        )
+        val groups = groupRefusals(mapped)
+        assertEquals(
+            listOf(
+                RefusalGroup("Work", listOf("corp.internal", "10.20.0.0/16"), ownerId = "2"),
+                RefusalGroup(null, listOf(null), ownerId = null),
+            ),
+            groups,
+        )
+    }
+
+    @Test fun groupPauseStopsCleanlyOnLastMemberAndKeepsOthersRunning() = runBlocking {
+        data class FakeMember(val id: String, var failed: Boolean = false)
+
+        val members = mutableListOf(FakeMember(FIRST_NETWORK), FakeMember("2"))
+        val released = mutableListOf<String>()
+        var cancelled = 0
+        var stoppedClean = 0
+        var endedError = 0
+        var continued = 0
+
+        // Pausing one of two active members keeps the VPN running.
+        val firstOutcome = pauseGroupMember(
+            find = { members.firstOrNull { it.id == "2" } },
+            cancelAndWait = { cancelled++ },
+            removeAndRelease = { m ->
+                members.remove(m)
+                released += m.id
+                when {
+                    members.isEmpty() -> LeaveOutcome.STOP_CLEAN
+                    members.all { it.failed } -> LeaveOutcome.END_ERROR
+                    else -> LeaveOutcome.CONTINUE
+                }
+            },
+            onStopClean = { stoppedClean++ },
+            onEndError = { endedError++ },
+            onContinue = { continued++ },
+        )
+        assertEquals(LeaveOutcome.CONTINUE, firstOutcome)
+        assertEquals(1, cancelled)
+        assertEquals(listOf("2"), released)
+        assertEquals(1, continued)
+        assertEquals(0, stoppedClean)
+        assertEquals(0, endedError)
+
+        // Pausing the last active member stops cleanly into Phase.OFFLINE instead of Phase.ERROR.
+        val lastOutcome = pauseGroupMember(
+            find = { members.firstOrNull { it.id == FIRST_NETWORK } },
+            cancelAndWait = { cancelled++ },
+            removeAndRelease = { m ->
+                members.remove(m)
+                released += m.id
+                when {
+                    members.isEmpty() -> LeaveOutcome.STOP_CLEAN
+                    members.all { it.failed } -> LeaveOutcome.END_ERROR
+                    else -> LeaveOutcome.CONTINUE
+                }
+            },
+            onStopClean = { stoppedClean++ },
+            onEndError = { endedError++ },
+            onContinue = { continued++ },
+        )
+        assertEquals(LeaveOutcome.STOP_CLEAN, lastOutcome)
+        assertEquals(2, cancelled)
+        assertEquals(listOf("2", FIRST_NETWORK), released)
+        assertEquals(1, stoppedClean)
+        assertEquals(0, endedError)
+
+        // Pausing an absent member is a no-op.
+        val absentOutcome = pauseGroupMember(
+            find = { members.firstOrNull { it.id == "missing" } },
+            cancelAndWait = { fail("should not cancel absent member") },
+            removeAndRelease = { error("should not remove absent member") },
+            onStopClean = { fail("should not stop") },
+            onEndError = { fail("should not error") },
+            onContinue = { fail("should not continue") },
+        )
+        assertEquals(LeaveOutcome.ABSENT, absentOutcome)
+    }
+
+    @Test fun groupResumeReservesAndStartsOnlyPausedEnabledNetworks() {
+        val activeMembers = mutableListOf(FIRST_NETWORK)
+        val reserved = mutableListOf<String>()
+        val started = mutableListOf<String>()
+
+        // Resuming a saved enabled network not yet in members succeeds.
+        assertTrue(
+            resumeGroupMember(
+                saved = home.copy(enabled = true),
+                isActive = { true },
+                hasMember = { "2" in activeMembers },
+                createAndReserve = { net ->
+                    activeMembers += net.id
+                    reserved += net.id
+                    net.id
+                },
+                onStart = { started += it },
+            ),
+        )
+        assertEquals(listOf("2"), reserved)
+        assertEquals(listOf("2"), started)
+
+        // Resuming an already active network is ignored.
+        assertFalse(
+            resumeGroupMember(
+                saved = home.copy(enabled = true),
+                isActive = { true },
+                hasMember = { "2" in activeMembers },
+                createAndReserve = { error("already active") },
+                onStart = { error("already active") },
+            ),
+        )
+
+        // Resuming a disabled network or when the group is inactive is ignored.
+        assertFalse(
+            resumeGroupMember(
+                saved = home.copy(id = "3", enabled = false),
+                isActive = { true },
+                hasMember = { false },
+                createAndReserve = { error("disabled") },
+                onStart = { error("disabled") },
+            ),
+        )
+        assertFalse(
+            resumeGroupMember(
+                saved = home.copy(id = "3", enabled = true),
+                isActive = { false },
+                hasMember = { false },
+                createAndReserve = { error("inactive") },
+                onStart = { error("inactive") },
+            ),
+        )
+    }
 }
 
 private class MemoryPrefs : SharedPreferences {

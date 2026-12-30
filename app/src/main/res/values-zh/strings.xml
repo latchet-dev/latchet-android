@@ -194,7 +194,7 @@
     <string name="join_failed">没能加入那个网络，请检查网络连接后重试。</string>
     <string name="networks">网络</string>
     <string name="join_another">加入其他网络</string>
-    <string name="join_another_hint">这台设备会留在现有的网络里，所有网络同时连接。</string>
+    <string name="join_another_hint">这台设备会留在现有的网络里。多个网络可以同时连接，也可以单独暂停任意网络。</string>
     <string name="forget_title_named">忘记“%s”？</string>
     <string name="refused">被其他网络占用</string>
     <string name="refused_by">被 %s 占用</string>
@@ -212,4 +212,10 @@
     <string name="dismiss">关闭</string>
     <string name="forget_short">忘记</string>
     <string name="networks_require_forget">已保存的网络都无法再连接。请在下方忘记受影响的网络，然后重新加入。</string>
+    <string name="pause">暂停</string>
+    <string name="resume">恢复</string>
+    <string name="pause_network">暂停网络</string>
+    <string name="resume_network">恢复网络</string>
+    <string name="network_paused_hint">已在这台设备上暂停。恢复后即可重新连接此网络。</string>
+    <string name="exit_paused">出口节点所在的网络已暂停，现在上不了网。恢复该网络或关闭出口节点可以恢复。</string>
 </resources>

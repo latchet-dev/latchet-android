@@ -1185,4 +1185,72 @@ class MainViewModelTest {
             scope.cancel()
         }
     }
+
+    @Test fun toggleNetworkPersistsOfflineAndCallsLeaveOrResumeWhenActive() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val vpn = MutableStateFlow(Vpn(phase = Phase.OFFLINE))
+            val events = mutableListOf<String>()
+
+            // Offline toggle persists only and does not invoke leave/resume.
+            model.toggleNetwork(
+                id = "2",
+                enabled = false,
+                vpn = vpn,
+                persist = { events += "persist:2:false" },
+                leave = { events += "leave:2" },
+                resume = { events += "resume:2" },
+            )
+            assertEquals(listOf("persist:2:false"), events)
+            assertTrue(model.togglingNetworks.isEmpty())
+
+            // Active VPN pause persists and invokes leave, holding togglingNetworks while in flight.
+            vpn.value = Vpn(phase = Phase.CONNECTED)
+            val leaveGate = CompletableDeferred<Unit>()
+            model.toggleNetwork(
+                id = "2",
+                enabled = false,
+                vpn = vpn,
+                persist = { events += "persist:2:false:active" },
+                leave = {
+                    events += "leave:2:start"
+                    leaveGate.await()
+                    events += "leave:2:done"
+                },
+                resume = { fail("resume should not be called on pause") },
+            )
+            assertTrue("2" in model.togglingNetworks)
+            leaveGate.complete(Unit)
+            assertFalse("2" in model.togglingNetworks)
+
+            // Active VPN resume persists and invokes resume.
+            model.toggleNetwork(
+                id = "2",
+                enabled = true,
+                vpn = vpn,
+                persist = { events += "persist:2:true:active" },
+                leave = { fail("leave should not be called on resume") },
+                resume = { events += "resume:2" },
+            )
+            assertEquals(
+                listOf(
+                    "persist:2:false",
+                    "persist:2:false:active",
+                    "leave:2:start",
+                    "leave:2:done",
+                    "persist:2:true:active",
+                    "resume:2",
+                ),
+                events,
+            )
+            assertTrue(model.togglingNetworks.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
 }

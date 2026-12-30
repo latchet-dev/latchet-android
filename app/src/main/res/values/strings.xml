@@ -194,7 +194,7 @@
     <string name="join_failed">Couldn’t join that network. Check your internet connection and try again.</string>
     <string name="networks">Networks</string>
     <string name="join_another">Join another network</string>
-    <string name="join_another_hint">This device stays in the networks it is in now. All of them are connected at the same time.</string>
+    <string name="join_another_hint">This device stays in the networks it is in now. They can connect at the same time, and you can pause any network individually.</string>
     <string name="forget_title_named">Forget %s?</string>
     <string name="refused">In use by another network</string>
     <string name="refused_by">In use by %s</string>
@@ -213,4 +213,10 @@
     <string name="dismiss">Dismiss</string>
     <string name="forget_short">Forget</string>
     <string name="networks_require_forget">Your saved networks can no longer connect. Forget the affected networks below, then join again.</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Resume</string>
+    <string name="pause_network">Pause network</string>
+    <string name="resume_network">Resume network</string>
+    <string name="network_paused_hint">Paused on this device. Resume to connect to this network again.</string>
+    <string name="exit_paused">The network of this exit node is paused, so nothing reaches the internet. Resume it or turn this off.</string>
 </resources>

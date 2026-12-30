@@ -15,6 +15,7 @@ internal data class SavedNetwork(
     val name: String,
     val displayName: String? = null,
     val suffix: String? = null,
+    val enabled: Boolean = true,
 ) {
     val label get() = listOf(displayName, suffix).firstOrNull { !it.isNullOrBlank() } ?: name
 }
@@ -31,6 +32,7 @@ internal fun savedNetworks(prefs: SharedPreferences): List<SavedNetwork> =
             name,
             prefs.getString(setting(id, PREF_DISPLAY_NAME), null),
             prefs.getString(setting(id, PREF_SUFFIX), null),
+            prefs.getBoolean(setting(id, PREF_ENABLED), true),
         )
     }
 
@@ -44,7 +46,13 @@ internal fun saveNetwork(prefs: SharedPreferences, network: SavedNetwork): Unit 
         .putString(setting(network.id, PREF_NAME), network.name)
         .putString(setting(network.id, PREF_DISPLAY_NAME), network.displayName)
         .putString(setting(network.id, PREF_SUFFIX), network.suffix)
+        .putBoolean(setting(network.id, PREF_ENABLED), network.enabled)
         .apply()
+}
+
+internal fun setNetworkEnabled(prefs: SharedPreferences, id: String, enabled: Boolean): Unit = synchronized(listLock) {
+    if (savedNetworks(prefs).none { it.id == id }) return
+    prefs.edit().putBoolean(setting(id, PREF_ENABLED), enabled).apply()
 }
 
 /**
@@ -66,7 +74,9 @@ internal fun removeNetwork(prefs: SharedPreferences, id: String, othersRun: Bool
             prefs.all.keys.forEach(::remove)
         } else {
             putString(PREF_NETWORKS, left.joinToString(",").ifEmpty { null })
-            for (name in listOf(PREF_NAME, PREF_DISPLAY_NAME, PREF_SUFFIX)) remove(setting(id, name))
+            for (name in listOf(PREF_NAME, PREF_DISPLAY_NAME, PREF_SUFFIX, PREF_ENABLED)) remove(setting(id, name))
+            // Single-network mode has no per-network switch, so the sole remaining network must stay enabled.
+            if (left.size == 1 && !othersRun) putBoolean(setting(left.single(), PREF_ENABLED), true)
         }
     }.apply()
 }
@@ -87,6 +97,8 @@ internal data class Refused(
     /** The name or route, or null for the network's IPv6 addresses as a whole. */
     val value: String?,
     val owner: String?,
+    /** The local saved network id of the owning network, when known. */
+    val ownerId: String? = null,
 )
 
 /** Raw refusal entry parsed from the interface description JSON. */
@@ -101,7 +113,12 @@ internal data class RefusalEntry(
  * What [network] of the interface's description does not get. An item this version does not know is left out.
  * Without an exit node that is also what an exit node would carry: this app never routes it to a network.
  */
-internal fun refusals(network: JSONObject, exiting: Boolean = true, label: (String) -> String?): List<Refused> {
+internal fun refusals(
+    network: JSONObject,
+    exiting: Boolean = true,
+    ownerId: (String) -> String? = { null },
+    label: (String) -> String?,
+): List<Refused> {
     val items = network.optJSONArray("refused") ?: return emptyList()
     val entries = List(items.length(), items::optJSONObject).filterNotNull().map { item ->
         RefusalEntry(
@@ -111,14 +128,19 @@ internal fun refusals(network: JSONObject, exiting: Boolean = true, label: (Stri
             owner = item.optString("owner"),
         )
     }
-    return refusals(entries, exiting, label)
+    return refusals(entries, exiting, ownerId, label)
 }
 
-internal fun refusals(items: List<RefusalEntry>, exiting: Boolean = true, label: (String) -> String?): List<Refused> =
+internal fun refusals(
+    items: List<RefusalEntry>,
+    exiting: Boolean = true,
+    ownerId: (String) -> String? = { null },
+    label: (String) -> String?,
+): List<Refused> =
     items.mapNotNull { item ->
         val value = item.value.ifEmpty { null }
         if (value == null && item.kind != "ipv6" || !exiting && item.reason == "exit") null
-        else Refused(value, label(item.owner))
+        else Refused(value, label(item.owner), ownerId(item.owner))
     }
 
 /** The network's name in the panel, otherwise its DNS suffix. */
@@ -129,14 +151,15 @@ internal fun memberLabel(displayName: String?, suffix: String?): String =
 internal data class RefusalGroup(
     val owner: String?,
     val values: List<String?>,
+    val ownerId: String? = null,
 ) {
     val ipv6Only: Boolean get() = values.isNotEmpty() && values.all { it == null }
 }
 
 /** Groups refused items by owning network while preserving first-seen order. */
 internal fun groupRefusals(refused: List<Refused>): List<RefusalGroup> =
-    refused.groupBy { it.owner?.takeIf(String::isNotBlank) }
-        .map { (owner, items) -> RefusalGroup(owner, items.map { it.value }) }
+    refused.groupBy { it.owner?.takeIf(String::isNotBlank) to it.ownerId }
+        .map { (key, items) -> RefusalGroup(key.first, items.map { it.value }, key.second) }
 
 /** Distinct non-blank owning network labels from [refused], in order of first appearance. */
 internal fun refusalOwners(refused: List<Refused>): List<String> =
@@ -188,12 +211,17 @@ internal fun overallPhase(networks: List<Screen>): Phase = when {
 /** Every joined network as the screen shows it, followed by one that is being joined. */
 internal fun networkScreens(vpn: Vpn, saved: List<SavedNetwork>): List<Screen> {
     val known = saved.map { network ->
-        val screen = vpn.networks.firstOrNull { it.id == network.id }
-            ?: Screen(id = network.id, phase = if (vpn.phase == Phase.ERROR) Phase.OFFLINE else vpn.phase)
+        val screen = if (network.enabled) {
+            vpn.networks.firstOrNull { it.id == network.id }
+                ?: Screen(id = network.id, phase = if (vpn.phase == Phase.ERROR) Phase.OFFLINE else vpn.phase)
+        } else {
+            Screen(id = network.id, phase = Phase.OFFLINE, enabled = false)
+        }
         screen.copy(
             name = screen.name.ifEmpty { network.name },
             network = screen.network.ifEmpty { network.displayName.orEmpty() },
             suffix = screen.suffix.ifEmpty { network.suffix.orEmpty() },
+            enabled = network.enabled,
         )
     }
     val ids = saved.map { it.id }
@@ -225,11 +253,24 @@ internal fun writeExitChoice(prefs: SharedPreferences, choice: ExitChoice) {
 
 /** The network the exit node row speaks about: the chosen one, or the first that offers an exit. */
 internal fun exitScreen(networks: List<Screen>, choice: ExitChoice): Screen? =
-    if (choice.selection.enabled && choice.network == FORGOTTEN_NETWORK) {
-        Screen(id = FORGOTTEN_NETWORK, phase = overallPhase(networks))
+    if (choice.selection.enabled) {
+        if (choice.network == FORGOTTEN_NETWORK) {
+            Screen(id = FORGOTTEN_NETWORK, phase = overallPhase(networks))
+        } else {
+            val chosen = networks.firstOrNull { it.id == choice.network }
+            when {
+                chosen != null -> if (!chosen.enabled && networks.any { it.phase == Phase.CONNECTED }) {
+                    chosen.copy(phase = Phase.CONNECTED)
+                } else {
+                    chosen
+                }
+                networks.any { it.phase == Phase.CONNECTED } ->
+                    Screen(id = choice.network, phase = Phase.CONNECTED, enabled = false)
+                else -> null
+            }
+        }
     } else {
-        networks.firstOrNull { choice.selection.enabled && it.id == choice.network }
-            ?: networks.firstOrNull { it.phase == Phase.CONNECTED && it.exits.isNotEmpty() }
+        networks.firstOrNull { it.phase == Phase.CONNECTED && it.exits.isNotEmpty() }
     }
 
 internal fun vpnExitBlocked(networks: List<Screen>, choice: ExitChoice): Boolean =

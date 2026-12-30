@@ -307,6 +307,18 @@ class Main : ComponentActivity() {
         else cameraPermission.launch(Manifest.permission.CAMERA)
     }
 
+    private fun toggleNetwork(id: String, enabled: Boolean) {
+        val app = applicationContext
+        model.toggleNetwork(
+            id = id,
+            enabled = enabled,
+            vpn = Connection.vpn,
+            persist = { setNetworkEnabled(app.networkPrefs(), id, enabled) },
+            leave = { Connection.leave?.invoke(id) },
+            resume = { Connection.resume?.invoke(id) },
+        )
+    }
+
     private fun forgetNetwork(id: String) {
         // The model outlives this activity, so the work must not hold on to it.
         val app = applicationContext
@@ -370,7 +382,13 @@ class Main : ComponentActivity() {
                 Route.Home ->
                     if (networks.isEmpty() && !vpn.active && vpn.phase != Phase.STOPPING) Start(vpn)
                     else Status(vpn, networks, saved, snack)
-                is Route.Network -> NetworkPage(networks.firstOrNull { it.id == current.id }, networks.size > 1, snack)
+                is Route.Network -> NetworkPage(
+                    screen = networks.firstOrNull { it.id == current.id },
+                    several = networks.size > 1,
+                    vpn = vpn,
+                    savedNetworks = saved.networks,
+                    snack = snack,
+                )
                 is Route.Peer -> PeerPage(
                     networks.firstOrNull { it.id == current.network } ?: Screen(vpn.phase),
                     current.key,
@@ -614,9 +632,13 @@ class Main : ComponentActivity() {
                 if (networks.size > 1) {
                     item(key = "networks") { Subheader(R.string.networks) }
                     items(networks, key = { "network:${it.id}" }) { network ->
+                        val isSaved = saved.networks.any { it.id == network.id }
                         NetworkRow(
                             screen = network,
+                            showSwitch = isSaved,
+                            canToggle = isSaved && vpn.phase != Phase.STOPPING && !model.forgetting && network.id !in model.togglingNetworks,
                             modifier = Modifier.animateItem(),
+                            onToggle = { enabled -> toggleNetwork(network.id, enabled) },
                             onForget = { if (!model.forgetting) confirmingId = network.id },
                         )
                     }
@@ -726,23 +748,31 @@ class Main : ComponentActivity() {
     }
 
     @Composable
-    private fun networkSummary(screen: Screen): String = when (screen.phase) {
-        Phase.CONNECTED ->
+    private fun networkSummary(screen: Screen): String = when {
+        !screen.enabled -> stringResource(R.string.paused)
+        screen.phase == Phase.CONNECTED ->
             if (screen.peers.isEmpty()) stringResource(R.string.connected)
             else stringResource(R.string.devices_online, screen.peers.count { it.online && !it.paused }, screen.peers.size)
-        Phase.CONNECTING -> stringResource(if (reconnectCause(screen.code) != null) R.string.reconnecting else R.string.connecting)
-        Phase.STOPPING -> stringResource(R.string.stopping)
-        Phase.ERROR -> stringResource(failure(screen.code))
-        Phase.OFFLINE -> stringResource(R.string.offline)
+        screen.phase == Phase.CONNECTING -> stringResource(if (reconnectCause(screen.code) != null) R.string.reconnecting else R.string.connecting)
+        screen.phase == Phase.STOPPING -> stringResource(R.string.stopping)
+        screen.phase == Phase.ERROR -> stringResource(failure(screen.code))
+        else -> stringResource(R.string.offline)
     }
 
     @Composable
-    private fun NetworkRow(screen: Screen, modifier: Modifier, onForget: () -> Unit) {
+    private fun NetworkRow(
+        screen: Screen,
+        showSwitch: Boolean,
+        canToggle: Boolean,
+        modifier: Modifier,
+        onToggle: (Boolean) -> Unit,
+        onForget: () -> Unit,
+    ) {
         val label = screen.label.ifBlank { stringResource(R.string.network) }
-        val connected = screen.phase == Phase.CONNECTED
-        val hasConflicts = hasNetworkConflicts(screen)
-        val cause = if (screen.phase == Phase.CONNECTING) reconnectCause(screen.code) else null
-        val forget = requiresForget(screen)
+        val connected = screen.enabled && screen.phase == Phase.CONNECTED
+        val hasConflicts = screen.enabled && hasNetworkConflicts(screen)
+        val cause = if (screen.enabled && screen.phase == Phase.CONNECTING) reconnectCause(screen.code) else null
+        val forget = screen.enabled && requiresForget(screen)
         ListItem(
             headlineContent = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             supportingContent = {
@@ -779,14 +809,17 @@ class Main : ComponentActivity() {
                     else -> {
                         Text(
                             networkSummary(screen),
-                            color = if (screen.phase == Phase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (screen.enabled && screen.phase == Phase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             },
             leadingContent = { Initial(label, connected, warn = hasConflicts) },
             trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (forget) {
                         TextButton(
                             onClick = onForget,
@@ -794,6 +827,12 @@ class Main : ComponentActivity() {
                         ) {
                             Text(stringResource(R.string.forget_short))
                         }
+                    } else if (showSwitch) {
+                        Switch(
+                            checked = screen.enabled,
+                            onCheckedChange = onToggle,
+                            enabled = canToggle,
+                        )
                     }
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -804,14 +843,21 @@ class Main : ComponentActivity() {
 
     /** One of several networks: what the home page shows when there is only this one. */
     @Composable
-    private fun NetworkPage(screen: Screen?, several: Boolean, snack: SnackbarHostState) {
+    private fun NetworkPage(
+        screen: Screen?,
+        several: Boolean,
+        vpn: Vpn,
+        savedNetworks: List<SavedNetwork>,
+        snack: SnackbarHostState,
+    ) {
         // The network can go while its page is open: forgotten, or never joined after all.
         LaunchedEffect(screen == null || !several) { if (screen == null || !several) go(Route.Home) }
         if (screen == null) return
         var menu by rememberSaveable { mutableStateOf(false) }
         var confirming by rememberSaveable { mutableStateOf(false) }
         val label = screen.label.ifBlank { stringResource(R.string.network) }
-        val saved = savedNetworks(prefs).any { it.id == screen.id }
+        val saved = savedNetworks.any { it.id == screen.id }
+        val canToggle = saved && vpn.phase != Phase.STOPPING && !model.forgetting && screen.id !in model.togglingNetworks
         Scaffold(
             snackbarHost = { SnackbarHost(snack) },
             topBar = {
@@ -819,6 +865,14 @@ class Main : ComponentActivity() {
                     if (saved) {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.more)) }
                         DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(if (screen.enabled) R.string.pause_network else R.string.resume_network)) },
+                                enabled = canToggle,
+                                onClick = {
+                                    menu = false
+                                    toggleNetwork(screen.id, !screen.enabled)
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.forget)) },
                                 enabled = !model.forgetting,
@@ -837,13 +891,15 @@ class Main : ComponentActivity() {
                 modifier = Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
             ) {
                 if (screen.phase != Phase.CONNECTED) item(key = "phase") {
-                    val failed = screen.phase == Phase.ERROR
-                    val cause = if (screen.phase == Phase.CONNECTING) reconnectCause(screen.code) else null
+                    val paused = !screen.enabled
+                    val failed = !paused && screen.phase == Phase.ERROR
+                    val cause = if (!paused && screen.phase == Phase.CONNECTING) reconnectCause(screen.code) else null
                     ListItem(
                         headlineContent = {
                             Text(if (failed) stringResource(R.string.offline) else networkSummary(screen))
                         },
                         supportingContent = when {
+                            paused -> { { Text(stringResource(R.string.network_paused_hint)) } }
                             failed -> { { Text(stringResource(failure(screen.code)), color = MaterialTheme.colorScheme.error) } }
                             cause != null -> { { Text(stringResource(cause)) } }
                             else -> null
@@ -854,15 +910,28 @@ class Main : ComponentActivity() {
                                 if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
-                        trailingContent = if (requiresForget(screen)) {
-                            { TextButton(onClick = { confirming = true }, enabled = !model.forgetting) { Text(stringResource(R.string.forget)) } }
-                        } else null,
+                        trailingContent = when {
+                            paused && saved -> {
+                                {
+                                    TextButton(
+                                        onClick = { toggleNetwork(screen.id, true) },
+                                        enabled = canToggle,
+                                    ) {
+                                        Text(stringResource(R.string.resume))
+                                    }
+                                }
+                            }
+                            !paused && requiresForget(screen) -> {
+                                { TextButton(onClick = { confirming = true }, enabled = !model.forgetting) { Text(stringResource(R.string.forget)) } }
+                            }
+                            else -> null
+                        },
                     )
                 }
                 item(key = "device") { ThisDevice(screen, snack) }
                 val refusalGroups = groupRefusals(screen.refused)
                 if (refusalGroups.isNotEmpty()) {
-                    itemsIndexed(refusalGroups, key = { index, group -> "refused:${group.owner ?: ""}:$index" }) { _, group ->
+                    itemsIndexed(refusalGroups, key = { index, group -> "refused:${group.ownerId ?: group.owner ?: ""}:$index" }) { _, group ->
                         val ipv6 = stringResource(R.string.refused_ipv6)
                         val refused = group.values.joinToString("\n") { it ?: ipv6 }
                         val headline = if (group.owner != null) {
@@ -875,6 +944,7 @@ class Main : ComponentActivity() {
                             group.ipv6Only -> stringResource(R.string.refused_by_ipv6_hint, group.owner)
                             else -> stringResource(R.string.refused_by_hint, group.owner)
                         }
+                        val ownerId = group.ownerId?.takeIf { id -> savedNetworks.any { it.id == id && it.enabled } }
                         ListItem(
                             headlineContent = { Text(headline) },
                             supportingContent = {
@@ -888,6 +958,16 @@ class Main : ComponentActivity() {
                                 }
                             },
                             leadingContent = { Glyph(R.drawable.ic_warn, warnColor) },
+                            trailingContent = ownerId?.let { id ->
+                                {
+                                    TextButton(
+                                        onClick = { toggleNetwork(id, false) },
+                                        enabled = vpn.phase != Phase.STOPPING && !model.forgetting && id !in model.togglingNetworks,
+                                    ) {
+                                        Text(stringResource(R.string.pause))
+                                    }
+                                }
+                            },
                         )
                     }
                     if (screen.phase == Phase.CONNECTED) {
@@ -933,7 +1013,8 @@ class Main : ComponentActivity() {
         val picker = useExitPicker(shown, selection) || networks.count { it.exits.isNotEmpty() } > 1 ||
             selection.enabled && networks.any { it.id != shown.id && it.exits.isNotEmpty() }
         val chooseExit = exitSetter(snack)
-        val (text, lost) = when (val exit = exitState(shown, selection)) {
+        val exit = exitState(shown, selection)
+        val (text, lost) = when (exit) {
             is ExitState.Through -> stringResource(
                 if (picker && selection == ExitSelection.Auto) R.string.exit_on_auto else R.string.exit_on,
                 exit.name,
@@ -949,6 +1030,7 @@ class Main : ComponentActivity() {
             ExitState.Missing -> stringResource(R.string.exit_missing) to true
             ExitState.Lost -> stringResource(R.string.exit_lost) to true
             ExitState.Forgotten -> stringResource(R.string.exit_forgotten) to true
+            ExitState.Paused -> stringResource(R.string.exit_paused) to true
             ExitState.Waiting -> when {
                 selection is ExitSelection.Pinned -> stringResource(
                     R.string.exit_waiting_pinned,
@@ -967,7 +1049,29 @@ class Main : ComponentActivity() {
             ListItem(
                 headlineContent = { Text(stringResource(if (picker) R.string.exit_node else R.string.exit_node_switch)) },
                 supportingContent = {
-                    Text(text, color = if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column {
+                        Text(text, color = if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (exit == ExitState.Paused) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 4.dp),
+                            ) {
+                                TextButton(
+                                    onClick = { toggleNetwork(shown.id, true) },
+                                    enabled = vpn.phase != Phase.STOPPING && !model.forgetting && shown.id !in model.togglingNetworks,
+                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                                ) {
+                                    Text(stringResource(R.string.resume))
+                                }
+                                TextButton(
+                                    onClick = { chooseExit(ExitChoice()) },
+                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                                ) {
+                                    Text(stringResource(R.string.exit_turn_off))
+                                }
+                            }
+                        }
+                    }
                 },
                 leadingContent = { Glyph(R.drawable.ic_exit, if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) },
                 trailingContent = {
@@ -1183,7 +1287,7 @@ class Main : ComponentActivity() {
     private fun Switchboard(vpn: Vpn, networks: List<Screen>, error: Int?, onForget: () -> Unit) {
         val on = vpn.active
         val busy = vpn.phase == Phase.CONNECTING || vpn.phase == Phase.STOPPING
-        val enabled = vpn.phase != Phase.STOPPING && !model.forgetting
+        val enabled = vpn.phase != Phase.STOPPING && !model.forgetting && (on || networks.isEmpty() || networks.any { it.enabled })
         val single = networks.singleOrNull()
         val reconnect = reconnectSummary(vpn, networks)
         val cause = reconnect.cause
@@ -2192,8 +2296,14 @@ class Main : ComponentActivity() {
                         val label = screen.label.takeIf { shown.size > 1 } ?: stringResource(R.string.check_server)
                         val online = screen.peers.count { it.online }
                         val direct = screen.peers.count { it.online && it.path == "direct" }
-                        when (screen.phase) {
-                            Phase.CONNECTED -> {
+                        when {
+                            !screen.enabled -> Check(
+                                CheckLevel.IDLE,
+                                label,
+                                stringResource(R.string.paused),
+                                stringResource(R.string.network_paused_hint),
+                            )
+                            screen.phase == Phase.CONNECTED -> {
                                 val hasConflicts = hasNetworkConflicts(screen)
                                 val devicesSummary = if (shown.size > 1) stringResource(R.string.devices_summary, online, direct) else null
                                 val conflictHint = formatDiagnoseConflicts(
@@ -2210,10 +2320,10 @@ class Main : ComponentActivity() {
                                     hint,
                                 )
                             }
-                            Phase.CONNECTING -> Check(CheckLevel.WARN, label,
+                            screen.phase == Phase.CONNECTING -> Check(CheckLevel.WARN, label,
                                 stringResource(if (screen.code == null) R.string.connecting else R.string.reconnecting),
                                 reconnectCause(screen.code)?.let { stringResource(it) })
-                            Phase.ERROR -> Check(CheckLevel.FAIL, label, stringResource(R.string.offline), stringResource(failure(screen.code)))
+                            screen.phase == Phase.ERROR -> Check(CheckLevel.FAIL, label, stringResource(R.string.offline), stringResource(failure(screen.code)))
                             else -> Check(CheckLevel.IDLE, label, stringResource(R.string.offline), stringResource(R.string.check_off_hint))
                         }
                         if (screen.phase == Phase.CONNECTED && shown.size == 1) {

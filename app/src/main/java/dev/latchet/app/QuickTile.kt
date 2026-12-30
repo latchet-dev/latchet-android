@@ -84,7 +84,7 @@ class QuickTile : TileService() {
     }
 
     private fun enrolled(saved: List<SavedNetwork>) =
-        saved.any { hasEnrolledNode(networkDir(noBackupFilesDir, it.id)) }
+        saved.any { it.enabled && hasEnrolledNode(networkDir(noBackupFilesDir, it.id)) }
 
     private fun openApp() {
         val intent = Intent(this, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

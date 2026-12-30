@@ -10,7 +10,7 @@ class Boot : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         val prefs = context.networkPrefs()
-        if (!prefs.getBoolean(PREF_AUTOSTART, false) || savedNetworks(prefs).isEmpty()) return
+        if (!prefs.getBoolean(PREF_AUTOSTART, false) || savedNetworks(prefs).none { it.enabled }) return
         if (VpnService.prepare(context) != null) return
         context.startForegroundService(Intent(context, Tunnel::class.java))
     }

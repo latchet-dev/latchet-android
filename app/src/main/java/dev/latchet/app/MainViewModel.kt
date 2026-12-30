@@ -18,6 +18,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
@@ -233,6 +235,10 @@ internal class MainViewModel internal constructor(
         private set
     var forgetting by mutableStateOf(false)
         private set
+    var togglingNetworks by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    private val toggleMutex = Mutex()
 
     private var loginJob: Job? = null
     private var loginSeq = 0L
@@ -362,6 +368,33 @@ internal class MainViewModel internal constructor(
                     signIn = SignIn.Failed(loginFailureMessage(e))
                     loginJob = null
                 }
+            }
+        }
+    }
+
+    fun toggleNetwork(
+        id: String,
+        enabled: Boolean,
+        vpn: StateFlow<Vpn>,
+        persist: () -> Unit,
+        leave: (suspend () -> Unit)? = null,
+        resume: (suspend () -> Unit)? = null,
+    ) {
+        if (forgetting || id in togglingNetworks) return
+        problem = null
+        togglingNetworks = togglingNetworks + id
+        scope.launch(mainDispatcher) {
+            try {
+                toggleMutex.withLock {
+                    persist()
+                    if (vpn.value.active) {
+                        withContext(NonCancellable) {
+                            if (enabled) resume?.invoke() else leave?.invoke()
+                        }
+                    }
+                }
+            } finally {
+                togglingNetworks = togglingNetworks - id
             }
         }
     }

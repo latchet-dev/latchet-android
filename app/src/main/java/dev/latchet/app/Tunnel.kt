@@ -55,6 +55,8 @@ internal object Connection {
     @Volatile var applyExit: ((ExitChoice) -> Boolean)? = null
     /** Takes one network off the running VPN and stops its node. */
     @Volatile var leave: (suspend (String) -> Unit)? = null
+    /** Adds a previously paused saved network back onto the running VPN. */
+    @Volatile var resume: (suspend (String) -> Unit)? = null
     /** Reposts the ongoing VPN notification after POST_NOTIFICATIONS is granted. */
     @Volatile var repostNotification: (() -> Unit)? = null
     val refreshRequests = MutableSharedFlow<String?>(
@@ -137,6 +139,54 @@ internal object Starting {
     }
 }
 
+/** Outcome of removing a member from a running group. */
+internal enum class LeaveOutcome {
+    ABSENT,
+    CONTINUE,
+    STOP_CLEAN,
+    END_ERROR,
+}
+
+internal suspend fun <M> pauseGroupMember(
+    find: () -> M?,
+    cancelAndWait: suspend (M) -> Unit,
+    removeAndRelease: (M) -> LeaveOutcome,
+    onStopClean: () -> Unit,
+    onEndError: () -> Unit,
+    onContinue: () -> Unit,
+): LeaveOutcome {
+    val member = find() ?: return LeaveOutcome.ABSENT
+    cancelAndWait(member)
+    return when (val outcome = removeAndRelease(member)) {
+        LeaveOutcome.STOP_CLEAN -> {
+            onStopClean()
+            outcome
+        }
+        LeaveOutcome.END_ERROR -> {
+            onEndError()
+            outcome
+        }
+        LeaveOutcome.CONTINUE -> {
+            onContinue()
+            outcome
+        }
+        LeaveOutcome.ABSENT -> outcome
+    }
+}
+
+internal fun <M> resumeGroupMember(
+    saved: SavedNetwork?,
+    isActive: () -> Boolean,
+    hasMember: () -> Boolean,
+    createAndReserve: (SavedNetwork) -> M,
+    onStart: (M) -> Unit,
+): Boolean {
+    if (saved == null || !saved.enabled || !isActive() || hasMember()) return false
+    val member = createAndReserve(saved)
+    onStart(member)
+    return true
+}
+
 /** A network ended for [code]; it cannot go on by itself. */
 private class Ended(val code: String?) : Exception()
 
@@ -202,18 +252,25 @@ class Tunnel : VpnService() {
             Connection.vpn.update { it.copy(alwaysOn = alwaysOn, lockdown = lockdown) }
             return if (alwaysOn) START_STICKY else START_NOT_STICKY
         }
-        val hasEnrolled = savedNetworks(networkPrefs())
-            .filter { it.id !in Starting.leaving }
-            .any { hasEnrolledNode(networkDir(noBackupFilesDir, it.id)) }
+        val saved = savedNetworks(networkPrefs()).filter { it.id !in Starting.leaving }
+        val enabled = saved.filter { it.enabled }
+        val hasEnrolled = enabled.any { hasEnrolledNode(networkDir(noBackupFilesDir, it.id)) }
         if (join == null && !hasEnrolled) {
+            val allPaused = enabled.isEmpty() && saved.any { hasEnrolledNode(networkDir(noBackupFilesDir, it.id)) }
             alwaysOnSession = false
             lockdownSession = false
-            Connection.vpn.value = Vpn(phase = Phase.ERROR, code = UNENROLLED)
             val manager = ensureNotificationChannel()
-            // Satisfy startForegroundService if triggered via foreground start, then stop cleanly.
-            startForeground(NOTIFY_VPN_ID, notification(R.string.notify_unenrolled, ongoing = false))
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            notifyIfPermitted(manager, NOTIFY_UNENROLLED_ID, notification(R.string.notify_unenrolled, ongoing = false))
+            if (allPaused) {
+                Connection.vpn.value = Vpn()
+                startForeground(NOTIFY_VPN_ID, notification(R.string.offline, ongoing = false))
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                Connection.vpn.value = Vpn(phase = Phase.ERROR, code = UNENROLLED)
+                // Satisfy startForegroundService if triggered via foreground start, then stop cleanly.
+                startForeground(NOTIFY_VPN_ID, notification(R.string.notify_unenrolled, ongoing = false))
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                notifyIfPermitted(manager, NOTIFY_UNENROLLED_ID, notification(R.string.notify_unenrolled, ongoing = false))
+            }
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -288,12 +345,14 @@ class Tunnel : VpnService() {
     private inner class Group(private val stop: ParcelFileDescriptor, first: PendingJoin?) {
         private val prefs = networkPrefs()
         private val lock = Any()
-        private val members: MutableList<Member> = savedNetworks(prefs).filter { it.id !in Starting.leaving }
+        private val members: MutableList<Member> = savedNetworks(prefs)
+            .filter { it.enabled && it.id !in Starting.leaving }
             .map { saved -> Member(saved.id, null).apply { label = memberLabel(saved.displayName, saved.suffix) } }.toMutableList()
         private val joins = Channel<PendingJoin>(Channel.UNLIMITED)
         /** Completes once a network is on the interface, or fails when none can be. */
         private val started = CompletableDeferred<Unit>()
         private var handle = 0L
+        @Volatile private var nodeScope: CoroutineScope? = null
         /** The user changed something, which does not wait for what the networks did before. */
         private val asked = AtomicBoolean()
         /** A network came up for the first time in this run. */
@@ -356,7 +415,9 @@ class Tunnel : VpnService() {
                     synchronized(lock) { members.toList() }.forEach { start(nodes, it) }
                     nodes.launch { for (pending in joins) add(nodes, pending) }
                     // Forgetting another network must not stop the VPN, also before the first one is ready.
+                    nodeScope = nodes
                     Connection.leave = ::leave
+                    Connection.resume = ::resume
                     Connection.repostNotification = ::repostNotification
                     started.await()
                     Connection.applyExit = { choice ->
@@ -448,7 +509,9 @@ class Tunnel : VpnService() {
                 } finally {
                     Connection.repostNotification = null
                     Connection.applyExit = null
+                    Connection.resume = null
                     Connection.leave = null
+                    nodeScope = null
                     joinLater()
                     if (tun != null) {
                         Packet.resetAll(opened)
@@ -591,7 +654,7 @@ class Tunnel : VpnService() {
             // A server that keeps no panel name leaves the one browser approval gave, if any.
             val label = status.network?.name ?: before?.displayName ?: member.pending?.network
             val suffix = status.network?.suffix ?: before?.suffix
-            val now = SavedNetwork(member.id, status.name, label, suffix)
+            val now = SavedNetwork(member.id, status.name, label, suffix, before?.enabled ?: true)
             if (now != before) saveNetwork(prefs, now)
             synchronized(lock) { member.label = memberLabel(now.displayName, now.suffix) }
         }
@@ -641,16 +704,62 @@ class Tunnel : VpnService() {
         }
 
         private suspend fun leave(id: String) {
-            val member = synchronized(lock) { members.firstOrNull { it.id == id } } ?: return
-            member.job?.cancelAndJoin()
-            Starting.ended(id)
+            pauseGroupMember(
+                find = { synchronized(lock) { members.firstOrNull { it.id == id } } },
+                cancelAndWait = { member ->
+                    member.job?.cancelAndJoin()
+                    Starting.ended(id)
+                },
+                removeAndRelease = { member ->
+                    synchronized(lock) {
+                        members.remove(member)
+                        if (handle != 0L) Packet.release(handle, dir(id).path)
+                        when {
+                            members.isEmpty() -> LeaveOutcome.STOP_CLEAN
+                            members.all(Member::failed) -> {
+                                end(members.firstOrNull()?.code)
+                                LeaveOutcome.END_ERROR
+                            }
+                            else -> LeaveOutcome.CONTINUE
+                        }
+                    }
+                },
+                onStopClean = { mainExecutor.execute { disconnect() } },
+                onEndError = {
+                    reloadNow()
+                    publish()
+                },
+                onContinue = {
+                    reloadNow()
+                    publish()
+                },
+            )
+        }
+
+        private suspend fun resume(id: String) {
+            val scope = nodeScope ?: return
+            val saved = savedNetworks(prefs).firstOrNull { it.id == id }
+            var startedMember: Member? = null
             synchronized(lock) {
-                members.remove(member)
-                if (handle != 0L) Packet.release(handle, dir(id).path)
-                if (members.all(Member::failed)) end(members.firstOrNull()?.code)
+                resumeGroupMember(
+                    saved = saved,
+                    isActive = { handle != 0L && ended == null },
+                    hasMember = { members.any { it.id == id } },
+                    createAndReserve = { net ->
+                        Member(net.id, null).apply {
+                            label = memberLabel(net.displayName, net.suffix)
+                        }.also {
+                            members += it
+                            reserve(it)
+                        }
+                    },
+                    onStart = { startedMember = it },
+                )
             }
-            reloadNow()
-            publish()
+            startedMember?.let { member ->
+                publish()
+                start(scope, member)
+            }
         }
 
         /** For what the user did: the interface follows at once, however often the networks changed it. */
@@ -681,7 +790,11 @@ class Tunnel : VpnService() {
                 if (inForce) member.carried = !network.isNull("suffix")
                 member.exits = network.optJSONObject("exit")?.getJSONArray("via")
                     ?.let { via -> List(via.length()) { via.getString(it) } }.orEmpty()
-                member.refused = refusals(network, exiting) { id -> members.firstOrNull { it.network == id }?.label?.ifEmpty { null } }
+                member.refused = refusals(
+                    network = network,
+                    exiting = exiting,
+                    ownerId = { id -> members.firstOrNull { it.network == id }?.id },
+                ) { id -> members.firstOrNull { it.network == id }?.label?.ifEmpty { null } }
             }
         }
 
