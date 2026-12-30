@@ -613,15 +613,21 @@ internal fun exitRows(screen: Screen, selection: ExitSelection): List<ExitRow> =
         }
     }
     if (selection is ExitSelection.Pinned && none { it.selected }) {
-        val peer = if (!disconnected) screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key } else null
+        // Traffic is held for an exit whose network dropped: that is an offline exit, not one about to start.
+        val lost = screen.exiting && screen.lost
+        val peer = if (!disconnected && !lost) {
+            screen.peers.firstOrNull { !it.peer.shared && it.peer.key == selection.key }
+        } else {
+            null
+        }
         add(
             ExitRow(
                 key = selection.key,
                 name = pinnedDisplayName(screen, selection),
                 peer = peer,
-                offered = false,
+                offered = lost,
                 selected = true,
-                waiting = screen.phase != Phase.CONNECTED,
+                waiting = screen.phase != Phase.CONNECTED && !lost,
             ),
         )
     }

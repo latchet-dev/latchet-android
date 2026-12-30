@@ -75,7 +75,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -1973,7 +1972,7 @@ class Main : ComponentActivity() {
                                         Text(
                                             stringResource(R.string.test),
                                             modifier = if (isTestingThis) {
-                                                Modifier.alpha(0f).clearAndSetSemantics {}
+                                                Modifier.alpha(0f)
                                             } else {
                                                 Modifier
                                             },

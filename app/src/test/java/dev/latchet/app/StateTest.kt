@@ -1256,6 +1256,26 @@ class StateTest {
         )
     }
 
+    @Test fun pinnedExitOfALostNetworkIsOfflineNotWaiting() {
+        val pinned = ExitSelection.Pinned("aa".repeat(32), "office-gw")
+        for (phase in listOf(Phase.CONNECTING, Phase.ERROR)) {
+            val row = exitRows(Screen(phase = phase, exiting = true, lost = true), pinned).single()
+            assertTrue(row.selected)
+            assertEquals(
+                "Offline",
+                exitRowSubtitle(
+                    offered = row.offered,
+                    peer = row.peer,
+                    peerSummary = { "Direct" },
+                    withdrawn = { "No longer an exit node" },
+                    offline = { "Offline" },
+                    waiting = row.waiting,
+                    waitingText = { "Takes effect once connected" },
+                ),
+            )
+        }
+    }
+
     @Test fun withdrawnExitDoesNotShowDirectLatencySubtitle() {
         val onlinePeer = PeerStatus(Peer(name = "eu-central-1", key = "k", ip6 = "", tags = emptyList()), true, "direct", 12)
         val withdrawn = exitRowSubtitle(
