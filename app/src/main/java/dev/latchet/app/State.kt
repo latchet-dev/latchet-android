@@ -302,6 +302,21 @@ internal suspend fun disconnectAndForget(
 internal fun peerDnsName(name: String, suffix: String, shared: Boolean = false): String? =
     if (shared || name.isBlank() || suffix.isBlank()) null else "$name.$suffix"
 
+internal data class PeerCopyTarget(
+    val value: String,
+    val isDnsName: Boolean,
+)
+
+/** The primary address to copy for a peer: its DNS name when available, otherwise its IPv6 address. */
+internal fun peerCopyTarget(peer: PeerStatus, suffix: String): PeerCopyTarget? {
+    val dnsName = peerDnsName(peer.peer.name, suffix, shared = peer.peer.shared)
+    return when {
+        dnsName != null -> PeerCopyTarget(value = dnsName, isDnsName = true)
+        peer.peer.ip6.isNotBlank() -> PeerCopyTarget(value = peer.peer.ip6, isDnsName = false)
+        else -> null
+    }
+}
+
 internal fun peerServiceLabel(service: PeerService): String = "${service.proto}:${service.port}"
 
 internal fun peerServiceEndpoint(dnsName: String?, ip6: String, port: Int): String? = when {

@@ -183,6 +183,8 @@
     <string name="clear_key">清除</string>
     <string name="copy_dns_name">复制 DNS 名称</string>
     <string name="copy_address">复制地址</string>
+    <string name="copy_peer_dns_name">复制 %s 的 DNS 名称</string>
+    <string name="copy_peer_address">复制 %s 的地址</string>
     <string name="reconnect">重新连接</string>
     <string name="back_to_devices">返回设备列表</string>
     <string name="peer_disconnected_notice">VPN 已断开。重新连接后可查看这台设备的实时状态。</string>
