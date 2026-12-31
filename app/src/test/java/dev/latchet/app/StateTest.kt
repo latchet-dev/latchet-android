@@ -7,7 +7,9 @@ import dev.latchet.PeerService
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -20,7 +22,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -2195,6 +2199,377 @@ class StateTest {
             ).joinToString("\n"),
             report,
         )
+    }
+
+    @Test fun networkTrackerMergesCapabilitiesAndLinkPropertiesExcludesVpnAndHandlesLoss() {
+        val tracker = NetworkTracker<String>()
+        assertEquals(NetworkSnapshot(), tracker.snapshot())
+
+        // Capabilities first, then link properties merges both fields in memory.
+        assertEquals(
+            NetworkSnapshot(kind = "wifi", validated = false, privateDnsServer = null),
+            tracker.onCapabilitiesChanged("wifi-1", NetworkCapabilitiesInfo(kind = "wifi", validated = false)),
+        )
+        assertEquals(
+            NetworkSnapshot(kind = "wifi", validated = false, privateDnsServer = "dns.example"),
+            tracker.onLinkPropertiesChanged("wifi-1", "dns.example"),
+        )
+
+        // Link properties arriving before capabilities does not surface until capabilities arrive.
+        assertEquals(
+            NetworkSnapshot(kind = "wifi", validated = false, privateDnsServer = "dns.example"),
+            tracker.onLinkPropertiesChanged("cell-1", "cell-dns.example"),
+        )
+        // Validated cellular becomes preferred uplink while preserving wifi's private DNS order.
+        assertEquals(
+            NetworkSnapshot(kind = "cellular", validated = true, privateDnsServer = "dns.example"),
+            tracker.onCapabilitiesChanged("cell-1", NetworkCapabilitiesInfo(kind = "cellular", validated = true)),
+        )
+
+        // VPN or non-internet network (capabilities = null) is excluded along with its private DNS.
+        assertEquals(
+            NetworkSnapshot(kind = "cellular", validated = true, privateDnsServer = "dns.example"),
+            tracker.onLinkPropertiesChanged("vpn-1", "vpn-dns.example"),
+        )
+        assertEquals(
+            NetworkSnapshot(kind = "cellular", validated = true, privateDnsServer = "dns.example"),
+            tracker.onCapabilitiesChanged("vpn-1", null),
+        )
+
+        // Losing wifi leaves cellular with its cached private DNS.
+        assertEquals(
+            NetworkSnapshot(kind = "cellular", validated = true, privateDnsServer = "cell-dns.example"),
+            tracker.onLost("wifi-1"),
+        )
+
+        // Blank private DNS clears the strict private DNS warning.
+        assertEquals(
+            NetworkSnapshot(kind = "cellular", validated = true, privateDnsServer = null),
+            tracker.onLinkPropertiesChanged("cell-1", "   "),
+        )
+
+        // Losing the last network yields an empty snapshot.
+        assertEquals(NetworkSnapshot(), tracker.onLost("cell-1"))
+    }
+
+    @Test fun networkSnapshotFlowRunsOffMainThreadAvoidsGettersAndUnregistersOnCancel() = runBlocking {
+        val mainThreadId = Thread.currentThread().id
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-io") }
+        val callbackExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-connectivity") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        try {
+            val registeredListener = CompletableDeferred<NetworkMonitorListener<String>>()
+            val unregistered = CompletableDeferred<Long>()
+            val registerThreadId = AtomicReference<Long>()
+            val fallbackCalls = AtomicInteger(0)
+
+            val source = object : NetworkMonitorSource<String> {
+                override fun registerCallback(listener: NetworkMonitorListener<String>): NetworkMonitorRegistration {
+                    registerThreadId.set(Thread.currentThread().id)
+                    registeredListener.complete(listener)
+                    return NetworkMonitorRegistration {
+                        unregistered.complete(Thread.currentThread().id)
+                    }
+                }
+
+                override fun readActiveNetworkFallback(): NetworkSnapshot {
+                    fallbackCalls.incrementAndGet()
+                    return NetworkSnapshot(kind = "wifi", validated = true)
+                }
+            }
+
+            val resumeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+            val emissions = Channel<NetworkSnapshot>(Channel.UNLIMITED)
+            val collectorJob = launch {
+                networkSnapshotFlow(
+                    source = source,
+                    resumeEvents = resumeEvents,
+                    ioDispatcher = ioDispatcher,
+                    initialOfflineTimeoutMs = 5_000L,
+                ).collect { emissions.send(it) }
+            }
+
+            val listener = withTimeout(2_000) { registeredListener.await() }
+            assertNotEquals("registerCallback must run off main thread", mainThreadId, registerThreadId.get())
+
+            // ON_RESUME does not trigger fallback reads when callback registration succeeded.
+            resumeEvents.tryEmit(Unit)
+            delay(20)
+            assertEquals(0, fallbackCalls.get())
+
+            // Deliver callbacks on background connectivity thread; link properties before capabilities
+            // must not emit a premature empty NetworkSnapshot(kind = null) flash.
+            callbackExecutor.execute {
+                listener.onAvailable("wifi-1")
+                listener.onLinkPropertiesChanged("wifi-1", "dns.quad9.net")
+                listener.onCapabilitiesChanged("wifi-1", NetworkCapabilitiesInfo(kind = "wifi", validated = true))
+            }
+            assertEquals(
+                NetworkSnapshot(kind = "wifi", validated = true, privateDnsServer = "dns.quad9.net"),
+                withTimeout(2_000) { emissions.receive() },
+            )
+
+            // Handover to cellular and loss of wifi updates in memory with zero fallback calls.
+            callbackExecutor.execute {
+                listener.onAvailable("cell-1")
+                listener.onCapabilitiesChanged("cell-1", NetworkCapabilitiesInfo(kind = "cellular", validated = true))
+                listener.onLinkPropertiesChanged("cell-1", null)
+                listener.onLost("wifi-1")
+            }
+            assertEquals(
+                NetworkSnapshot(kind = "cellular", validated = true, privateDnsServer = null),
+                withTimeout(2_000) { emissions.receive() },
+            )
+            assertEquals(0, fallbackCalls.get())
+
+            // Leaving composition cancels collection and unregisters callback off main thread.
+            collectorJob.cancelAndJoin()
+            val unregisterThreadId = withTimeout(2_000) { unregistered.await() }
+            assertNotEquals("unregisterCallback must run off main thread", mainThreadId, unregisterThreadId)
+        } finally {
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+            callbackExecutor.shutdownNow()
+        }
+    }
+
+    @Test fun networkSnapshotFlowEmitsOfflineSnapshotAfterInitialTimeoutWhenNoNetworksArrive() = runBlocking {
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-io-offline") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        try {
+            val source = object : NetworkMonitorSource<String> {
+                override fun registerCallback(listener: NetworkMonitorListener<String>) =
+                    NetworkMonitorRegistration {}
+
+                override fun readActiveNetworkFallback(): NetworkSnapshot {
+                    fail("fallback must not be called when registration succeeds")
+                    return NetworkSnapshot()
+                }
+            }
+            val first = CompletableDeferred<NetworkSnapshot>()
+            val job = launch {
+                networkSnapshotFlow(
+                    source = source,
+                    resumeEvents = emptyFlow(),
+                    ioDispatcher = ioDispatcher,
+                    initialOfflineTimeoutMs = 20L,
+                ).collect { first.complete(it) }
+            }
+            assertEquals(NetworkSnapshot(), withTimeout(2_000) { first.await() })
+            job.cancelAndJoin()
+        } finally {
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test fun networkSnapshotFlowFallbackPollsOnIoDispatcherOnMountAndResumeWhenRegistrationFails() = runBlocking {
+        val mainThreadId = Thread.currentThread().id
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-io-fallback") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        try {
+            val pollThreads = mutableListOf<Long>()
+            val currentSnapshot = AtomicReference(NetworkSnapshot(kind = "wifi", validated = true))
+            val source = object : NetworkMonitorSource<String> {
+                override fun registerCallback(listener: NetworkMonitorListener<String>): NetworkMonitorRegistration {
+                    throw RuntimeException("Too many network callbacks")
+                }
+
+                override fun readActiveNetworkFallback(): NetworkSnapshot {
+                    synchronized(pollThreads) { pollThreads += Thread.currentThread().id }
+                    return currentSnapshot.get()
+                }
+            }
+            val resumeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+            val emissions = Channel<NetworkSnapshot>(Channel.UNLIMITED)
+            val job = launch {
+                networkSnapshotFlow(
+                    source = source,
+                    resumeEvents = resumeEvents,
+                    ioDispatcher = ioDispatcher,
+                ).collect { emissions.send(it) }
+            }
+
+            // Initial fallback snapshot on mount.
+            assertEquals(NetworkSnapshot(kind = "wifi", validated = true), withTimeout(2_000) { emissions.receive() })
+
+            // Returning from Settings triggers ON_RESUME fallback refresh on ioDispatcher.
+            currentSnapshot.set(NetworkSnapshot(kind = "cellular", validated = true, privateDnsServer = "dns.google"))
+            resumeEvents.tryEmit(Unit)
+            assertEquals(
+                NetworkSnapshot(kind = "cellular", validated = true, privateDnsServer = "dns.google"),
+                withTimeout(2_000) { emissions.receive() },
+            )
+
+            synchronized(pollThreads) {
+                assertEquals(2, pollThreads.size)
+                assertTrue("all fallback polls must run off main thread", pollThreads.all { it != mainThreadId })
+            }
+            job.cancelAndJoin()
+        } finally {
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test fun diagnoseNetworkMonitorBenchmarkEliminatesMainThreadIpcAndCallbackGetters() = runBlocking {
+        val mainThreadId = Thread.currentThread().id
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "bench-io") }
+        val callbackExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "bench-connectivity") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        try {
+            class InstrumentedConnectivity {
+                val mainThreadIpcCount = AtomicInteger(0)
+                val getterCallCount = AtomicInteger(0)
+
+                private fun recordIpc(isGetter: Boolean) {
+                    if (isGetter) getterCallCount.incrementAndGet()
+                    if (Thread.currentThread().id == mainThreadId) {
+                        mainThreadIpcCount.incrementAndGet()
+                    }
+                    // Simulate minimal Binder IPC overhead (~100us) for wall-time comparison.
+                    val end = System.nanoTime() + 100_000L
+                    while (System.nanoTime() < end) { /* spin */ }
+                }
+
+                fun activeNetwork(): String {
+                    recordIpc(isGetter = false)
+                    return "net-1"
+                }
+
+                fun getNetworkCapabilities(network: String): NetworkCapabilitiesInfo {
+                    recordIpc(isGetter = true)
+                    return NetworkCapabilitiesInfo(kind = if (network == "net-1") "wifi" else "cellular", validated = true)
+                }
+
+                fun getLinkProperties(@Suppress("UNUSED_PARAMETER") network: String): String? {
+                    recordIpc(isGetter = true)
+                    return null
+                }
+            }
+
+            // Baseline: synchronous main-thread remember + mount refreshTracked + ON_RESUME (N=3) + 10 callbacks.
+            val baselineConn = InstrumentedConnectivity()
+            val baselineStartNs = System.nanoTime()
+            // Open: 3 IPCs in remember + 3 IPCs in DisposableEffect mount refreshTracked = 6 IPCs.
+            repeat(2) {
+                val active = baselineConn.activeNetwork()
+                baselineConn.getNetworkCapabilities(active)
+                baselineConn.getLinkProperties(active)
+            }
+            val baselineOpenIpcs = baselineConn.mainThreadIpcCount.get()
+            // ON_RESUME with N = 3 tracked networks: 1 activeNetwork + 2*3 getters = 7 IPCs.
+            val resumeStartIpcs = baselineConn.mainThreadIpcCount.get()
+            baselineConn.activeNetwork()
+            for (n in listOf("net-1", "net-2", "net-3")) {
+                baselineConn.getNetworkCapabilities(n)
+                baselineConn.getLinkProperties(n)
+            }
+            val baselineResumeIpcs = baselineConn.mainThreadIpcCount.get() - resumeStartIpcs
+            // 10 rapid callback updates on main thread: 1-2 synchronous getters per event (15 total).
+            val callbackStartIpcs = baselineConn.mainThreadIpcCount.get()
+            repeat(10) { i ->
+                if (i % 2 == 0) {
+                    baselineConn.getLinkProperties("net-1")
+                } else {
+                    baselineConn.getNetworkCapabilities("net-1")
+                    baselineConn.getLinkProperties("net-1")
+                }
+            }
+            val baselineCallbackIpcs = baselineConn.mainThreadIpcCount.get() - callbackStartIpcs
+            val baselineMainThreadWallNs = System.nanoTime() - baselineStartNs
+
+            assertEquals(6, baselineOpenIpcs)
+            assertEquals(7, baselineResumeIpcs)
+            assertTrue(baselineCallbackIpcs in 10..20)
+
+            // Post-fix: off-main-thread callbackFlow with cached per-network capabilities & link properties.
+            val postFixConn = InstrumentedConnectivity()
+            val registeredListener = CompletableDeferred<NetworkMonitorListener<String>>()
+            val source = object : NetworkMonitorSource<String> {
+                override fun registerCallback(listener: NetworkMonitorListener<String>): NetworkMonitorRegistration {
+                    if (Thread.currentThread().id == mainThreadId) {
+                        postFixConn.mainThreadIpcCount.incrementAndGet()
+                    }
+                    registeredListener.complete(listener)
+                    return NetworkMonitorRegistration {
+                        if (Thread.currentThread().id == mainThreadId) {
+                            postFixConn.mainThreadIpcCount.incrementAndGet()
+                        }
+                    }
+                }
+
+                override fun readActiveNetworkFallback(): NetworkSnapshot {
+                    val active = postFixConn.activeNetwork()
+                    val caps = postFixConn.getNetworkCapabilities(active)
+                    val dns = postFixConn.getLinkProperties(active)
+                    return summarizeNetworks(listOf(ObservedNetwork(caps.kind, caps.validated, dns)))
+                }
+            }
+
+            val resumeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+            val emissions = Channel<NetworkSnapshot>(Channel.UNLIMITED)
+            val postFixMainStartNs = System.nanoTime()
+            val job = launch {
+                networkSnapshotFlow(
+                    source = source,
+                    resumeEvents = resumeEvents,
+                    ioDispatcher = ioDispatcher,
+                    initialOfflineTimeoutMs = 5_000L,
+                ).collect { emissions.send(it) }
+            }
+            val postFixOpenMainWallNs = System.nanoTime() - postFixMainStartNs
+            val listener = withTimeout(2_000) { registeredListener.await() }
+            val postFixOpenIpcs = postFixConn.mainThreadIpcCount.get()
+
+            // Seed N = 3 tracked networks off the main thread, then trigger ON_RESUME.
+            callbackExecutor.execute {
+                for (n in listOf("net-1", "net-2", "net-3")) {
+                    listener.onAvailable(n)
+                    listener.onCapabilitiesChanged(n, NetworkCapabilitiesInfo(kind = if (n == "net-1") "wifi" else "cellular", validated = true))
+                    listener.onLinkPropertiesChanged(n, null)
+                }
+            }
+            withTimeout(2_000) { emissions.receive() }
+
+            val postFixResumeStartNs = System.nanoTime()
+            resumeEvents.tryEmit(Unit)
+            val postFixResumeMainWallNs = System.nanoTime() - postFixResumeStartNs
+            val postFixResumeIpcs = postFixConn.mainThreadIpcCount.get()
+
+            // Deliver 10 rapid callback updates off the main thread.
+            callbackExecutor.execute {
+                repeat(10) { i ->
+                    if (i % 2 == 0) {
+                        listener.onCapabilitiesChanged("net-1", NetworkCapabilitiesInfo(kind = "wifi", validated = i % 4 == 0))
+                    } else {
+                        listener.onLinkPropertiesChanged("net-1", if (i == 9) "dns.final" else "dns.$i")
+                    }
+                }
+            }
+            withTimeout(2_000) {
+                while (true) {
+                    val snapshot = emissions.receive()
+                    if (snapshot.privateDnsServer == "dns.final") break
+                }
+            }
+            val postFixTotalMainIpcs = postFixConn.mainThreadIpcCount.get()
+            val postFixGetterCalls = postFixConn.getterCallCount.get()
+            job.cancelAndJoin()
+
+            assertEquals("post-fix open must execute 0 main-thread IPCs", 0, postFixOpenIpcs)
+            assertEquals("post-fix ON_RESUME must execute 0 main-thread IPCs", 0, postFixResumeIpcs)
+            assertEquals("post-fix callbacks must execute 0 main-thread IPCs", 0, postFixTotalMainIpcs)
+            assertEquals("post-fix callbacks must invoke 0 synchronous getters", 0, postFixGetterCalls)
+            assertTrue(
+                "post-fix main-thread work (${postFixOpenMainWallNs + postFixResumeMainWallNs}ns) should beat baseline (${baselineMainThreadWallNs}ns)",
+                postFixOpenMainWallNs + postFixResumeMainWallNs < baselineMainThreadWallNs,
+            )
+        } finally {
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+            callbackExecutor.shutdownNow()
+        }
     }
 
     // A device in one network, as the tile and the notification see it.

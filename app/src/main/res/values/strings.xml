@@ -106,6 +106,7 @@
     <string name="disconnect_lockdown_title">Disconnect VPN?</string>
     <string name="disconnect_lockdown_hint">“Block connections without VPN” is on in Android settings. Disconnecting will block all internet traffic until you reconnect or turn it off.</string>
     <string name="check_network">Device network</string>
+    <string name="net_checking">Checking…</string>
     <string name="net_wifi">Wi-Fi</string>
     <string name="net_cell">Mobile data</string>
     <string name="net_ethernet">Ethernet</string>

@@ -7,18 +7,23 @@ import dev.latchet.NativeEvent
 import dev.latchet.PeerService
 import dev.latchet.PeerStatus
 import dev.latchet.PowerMode
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
@@ -28,6 +33,7 @@ import java.math.BigInteger
 import java.net.InetAddress
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -1142,6 +1148,157 @@ internal fun summarizeNetworks(networks: Collection<ObservedNetwork>): NetworkSn
         privateDnsServer = privateDns,
     )
 }
+
+internal data class NetworkCapabilitiesInfo(
+    val kind: String,
+    val validated: Boolean,
+)
+
+/**
+ * Pure per-network state tracker that stores capabilities and Private DNS link properties
+ * separately so network callback updates compute [NetworkSnapshot] in memory without
+ * synchronous ConnectivityManager getters.
+ */
+internal class NetworkTracker<K> {
+    private data class Entry(
+        val capabilities: NetworkCapabilitiesInfo? = null,
+        val privateDnsServer: String? = null,
+    )
+
+    private val entries = LinkedHashMap<K, Entry>()
+
+    @Synchronized
+    fun onCapabilitiesChanged(network: K, capabilities: NetworkCapabilitiesInfo?): NetworkSnapshot {
+        val current = entries[network]
+        if (capabilities == null) {
+            if (current != null) {
+                entries[network] = current.copy(capabilities = null)
+            }
+        } else {
+            entries[network] = (current ?: Entry()).copy(capabilities = capabilities)
+        }
+        return snapshot()
+    }
+
+    @Synchronized
+    fun onLinkPropertiesChanged(network: K, privateDnsServer: String?): NetworkSnapshot {
+        val normalized = privateDnsServer?.takeIf(String::isNotBlank)
+        val current = entries[network] ?: Entry()
+        entries[network] = current.copy(privateDnsServer = normalized)
+        return snapshot()
+    }
+
+    @Synchronized
+    fun onLost(network: K): NetworkSnapshot {
+        entries.remove(network)
+        return snapshot()
+    }
+
+    @Synchronized
+    fun snapshot(): NetworkSnapshot = summarizeNetworks(
+        entries.values.mapNotNull { entry ->
+            val caps = entry.capabilities ?: return@mapNotNull null
+            ObservedNetwork(
+                kind = caps.kind,
+                validated = caps.validated,
+                privateDnsServer = entry.privateDnsServer,
+            )
+        }
+    )
+}
+
+internal interface NetworkMonitorListener<K> {
+    fun onAvailable(network: K)
+    fun onCapabilitiesChanged(network: K, capabilities: NetworkCapabilitiesInfo?)
+    fun onLinkPropertiesChanged(network: K, privateDnsServer: String?)
+    fun onLost(network: K)
+}
+
+internal fun interface NetworkMonitorRegistration {
+    fun unregister()
+}
+
+internal interface NetworkMonitorSource<K> {
+    fun registerCallback(listener: NetworkMonitorListener<K>): NetworkMonitorRegistration
+    fun readActiveNetworkFallback(): NetworkSnapshot
+}
+
+internal const val NETWORK_OFFLINE_INITIAL_DELAY_MS = 300L
+
+/**
+ * Observes device network state off the main thread. Registration, fallback reads, and
+ * unregistration execute on [ioDispatcher], while callback updates compute [NetworkSnapshot]
+ * from cached per-network payloads without synchronous ConnectivityManager getters.
+ */
+internal fun <K> networkSnapshotFlow(
+    source: NetworkMonitorSource<K>,
+    resumeEvents: Flow<Unit>,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    initialOfflineTimeoutMs: Long = NETWORK_OFFLINE_INITIAL_DELAY_MS,
+): Flow<NetworkSnapshot> = callbackFlow {
+    val tracker = NetworkTracker<K>()
+    val emittedInitial = AtomicBoolean(false)
+
+    val listener = object : NetworkMonitorListener<K> {
+        override fun onAvailable(network: K) {
+            // On Android API 29+, onCapabilitiesChanged and onLinkPropertiesChanged follow
+            // immediately with full payloads, so no synchronous getters are needed here.
+        }
+
+        override fun onCapabilitiesChanged(network: K, capabilities: NetworkCapabilitiesInfo?) {
+            val next = tracker.onCapabilitiesChanged(network, capabilities)
+            if (next.kind != null || emittedInitial.get()) {
+                emittedInitial.set(true)
+                trySend(next)
+            }
+        }
+
+        override fun onLinkPropertiesChanged(network: K, privateDnsServer: String?) {
+            val next = tracker.onLinkPropertiesChanged(network, privateDnsServer)
+            if (next.kind != null || emittedInitial.get()) {
+                emittedInitial.set(true)
+                trySend(next)
+            }
+        }
+
+        override fun onLost(network: K) {
+            emittedInitial.set(true)
+            trySend(tracker.onLost(network))
+        }
+    }
+
+    var registration: NetworkMonitorRegistration? = null
+    val registered = try {
+        registration = source.registerCallback(listener)
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    val backgroundJob = if (registered) {
+        launch {
+            delay(initialOfflineTimeoutMs)
+            if (emittedInitial.compareAndSet(false, true)) {
+                trySend(tracker.snapshot())
+            }
+        }
+    } else {
+        // Fallback when callback registration is rejected: subscribe before emitting the initial
+        // snapshot so ON_RESUME events arriving right after mount are never missed.
+        val resumeJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            resumeEvents.collect {
+                trySend(source.readActiveNetworkFallback())
+            }
+        }
+        trySend(source.readActiveNetworkFallback())
+        resumeJob
+    }
+
+    awaitClose {
+        backgroundJob.cancel()
+        registration?.unregister()
+    }
+}.distinctUntilChanged().flowOn(ioDispatcher)
 
 internal const val PEER_SEARCH_THRESHOLD = 8
 

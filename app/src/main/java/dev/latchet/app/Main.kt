@@ -15,8 +15,6 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -95,7 +93,10 @@ import androidx.lifecycle.lifecycleScope
 import dev.latchet.Latchet
 import dev.latchet.PeerService
 import dev.latchet.PeerStatus
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -2078,13 +2079,7 @@ class Main : ComponentActivity() {
         )
     }
 
-    private fun readObservedNetwork(
-        connectivity: ConnectivityManager,
-        network: Network,
-        capabilities: NetworkCapabilities? = null,
-        linkProperties: LinkProperties? = null,
-    ): ObservedNetwork? {
-        val caps = capabilities ?: connectivity.getNetworkCapabilities(network) ?: return null
+    private fun extractNetworkCapabilities(caps: NetworkCapabilities): NetworkCapabilitiesInfo? {
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
             return null
         }
@@ -2095,76 +2090,30 @@ class Main : ComponentActivity() {
             else -> "other"
         }
         val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        // Strict Private DNS sends every lookup to the chosen server, which cannot answer for network names.
-        val privateDns = (linkProperties ?: connectivity.getLinkProperties(network))
-            ?.privateDnsServerName
-            ?.takeIf(String::isNotBlank)
-        return ObservedNetwork(kind = kind, validated = validated, privateDnsServer = privateDns)
+        return NetworkCapabilitiesInfo(kind = kind, validated = validated)
     }
 
-    @Composable
-    private fun rememberNetworkSnapshot(): State<NetworkSnapshot> {
-        val connectivity = remember { getSystemService(ConnectivityManager::class.java) }
-        val lifecycleOwner = LocalLifecycleOwner.current
-        val snapshot = remember {
-            mutableStateOf(
-                connectivity?.activeNetwork
-                    ?.let { readObservedNetwork(connectivity, it) }
-                    ?.let { summarizeNetworks(listOf(it)) }
-                    ?: NetworkSnapshot()
-            )
-        }
-        DisposableEffect(connectivity, lifecycleOwner) {
-            if (connectivity == null) return@DisposableEffect onDispose {}
-            val tracked = LinkedHashMap<Network, ObservedNetwork>()
-            fun publish() {
-                snapshot.value = summarizeNetworks(tracked.values)
-            }
-            fun update(network: Network, caps: NetworkCapabilities? = null, link: LinkProperties? = null) {
-                val observed = readObservedNetwork(connectivity, network, caps, link)
-                if (observed != null) tracked[network] = observed else tracked.remove(network)
-                publish()
-            }
-            fun refreshTracked() {
-                val candidates = LinkedHashSet<Network>(tracked.keys)
-                connectivity.activeNetwork?.let { candidates.add(it) }
-                for (network in candidates) {
-                    val observed = readObservedNetwork(connectivity, network)
-                    if (observed != null) tracked[network] = observed else tracked.remove(network)
+    // Strict Private DNS sends every lookup to the chosen server, which cannot answer for network names.
+    private fun extractPrivateDns(linkProperties: LinkProperties?): String? =
+        linkProperties?.privateDnsServerName?.takeIf(String::isNotBlank)
+
+    private fun androidNetworkMonitorSource(connectivity: ConnectivityManager): NetworkMonitorSource<Network> =
+        object : NetworkMonitorSource<Network> {
+            override fun registerCallback(listener: NetworkMonitorListener<Network>): NetworkMonitorRegistration {
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = listener.onAvailable(network)
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+                        listener.onCapabilitiesChanged(network, extractNetworkCapabilities(networkCapabilities))
+                    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                        listener.onLinkPropertiesChanged(network, extractPrivateDns(linkProperties))
+                    override fun onLost(network: Network) = listener.onLost(network)
                 }
-                publish()
-            }
-            val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = update(network)
-                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
-                    update(network, caps = networkCapabilities)
-                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
-                    update(network, link = linkProperties)
-                override fun onLost(network: Network) {
-                    tracked.remove(network)
-                    publish()
-                }
-            }
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
-            val mainHandler = Handler(Looper.getMainLooper())
-            var registered = false
-            try {
-                connectivity.registerNetworkCallback(request, callback, mainHandler)
-                registered = true
-            } catch (_: RuntimeException) {
-                // Fall back to activeNetwork refresh if callback registration is rejected.
-            }
-            refreshTracked()
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) refreshTracked()
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose {
-                lifecycleOwner.lifecycle.removeObserver(observer)
-                if (registered) {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+                connectivity.registerNetworkCallback(request, callback)
+                return NetworkMonitorRegistration {
                     try {
                         connectivity.unregisterNetworkCallback(callback)
                     } catch (_: IllegalArgumentException) {
@@ -2172,8 +2121,45 @@ class Main : ComponentActivity() {
                     }
                 }
             }
+
+            override fun readActiveNetworkFallback(): NetworkSnapshot {
+                val active = connectivity.activeNetwork ?: return NetworkSnapshot()
+                val caps = connectivity.getNetworkCapabilities(active)?.let(::extractNetworkCapabilities)
+                    ?: return NetworkSnapshot()
+                val privateDns = extractPrivateDns(connectivity.getLinkProperties(active))
+                return summarizeNetworks(
+                    listOf(ObservedNetwork(kind = caps.kind, validated = caps.validated, privateDnsServer = privateDns))
+                )
+            }
         }
-        return snapshot
+
+    @Composable
+    private fun rememberNetworkSnapshot(): State<NetworkSnapshot?> {
+        val connectivity = remember { getSystemService(ConnectivityManager::class.java) }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val resumeEvents = remember {
+            MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        }
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    resumeEvents.tryEmit(Unit)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+        val snapshots = remember(connectivity, resumeEvents) {
+            if (connectivity == null) {
+                flowOf(NetworkSnapshot())
+            } else {
+                networkSnapshotFlow(
+                    source = androidNetworkMonitorSource(connectivity),
+                    resumeEvents = resumeEvents,
+                )
+            }
+        }
+        return snapshots.collectAsState(initial = null)
     }
 
     @Composable
@@ -2192,6 +2178,11 @@ class Main : ComponentActivity() {
             LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
                 item {
                     when {
+                        network == null -> Check(
+                            CheckLevel.IDLE,
+                            stringResource(R.string.check_network),
+                            stringResource(R.string.net_checking),
+                        )
                         network.kind == null -> Check(
                             CheckLevel.FAIL,
                             stringResource(R.string.check_network),
@@ -2293,7 +2284,7 @@ class Main : ComponentActivity() {
                         )
                     }
                 }
-                network.privateDnsServer?.let { privateDns ->
+                network?.privateDnsServer?.let { privateDns ->
                     item {
                         Check(
                             CheckLevel.WARN,
@@ -2315,7 +2306,7 @@ class Main : ComponentActivity() {
                         sdkInt = Build.VERSION.SDK_INT,
                         manufacturer = Build.MANUFACTURER,
                         model = Build.MODEL,
-                        network = networkState.value,
+                        network = networkState.value ?: NetworkSnapshot(),
                         vpn = vpn,
                         networkCount = networks.size,
                         autostart = prefs.getBoolean(PREF_AUTOSTART, false),

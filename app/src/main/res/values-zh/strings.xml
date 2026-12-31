@@ -106,6 +106,7 @@
     <string name="disconnect_lockdown_title">断开 VPN？</string>
     <string name="disconnect_lockdown_hint">系统设置中已开启“阻止无 VPN 连接”。断开后将无法访问互联网，直到重新连接或在系统设置中关闭该选项。</string>
     <string name="check_network">设备网络</string>
+    <string name="net_checking">正在检查…</string>
     <string name="net_wifi">Wi-Fi</string>
     <string name="net_cell">移动数据</string>
     <string name="net_ethernet">以太网</string>
