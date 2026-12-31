@@ -418,72 +418,65 @@ internal class MainViewModel internal constructor(
         peerProbe = peerProbe.copy(port = value.filter(Char::isDigit).take(5))
     }
 
-    fun testServicePort(key: String, port: Int, node: Node?): Boolean =
-        testServicePortWith(key, port, node?.let { n -> { target, p -> n.dial(target, p, 10.seconds).close() } })
+    private fun dialAdapter(node: Node?): (suspend (String, Int) -> Unit)? =
+        node?.let { n -> { target, port -> n.dial(target, port, 10.seconds).close() } }
 
-    internal fun testServicePortWith(key: String, port: Int, dial: (suspend (String, Int) -> Unit)?): Boolean {
+    private fun runProbe(
+        key: String,
+        port: Int?,
+        dial: (suspend (String, Int) -> Unit)?,
+        onStart: (PeerProbeState) -> PeerProbeState,
+        onFinish: (PeerProbeState, ProbeOutcome) -> PeerProbeState,
+    ): Boolean {
         if (peerProbe.key != key || peerProbe.anyTesting) return false
-        if (port !in 1..65535) {
-            peerProbe = peerProbe.copy(
-                serviceOutcomes = peerProbe.serviceOutcomes + (port to ProbeOutcome.Message(R.string.port_invalid)),
-            )
+        if (port == null || port !in 1..65535) {
+            peerProbe = onFinish(peerProbe, ProbeOutcome.Message(R.string.port_invalid))
             return false
         }
         if (dial == null) {
-            peerProbe = peerProbe.copy(
-                serviceOutcomes = peerProbe.serviceOutcomes + (port to ProbeOutcome.Message(R.string.dial_off)),
-            )
+            peerProbe = onFinish(peerProbe, ProbeOutcome.Message(R.string.dial_off))
             return false
         }
         probeJob?.cancel()
         val seq = ++probeSeq
-        peerProbe = peerProbe.copy(
-            testingServicePort = port,
-            serviceOutcomes = peerProbe.serviceOutcomes - port,
-        )
+        peerProbe = onStart(peerProbe)
         probeJob = scope.launch(mainDispatcher) {
             val result = withContext(ioDispatcher) {
                 probePort(dial, key, port, nowMs)
             }
             if (probeSeq == seq && peerProbe.key == key) {
-                peerProbe = peerProbe.copy(
-                    testingServicePort = null,
-                    serviceOutcomes = peerProbe.serviceOutcomes + (port to result),
-                )
+                peerProbe = onFinish(peerProbe, result)
                 probeJob = null
             }
         }
         return true
     }
+
+    fun testServicePort(key: String, port: Int, node: Node?): Boolean =
+        testServicePortWith(key, port, dialAdapter(node))
+
+    internal fun testServicePortWith(key: String, port: Int, dial: (suspend (String, Int) -> Unit)?): Boolean =
+        runProbe(
+            key = key,
+            port = port,
+            dial = dial,
+            onStart = { it.copy(testingServicePort = port, serviceOutcomes = it.serviceOutcomes - port) },
+            onFinish = { state, outcome ->
+                state.copy(testingServicePort = null, serviceOutcomes = state.serviceOutcomes + (port to outcome))
+            },
+        )
 
     fun startProbe(key: String, node: Node?): Boolean =
-        startProbeWith(key, node?.let { n -> { target, port -> n.dial(target, port, 10.seconds).close() } })
+        startProbeWith(key, dialAdapter(node))
 
-    internal fun startProbeWith(key: String, dial: (suspend (String, Int) -> Unit)?): Boolean {
-        if (peerProbe.key != key || peerProbe.anyTesting) return false
-        val number = peerProbe.port.toIntOrNull()
-        if (number == null || number !in 1..65535) {
-            peerProbe = peerProbe.copy(outcome = ProbeOutcome.Message(R.string.port_invalid))
-            return false
-        }
-        if (dial == null) {
-            peerProbe = peerProbe.copy(outcome = ProbeOutcome.Message(R.string.dial_off))
-            return false
-        }
-        probeJob?.cancel()
-        val seq = ++probeSeq
-        peerProbe = peerProbe.copy(testing = true, outcome = null)
-        probeJob = scope.launch(mainDispatcher) {
-            val result = withContext(ioDispatcher) {
-                probePort(dial, key, number, nowMs)
-            }
-            if (probeSeq == seq && peerProbe.key == key) {
-                peerProbe = peerProbe.copy(testing = false, outcome = result)
-                probeJob = null
-            }
-        }
-        return true
-    }
+    internal fun startProbeWith(key: String, dial: (suspend (String, Int) -> Unit)?): Boolean =
+        runProbe(
+            key = key,
+            port = peerProbe.port.toIntOrNull(),
+            dial = dial,
+            onStart = { it.copy(testing = true, outcome = null) },
+            onFinish = { state, outcome -> state.copy(testing = false, outcome = outcome) },
+        )
 
     fun startPing(
         key: String,

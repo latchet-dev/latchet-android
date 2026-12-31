@@ -324,6 +324,18 @@ class MainViewModelTest {
             assertEquals(ProbeOutcome.Reachable(22, 14L), model.peerProbe.serviceOutcomes[22])
             assertEquals(ProbeOutcome.Message(R.string.dial_unavailable), model.peerProbe.serviceOutcomes[3000])
             assertEquals("8080", model.peerProbe.port)
+
+            // Out-of-range service ports fail with port_invalid without starting a probe or mutating manual/other state.
+            assertFalse(model.testServicePortWith("peer-1", 0) { _, _ -> })
+            assertEquals(ProbeOutcome.Message(R.string.port_invalid), model.peerProbe.serviceOutcomes[0])
+            assertFalse(model.testServicePortWith("peer-1", 70000) { _, _ -> })
+            assertEquals(ProbeOutcome.Message(R.string.port_invalid), model.peerProbe.serviceOutcomes[70000])
+            assertNull(model.peerProbe.testingServicePort)
+            assertFalse(model.peerProbe.anyTesting)
+            assertEquals("8080", model.peerProbe.port)
+            assertNull(model.peerProbe.outcome)
+            assertEquals(ProbeOutcome.Reachable(22, 14L), model.peerProbe.serviceOutcomes[22])
+            assertEquals(ProbeOutcome.Message(R.string.dial_unavailable), model.peerProbe.serviceOutcomes[3000])
         } finally {
             scope.cancel()
         }
