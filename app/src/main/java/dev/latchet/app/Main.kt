@@ -1490,7 +1490,7 @@ class Main : ComponentActivity() {
         val activeNode = Connection.nodes[screen.id]
         val canTestService = pageState is PeerPageState.Live && activeNode != null
         val run: () -> Unit = {
-            if (model.startProbe(key, activeNode)) keyboard?.hide()
+            if (canTestService && model.startProbe(key, activeNode, canTest = canTestService)) keyboard?.hide()
         }
         val runService: (Int) -> Unit = { servicePort ->
             if (model.testServicePort(key, servicePort, activeNode)) keyboard?.hide()
@@ -1650,17 +1650,18 @@ class Main : ComponentActivity() {
                         OutlinedTextField(
                             value = port,
                             onValueChange = { value -> model.updatePort(key, value) },
+                            enabled = canTestService,
                             label = { Text(stringResource(R.string.port)) },
                             placeholder = { Text(stringResource(R.string.port_example)) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(onGo = { if (port.isNotEmpty() && !anyTesting) run() }),
+                            keyboardActions = KeyboardActions(onGo = { if (canTestService && port.isNotEmpty() && !anyTesting) run() }),
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(12.dp))
                         Button(
                             onClick = run,
-                            enabled = port.isNotEmpty() && !anyTesting,
+                            enabled = canTestService && port.isNotEmpty() && !anyTesting,
                             modifier = Modifier.padding(top = 8.dp).height(48.dp),
                         ) { Text(stringResource(R.string.test)) }
                     }

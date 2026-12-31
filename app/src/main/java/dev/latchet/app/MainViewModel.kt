@@ -452,11 +452,22 @@ internal class MainViewModel internal constructor(
         return true
     }
 
-    fun startProbe(key: String, node: Node?): Boolean =
-        startProbeWith(key, node?.let { n -> { target, port -> n.dial(target, port, 10.seconds).close() } })
+    fun startProbe(key: String, node: Node?, canTest: Boolean = true): Boolean =
+        startProbeWith(
+            key = key,
+            canTest = canTest,
+            dial = node?.let { n -> { target, port -> n.dial(target, port, 10.seconds).close() } },
+        )
 
-    internal fun startProbeWith(key: String, dial: (suspend (String, Int) -> Unit)?): Boolean {
-        if (peerProbe.key != key || peerProbe.anyTesting) return false
+    internal fun startProbeWith(key: String, dial: (suspend (String, Int) -> Unit)?): Boolean =
+        startProbeWith(key = key, canTest = true, dial = dial)
+
+    internal fun startProbeWith(
+        key: String,
+        canTest: Boolean,
+        dial: (suspend (String, Int) -> Unit)?,
+    ): Boolean {
+        if (!canTest || peerProbe.key != key || peerProbe.anyTesting) return false
         val number = peerProbe.port.toIntOrNull()
         if (number == null || number !in 1..65535) {
             peerProbe = peerProbe.copy(outcome = ProbeOutcome.Message(R.string.port_invalid))

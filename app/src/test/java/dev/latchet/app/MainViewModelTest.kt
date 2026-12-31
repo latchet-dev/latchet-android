@@ -1185,4 +1185,107 @@ class MainViewModelTest {
             scope.cancel()
         }
     }
+
+    @Test fun manualProbeIsBlockedWhenPeerIsNotLive() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = MainViewModel(
+            testScope = scope,
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            nowMs = { 0L },
+        )
+        val peer = PeerStatus(
+            peer = Peer(key = "peer-1", name = "studio-mac", ip6 = "fd00::1", tags = listOf("ssh")),
+            online = true,
+            path = "direct",
+            rttMs = 10L,
+        )
+        val otherPeer = PeerStatus(
+            peer = Peer(key = "peer-2", name = "build-box", ip6 = "fd00::2"),
+            online = true,
+            path = "relay",
+            rttMs = 25L,
+        )
+        var dialCalls = 0
+        try {
+            model.openPeer(peer)
+            model.updatePort("peer-1", "22")
+
+            // 1. Disconnected fallback: canTest = false leaves outcome null and does not dial.
+            val disconnectedScreen = Screen(phase = Phase.OFFLINE, peers = emptyList())
+            model.syncPeerSnapshot(disconnectedScreen.peers)
+            val disconnectedState = resolvePeerPageState(
+                key = "peer-1",
+                screen = disconnectedScreen,
+                snapshot = model.peerSnapshot,
+                hasSavedNetwork = true,
+            )
+            assertEquals(
+                PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.DISCONNECTED, canReconnect = true),
+                disconnectedState,
+            )
+            assertFalse(model.startProbeWith("peer-1", canTest = disconnectedState is PeerPageState.Live, dial = null))
+            assertNull(model.peerProbe.outcome)
+            assertFalse(model.peerProbe.testing)
+            assertEquals("22", model.peerProbe.port)
+
+            // 2. Reconnecting fallback: canTest = false does not emit dial_off or dial.
+            val reconnectingScreen = Screen(phase = Phase.CONNECTING, peers = emptyList())
+            model.syncPeerSnapshot(reconnectingScreen.peers)
+            val reconnectingState = resolvePeerPageState(
+                key = "peer-1",
+                screen = reconnectingScreen,
+                snapshot = model.peerSnapshot,
+                hasSavedNetwork = false,
+            )
+            assertEquals(
+                PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.RECONNECTING, canReconnect = false),
+                reconnectingState,
+            )
+            assertFalse(model.startProbeWith("peer-1", canTest = reconnectingState is PeerPageState.Live, dial = null))
+            assertNull(model.peerProbe.outcome)
+            assertFalse(model.peerProbe.testing)
+            assertEquals("22", model.peerProbe.port)
+
+            // 3. Unavailable fallback (VPN running, peer missing): canTest = false prevents dialing.
+            val unavailableScreen = Screen(phase = Phase.CONNECTED, peers = listOf(otherPeer))
+            model.syncPeerSnapshot(unavailableScreen.peers)
+            val unavailableState = resolvePeerPageState(
+                key = "peer-1",
+                screen = unavailableScreen,
+                snapshot = model.peerSnapshot,
+                hasSavedNetwork = false,
+            )
+            assertEquals(
+                PeerPageState.Fallback(snapshot = peer, kind = PeerFallbackKind.UNAVAILABLE, canReconnect = false),
+                unavailableState,
+            )
+            assertFalse(model.startProbeWith("peer-1", canTest = unavailableState is PeerPageState.Live) { _, _ ->
+                dialCalls++
+            })
+            assertEquals(0, dialCalls)
+            assertNull(model.peerProbe.outcome)
+            assertFalse(model.peerProbe.testing)
+
+            // 4. Invalid port while non-live also does not mutate outcome.
+            model.updatePort("peer-1", "99999")
+            assertFalse(model.startProbeWith("peer-1", canTest = false) { _, _ ->
+                dialCalls++
+            })
+            assertEquals(0, dialCalls)
+            assertNull(model.peerProbe.outcome)
+
+            // 5. Live peer mid-flight disconnect still produces R.string.dial_off.
+            model.syncPeerSnapshot(listOf(peer))
+            model.updatePort("peer-1", "22")
+            assertTrue(model.startProbeWith("peer-1", canTest = true) { _, _ ->
+                dialCalls++
+                throw LatchetException(1, "not_running", "stopped", "")
+            })
+            assertEquals(1, dialCalls)
+            assertEquals(ProbeOutcome.Message(R.string.dial_off), model.peerProbe.outcome)
+        } finally {
+            scope.cancel()
+        }
+    }
 }
