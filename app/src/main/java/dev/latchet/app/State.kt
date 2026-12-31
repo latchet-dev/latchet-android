@@ -856,11 +856,19 @@ internal data class AlwaysOnDiagnostic(
     val action: AlwaysOnAction,
 )
 
+internal data class AlwaysOnStatus(
+    val supportingRes: Int,
+    val action: AlwaysOnAction,
+    val warning: Boolean = false,
+)
+
+private fun hasOfferedExit(networks: List<Screen>): Boolean =
+    networks.any { it.active && it.exits.isNotEmpty() }
+
 /** Diagnostic check for Android Always-on VPN lockdown blocking internet traffic without an exit node. */
 internal fun alwaysOnDiagnostic(vpn: Vpn, networks: List<Screen>, exit: ExitChoice): AlwaysOnDiagnostic? {
     if (!isLockdownWithoutExit(vpn, exit.selection)) return null
-    val hasOfferedExit = networks.any { it.active && it.exits.isNotEmpty() }
-    return if (hasOfferedExit) {
+    return if (hasOfferedExit(networks)) {
         AlwaysOnDiagnostic(
             level = CheckLevel.FAIL,
             valueRes = R.string.always_on_lockdown,
@@ -879,14 +887,45 @@ internal fun alwaysOnDiagnostic(vpn: Vpn, networks: List<Screen>, exit: ExitChoi
     }
 }
 
-/** Supporting text resource for the Always-on VPN row on the Status screen. */
-internal fun alwaysOnStatusRes(vpn: Vpn, exitSelection: ExitSelection = ExitSelection.None): Int = when {
-    vpn.code == UNENROLLED -> R.string.always_on_unenrolled
-    isLockdownWithoutExit(vpn, exitSelection) -> R.string.always_on_lockdown_no_exit
-    vpn.alwaysOn && vpn.lockdown -> R.string.always_on_lockdown
-    vpn.alwaysOn -> R.string.always_on_active
-    else -> R.string.always_on_manage
+/** Supporting text, warning state, and tap action for the Always-on VPN row on the Status screen. */
+internal fun alwaysOnStatus(
+    vpn: Vpn,
+    networks: List<Screen> = emptyList(),
+    exitSelection: ExitSelection = ExitSelection.None,
+): AlwaysOnStatus {
+    if (vpn.code == UNENROLLED) {
+        return AlwaysOnStatus(
+            supportingRes = R.string.always_on_unenrolled,
+            action = AlwaysOnAction.OPEN_VPN_SETTINGS,
+            warning = true,
+        )
+    }
+    if (isLockdownWithoutExit(vpn, exitSelection)) {
+        val hasExit = hasOfferedExit(networks)
+        return AlwaysOnStatus(
+            supportingRes = if (hasExit) R.string.always_on_lockdown_no_exit else R.string.always_on_lockdown_no_exit_settings,
+            action = if (hasExit) AlwaysOnAction.CHOOSE_EXIT else AlwaysOnAction.OPEN_VPN_SETTINGS,
+            warning = true,
+        )
+    }
+    val res = when {
+        vpn.alwaysOn && vpn.lockdown -> R.string.always_on_lockdown
+        vpn.alwaysOn -> R.string.always_on_active
+        else -> R.string.always_on_manage
+    }
+    return AlwaysOnStatus(
+        supportingRes = res,
+        action = AlwaysOnAction.OPEN_VPN_SETTINGS,
+        warning = false,
+    )
 }
+
+/** Supporting text resource for the Always-on VPN row on the Status screen. */
+internal fun alwaysOnStatusRes(
+    vpn: Vpn,
+    exitSelection: ExitSelection = ExitSelection.None,
+    networks: List<Screen> = emptyList(),
+): Int = alwaysOnStatus(vpn, networks, exitSelection).supportingRes
 
 /** Sanitized diagnostics report line for exit routing, omitting all device names, keys, and addresses. */
 internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {

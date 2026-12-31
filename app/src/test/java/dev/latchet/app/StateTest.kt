@@ -1800,17 +1800,100 @@ class StateTest {
 
     @Test fun alwaysOnStatusResReflectsActiveAndLockdownStates() {
         val pinned = ExitSelection.Pinned("aa".repeat(32), "home-gw")
+        val withExit = Screen(Phase.CONNECTED, exits = listOf("home-gw"))
+        val connectingWithExit = Screen(Phase.CONNECTING, exits = listOf("home-gw"))
+        val withoutExit = Screen(Phase.CONNECTED, exits = emptyList())
+        val offlineWithExit = Screen(Phase.OFFLINE, exits = listOf("home-gw"))
+
         assertEquals(R.string.always_on_manage, alwaysOnStatusRes(Vpn(), ExitSelection.None))
         assertEquals(R.string.always_on_manage, alwaysOnStatusRes(Vpn(alwaysOn = false, lockdown = true), ExitSelection.None))
         assertEquals(R.string.always_on_active, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = false), ExitSelection.None))
         assertEquals(R.string.always_on_active, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = false), ExitSelection.Auto))
-        assertEquals(R.string.always_on_lockdown_no_exit, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None))
+        assertEquals(
+            R.string.always_on_lockdown_no_exit,
+            alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None, listOf(withExit)),
+        )
+        assertEquals(
+            R.string.always_on_lockdown_no_exit,
+            alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None, listOf(connectingWithExit)),
+        )
+        assertEquals(
+            R.string.always_on_lockdown_no_exit_settings,
+            alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None, listOf(withoutExit)),
+        )
+        assertEquals(
+            R.string.always_on_lockdown_no_exit_settings,
+            alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None, listOf(offlineWithExit)),
+        )
+        assertEquals(
+            R.string.always_on_lockdown_no_exit_settings,
+            alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None),
+        )
         assertTrue(isLockdownWithoutExit(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None))
         assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
         assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), pinned))
         assertFalse(isLockdownWithoutExit(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
         assertEquals(R.string.always_on_unenrolled, alwaysOnStatusRes(Vpn(phase = Phase.ERROR, code = UNENROLLED), ExitSelection.None))
         assertEquals(R.string.always_on_unenrolled, failure(UNENROLLED))
+    }
+
+    @Test fun alwaysOnStatusSwitchesCopyAndTapActionBasedOnOfferedExits() {
+        val lockdown = Vpn(phase = Phase.CONNECTED, alwaysOn = true, lockdown = true)
+        val pinned = ExitSelection.Pinned("aa".repeat(32), "home-gw")
+        val withExit = Screen(Phase.CONNECTED, exits = listOf("home-gw"))
+        val connectingWithExit = Screen(Phase.CONNECTING, exits = listOf("home-gw"))
+        val withoutExit = Screen(Phase.CONNECTED, exits = emptyList())
+        val offlineWithExit = Screen(Phase.OFFLINE, exits = listOf("home-gw"))
+
+        // Lockdown without exit and an active offered exit opens the exit picker.
+        assertEquals(
+            AlwaysOnStatus(
+                supportingRes = R.string.always_on_lockdown_no_exit,
+                action = AlwaysOnAction.CHOOSE_EXIT,
+                warning = true,
+            ),
+            alwaysOnStatus(lockdown, listOf(withoutExit, withExit), ExitSelection.None),
+        )
+        assertEquals(
+            AlwaysOnStatus(
+                supportingRes = R.string.always_on_lockdown_no_exit,
+                action = AlwaysOnAction.CHOOSE_EXIT,
+                warning = true,
+            ),
+            alwaysOnStatus(lockdown, listOf(connectingWithExit), ExitSelection.None),
+        )
+
+        // Lockdown without exit and no active offered exit routes to Android VPN settings.
+        val expectedSettingsLockdown = AlwaysOnStatus(
+            supportingRes = R.string.always_on_lockdown_no_exit_settings,
+            action = AlwaysOnAction.OPEN_VPN_SETTINGS,
+            warning = true,
+        )
+        assertEquals(expectedSettingsLockdown, alwaysOnStatus(lockdown, listOf(withoutExit), ExitSelection.None))
+        assertEquals(expectedSettingsLockdown, alwaysOnStatus(lockdown, listOf(offlineWithExit), ExitSelection.None))
+        assertEquals(expectedSettingsLockdown, alwaysOnStatus(lockdown, emptyList(), ExitSelection.None))
+
+        // Non-lockdown and satisfied lockdown states always open Android VPN settings.
+        assertEquals(
+            AlwaysOnStatus(R.string.always_on_unenrolled, AlwaysOnAction.OPEN_VPN_SETTINGS, warning = true),
+            alwaysOnStatus(Vpn(phase = Phase.ERROR, code = UNENROLLED, alwaysOn = true, lockdown = true), listOf(withExit), ExitSelection.None),
+        )
+        assertEquals(
+            AlwaysOnStatus(R.string.always_on_lockdown, AlwaysOnAction.OPEN_VPN_SETTINGS, warning = false),
+            alwaysOnStatus(lockdown, listOf(withExit), ExitSelection.Auto),
+        )
+        assertEquals(
+            AlwaysOnStatus(R.string.always_on_lockdown, AlwaysOnAction.OPEN_VPN_SETTINGS, warning = false),
+            alwaysOnStatus(lockdown, listOf(withExit), pinned),
+        )
+        assertEquals(
+            AlwaysOnStatus(R.string.always_on_active, AlwaysOnAction.OPEN_VPN_SETTINGS, warning = false),
+            alwaysOnStatus(Vpn(alwaysOn = true, lockdown = false), listOf(withExit), ExitSelection.None),
+        )
+        assertEquals(
+            AlwaysOnStatus(R.string.always_on_manage, AlwaysOnAction.OPEN_VPN_SETTINGS, warning = false),
+            alwaysOnStatus(Vpn(), listOf(withExit), ExitSelection.None),
+        )
     }
 
     @Test fun alwaysOnDiagnosticFlagsLockdownWithoutExitAndPicksRecoveryAction() {
