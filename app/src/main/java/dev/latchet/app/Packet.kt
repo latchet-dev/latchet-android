@@ -97,6 +97,19 @@ private fun writePacket(fd: FileDescriptor, data: ByteArray, length: Int) {
     }
 }
 
+internal const val INITIAL_RETRY_MS = 1
+internal const val MAX_RETRY_MS = 64
+
+internal fun nextRetryDelayMs(currentMs: Int): Int =
+    if (currentMs <= 0) INITIAL_RETRY_MS else (currentMs * 2).coerceAtMost(MAX_RETRY_MS)
+
+internal fun pumpPollTimeoutMs(waiting: Int, retryDelayMs: Int, leftMs: Long?): Int {
+    val boundedLeft = leftMs?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt()
+    if (waiting == 0) return boundedLeft ?: -1
+    val delay = retryDelayMs.coerceIn(INITIAL_RETRY_MS, MAX_RETRY_MS)
+    return if (boundedLeft == null) delay else minOf(delay, boundedLeft)
+}
+
 /**
  * Carries packets until [wake] is closed or written to, or for [limitMs] when that is not null.
  * False when it was closed.
@@ -112,11 +125,12 @@ internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescri
     // A packet the library had no room for. The tun is not read again until
     // it is taken, so the system holds the rest instead of losing it.
     var waiting = 0
+    var retryDelayMs = 0
     while (true) {
         poll[0].events = if (waiting == 0) OsConstants.POLLIN.toShort() else 0
         val left = end?.let { it - SystemClock.elapsedRealtime() }
         if (left != null && left <= 0) return true
-        Os.poll(poll, if (waiting == 0) left?.toInt() ?: -1 else 1)
+        Os.poll(poll, pumpPollTimeoutMs(waiting, retryDelayMs, left))
         if (poll[2].revents.toInt() != 0) return Os.read(wake, ByteArray(16), 0, 16) > 0
         if (poll[1].revents.toInt() != 0) {
             val count = Os.read(replies, inbound, 0, mtu)
@@ -128,6 +142,13 @@ internal fun pump(tun: FileDescriptor, replies: FileDescriptor, wake: FileDescri
             waiting = Os.read(tun, outbound)
             check(waiting > 0)
         }
-        if (waiting > 0 && Packet.input(handle, outbound, waiting)) waiting = 0
+        if (waiting > 0) {
+            if (Packet.input(handle, outbound, waiting)) {
+                waiting = 0
+                retryDelayMs = 0
+            } else {
+                retryDelayMs = nextRetryDelayMs(retryDelayMs)
+            }
+        }
     }
 }
