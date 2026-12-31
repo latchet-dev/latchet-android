@@ -34,7 +34,9 @@ internal sealed interface Route {
         val network: String = FIRST_NETWORK,
         override val parent: Route = Home,
     ) : Route { override val depth = 2 }
-    data object ExitNode : Route { override val depth = 1 }
+    data class ExitNode(override val parent: Route = Home) : Route {
+        override val depth: Int get() = parent.depth + 1
+    }
     data object Diagnose : Route { override val depth = 1 }
     /** The ways to join a further network. */
     data object Add : Route { override val depth = 1 }

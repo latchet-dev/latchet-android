@@ -378,7 +378,7 @@ class Main : ComponentActivity() {
                     saved.networks.any { it.id == current.network },
                     snack,
                 )
-                Route.ExitNode -> ExitNodePage(networks, saved.exit, snack)
+                is Route.ExitNode -> ExitNodePage(networks, saved.exit, snack)
                 Route.Diagnose -> Diagnose(vpn, networks, saved.exit, snack)
                 Route.Add -> Add()
                 is Route.Sign -> Sign(saved.networks)
@@ -658,19 +658,19 @@ class Main : ComponentActivity() {
                     )
                 }
                 item {
-                    val alwaysOnWarning = vpn.code == UNENROLLED || isLockdownWithoutExit(vpn, saved.exit.selection)
+                    val alwaysOn = alwaysOnStatus(vpn, networks, saved.exit.selection)
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.always_on_vpn)) },
                         supportingContent = {
                             Text(
-                                stringResource(alwaysOnStatusRes(vpn, saved.exit.selection)),
-                                color = if (alwaysOnWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                stringResource(alwaysOn.supportingRes),
+                                color = if (alwaysOn.warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                         leadingContent = {
                             Glyph(
                                 R.drawable.ic_shield,
-                                if (alwaysOnWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                if (alwaysOn.warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                         trailingContent = {
@@ -680,7 +680,12 @@ class Main : ComponentActivity() {
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
-                        modifier = Modifier.clickable { openVpnSettings() },
+                        modifier = Modifier.clickable {
+                            when (alwaysOn.action) {
+                                AlwaysOnAction.CHOOSE_EXIT -> go(Route.ExitNode(parent = Route.Home))
+                                AlwaysOnAction.OPEN_VPN_SETTINGS -> openVpnSettings()
+                            }
+                        },
                     )
                 }
             }
@@ -984,7 +989,7 @@ class Main : ComponentActivity() {
                     }
                 },
                 modifier = Modifier.clickable {
-                    if (picker) go(Route.ExitNode) else onToggle(!on)
+                    if (picker) go(Route.ExitNode(parent = Route.Home)) else onToggle(!on)
                 },
             )
         }
@@ -2280,7 +2285,7 @@ class Main : ComponentActivity() {
                             actionLabel = check.actionLabelRes,
                             onAction = when (check.action) {
                                 AlwaysOnAction.CHOOSE_EXIT -> {
-                                    { go(Route.ExitNode) }
+                                    { go(Route.ExitNode(parent = Route.Diagnose)) }
                                 }
                                 AlwaysOnAction.OPEN_VPN_SETTINGS -> ::openVpnSettings
                             },

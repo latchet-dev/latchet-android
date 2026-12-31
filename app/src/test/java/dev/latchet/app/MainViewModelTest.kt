@@ -162,9 +162,9 @@ class MainViewModelTest {
         assertEquals(Route.Diagnose, model.route)
         assertEquals(R.string.denied, model.problem)
 
-        model.go(Route.ExitNode)
-        assertEquals(Route.ExitNode, model.route)
-        assertEquals(1, Route.ExitNode.depth)
+        model.go(Route.ExitNode())
+        assertEquals(Route.ExitNode(), model.route)
+        assertEquals(1, Route.ExitNode().depth)
         assertEquals(R.string.denied, model.problem)
 
         model.go(Route.Scan())
@@ -608,6 +608,22 @@ class MainViewModelTest {
         assertEquals(Route.Add, model.route)
         model.back()
         assertEquals(Route.Home, model.route)
+
+        val fromHome = Route.ExitNode(parent = Route.Home)
+        assertEquals(1, fromHome.depth)
+        model.go(fromHome)
+        model.back()
+        assertEquals(Route.Home, model.route)
+
+        val fromDiagnose = Route.ExitNode(parent = Route.Diagnose)
+        assertEquals(2, fromDiagnose.depth)
+        model.go(Route.Diagnose)
+        model.go(fromDiagnose)
+        assertEquals(fromDiagnose, model.route)
+        model.back()
+        assertEquals(Route.Diagnose, model.route)
+        model.back()
+        assertEquals(Route.Home, model.route)
     }
 
     @Test fun forgetNetworkResetsPeerFilterOnSuccessOnly() {
@@ -810,8 +826,10 @@ class MainViewModelTest {
     @Test fun reconnectWithoutPendingJoinStaysOnPeerAndExitNodeRoutes() {
         assertFalse(shouldReturnHomeOnConnect(Route.Peer("peer-1"), hasPendingJoin = false))
         assertTrue(shouldReturnHomeOnConnect(Route.Peer("peer-1"), hasPendingJoin = true))
-        assertFalse(shouldReturnHomeOnConnect(Route.ExitNode, hasPendingJoin = false))
-        assertTrue(shouldReturnHomeOnConnect(Route.ExitNode, hasPendingJoin = true))
+        assertFalse(shouldReturnHomeOnConnect(Route.ExitNode(), hasPendingJoin = false))
+        assertTrue(shouldReturnHomeOnConnect(Route.ExitNode(), hasPendingJoin = true))
+        assertFalse(shouldReturnHomeOnConnect(Route.ExitNode(parent = Route.Diagnose), hasPendingJoin = false))
+        assertTrue(shouldReturnHomeOnConnect(Route.ExitNode(parent = Route.Diagnose), hasPendingJoin = true))
         assertTrue(shouldReturnHomeOnConnect(Route.Home, hasPendingJoin = false))
         assertTrue(shouldReturnHomeOnConnect(Route.Diagnose, hasPendingJoin = false))
         assertTrue(shouldReturnHomeOnConnect(Route.Sign(), hasPendingJoin = true))
