@@ -194,6 +194,46 @@ class MainViewModelTest {
         }
     }
 
+    @Test fun leavingAddClearsItsError() {
+        val model = MainViewModel()
+        model.go(Route.Add)
+        model.problem = R.string.camera
+        model.back()
+        assertEquals(Route.Home, model.route)
+        assertNull(model.problem)
+
+        model.go(Route.Add)
+        model.problem = R.string.denied
+        model.back()
+        assertEquals(Route.Home, model.route)
+        assertNull(model.problem)
+    }
+
+    @Test fun navigatingToAddPreservesItsError() {
+        val model = MainViewModel()
+        model.go(Route.Add)
+        model.problem = R.string.camera
+        model.go(Route.Add)
+        assertEquals(Route.Add, model.route)
+        assertEquals(R.string.camera, model.problem)
+    }
+
+    @Test fun scanErrorReturnedToAddClearsWhenLeavingAdd() {
+        val model = MainViewModel()
+        model.go(Route.Add)
+        model.go(Route.Scan(Route.Add))
+
+        // Mirrors ScanAction.ExitWithError: pop back to Add, then surface the scanner error.
+        model.back()
+        model.problem = R.string.camera
+        assertEquals(Route.Add, model.route)
+        assertEquals(R.string.camera, model.problem)
+
+        model.back()
+        assertEquals(Route.Home, model.route)
+        assertNull(model.problem)
+    }
+
     @Test fun peerProbeValidatesPortAndNodeAndCompletesWithElapsedTime() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         var clock = 1000L
