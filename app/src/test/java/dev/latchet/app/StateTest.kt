@@ -1798,42 +1798,42 @@ class StateTest {
         }
     }
 
-    @Test fun alwaysOnStatusResReflectsActiveAndLockdownStates() {
+    @Test fun alwaysOnStatusReflectsActiveAndLockdownStates() {
         val pinned = ExitSelection.Pinned("aa".repeat(32), "home-gw")
         val withExit = Screen(Phase.CONNECTED, exits = listOf("home-gw"))
         val connectingWithExit = Screen(Phase.CONNECTING, exits = listOf("home-gw"))
         val withoutExit = Screen(Phase.CONNECTED, exits = emptyList())
         val offlineWithExit = Screen(Phase.OFFLINE, exits = listOf("home-gw"))
 
-        assertEquals(R.string.always_on_manage, alwaysOnStatusRes(Vpn(), ExitSelection.None))
-        assertEquals(R.string.always_on_manage, alwaysOnStatusRes(Vpn(alwaysOn = false, lockdown = true), ExitSelection.None))
-        assertEquals(R.string.always_on_active, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = false), ExitSelection.None))
-        assertEquals(R.string.always_on_active, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = false), ExitSelection.Auto))
+        assertEquals(R.string.always_on_manage, alwaysOnStatus(Vpn(), exitSelection = ExitSelection.None).supportingRes)
+        assertEquals(R.string.always_on_manage, alwaysOnStatus(Vpn(alwaysOn = false, lockdown = true), exitSelection = ExitSelection.None).supportingRes)
+        assertEquals(R.string.always_on_active, alwaysOnStatus(Vpn(alwaysOn = true, lockdown = false), exitSelection = ExitSelection.None).supportingRes)
+        assertEquals(R.string.always_on_active, alwaysOnStatus(Vpn(alwaysOn = true, lockdown = false), exitSelection = ExitSelection.Auto).supportingRes)
         assertEquals(
             R.string.always_on_lockdown_no_exit,
-            alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None, listOf(withExit)),
+            alwaysOnStatus(Vpn(alwaysOn = true, lockdown = true), listOf(withExit), ExitSelection.None).supportingRes,
         )
         assertEquals(
             R.string.always_on_lockdown_no_exit,
-            alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None, listOf(connectingWithExit)),
+            alwaysOnStatus(Vpn(alwaysOn = true, lockdown = true), listOf(connectingWithExit), ExitSelection.None).supportingRes,
         )
         assertEquals(
             R.string.always_on_lockdown_no_exit_settings,
-            alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None, listOf(withoutExit)),
+            alwaysOnStatus(Vpn(alwaysOn = true, lockdown = true), listOf(withoutExit), ExitSelection.None).supportingRes,
         )
         assertEquals(
             R.string.always_on_lockdown_no_exit_settings,
-            alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None, listOf(offlineWithExit)),
+            alwaysOnStatus(Vpn(alwaysOn = true, lockdown = true), listOf(offlineWithExit), ExitSelection.None).supportingRes,
         )
         assertEquals(
             R.string.always_on_lockdown_no_exit_settings,
-            alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None),
+            alwaysOnStatus(Vpn(alwaysOn = true, lockdown = true), exitSelection = ExitSelection.None).supportingRes,
         )
         assertTrue(isLockdownWithoutExit(Vpn(alwaysOn = true, lockdown = true), ExitSelection.None))
-        assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
-        assertEquals(R.string.always_on_lockdown, alwaysOnStatusRes(Vpn(alwaysOn = true, lockdown = true), pinned))
+        assertEquals(R.string.always_on_lockdown, alwaysOnStatus(Vpn(alwaysOn = true, lockdown = true), exitSelection = ExitSelection.Auto).supportingRes)
+        assertEquals(R.string.always_on_lockdown, alwaysOnStatus(Vpn(alwaysOn = true, lockdown = true), exitSelection = pinned).supportingRes)
         assertFalse(isLockdownWithoutExit(Vpn(alwaysOn = true, lockdown = true), ExitSelection.Auto))
-        assertEquals(R.string.always_on_unenrolled, alwaysOnStatusRes(Vpn(phase = Phase.ERROR, code = UNENROLLED), ExitSelection.None))
+        assertEquals(R.string.always_on_unenrolled, alwaysOnStatus(Vpn(phase = Phase.ERROR, code = UNENROLLED), exitSelection = ExitSelection.None).supportingRes)
         assertEquals(R.string.always_on_unenrolled, failure(UNENROLLED))
     }
 
