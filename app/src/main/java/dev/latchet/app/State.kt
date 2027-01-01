@@ -923,13 +923,6 @@ internal fun alwaysOnStatus(
     )
 }
 
-/** Supporting text resource for the Always-on VPN row on the Status screen. */
-internal fun alwaysOnStatusRes(
-    vpn: Vpn,
-    exitSelection: ExitSelection = ExitSelection.None,
-    networks: List<Screen> = emptyList(),
-): Int = alwaysOnStatus(vpn, networks, exitSelection).supportingRes
-
 /** Sanitized diagnostics report line for exit routing, omitting all device names, keys, and addresses. */
 internal fun exitReportLine(screen: Screen, selection: ExitSelection): String {
     val state = when (exitState(screen, selection)) {
