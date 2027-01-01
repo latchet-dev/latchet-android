@@ -1532,7 +1532,6 @@ class Main : ComponentActivity() {
                 when (pageState) {
                     is PeerPageState.Live -> {
                         val peer = pageState.peer
-                        val dnsName = peerDnsName(peer.peer.name, screen.suffix, shared = peer.peer.shared)
                         item {
                             Detail(R.string.state, stringResource(when {
                                 peer.online -> R.string.online
@@ -1542,9 +1541,6 @@ class Main : ComponentActivity() {
                         }
                         if (peer.online && peer.path != null) item { Detail(R.string.path, pathText(peer.path, ::getString)) }
                         if (peer.online && peer.rttMs != null) item { Detail(R.string.latency, getString(R.string.ms, peer.rttMs)) }
-                        if (dnsName != null) item { Detail(R.string.dns_name, dnsName, R.string.copy_dns_name) { copy(dnsName) } }
-                        if (peer.peer.ip6.isNotEmpty()) item { Detail(R.string.address, peer.peer.ip6, R.string.copy_address) { copy(peer.peer.ip6) } }
-                        if (peer.peer.tags.isNotEmpty()) item { Detail(R.string.tags, peer.peer.tags.joinToString(", ")) }
                     }
                     is PeerPageState.Fallback -> {
                         item(key = "peer_fallback_notice") {
@@ -1612,25 +1608,25 @@ class Main : ComponentActivity() {
                                 }
                             }
                         }
-                        val snapshot = pageState.snapshot
-                        if (snapshot != null) {
-                            val dnsName = peerDnsName(snapshot.peer.name, screen.suffix, shared = snapshot.peer.shared)
-                            val hasDnsName = dnsName != null
-                            val hasAddress = snapshot.peer.ip6.isNotEmpty()
-                            val hasTags = snapshot.peer.tags.isNotEmpty()
-                            if (pageState.kind == PeerFallbackKind.UNAVAILABLE && (hasDnsName || hasAddress || hasTags)) {
-                                item { Subheader(R.string.last_seen) }
-                            }
-                            if (dnsName != null) {
-                                item { Detail(R.string.dns_name, dnsName, R.string.copy_dns_name) { copy(dnsName) } }
-                            }
-                            if (hasAddress) {
-                                item { Detail(R.string.address, snapshot.peer.ip6, R.string.copy_address) { copy(snapshot.peer.ip6) } }
-                            }
-                            if (hasTags) {
-                                item { Detail(R.string.tags, snapshot.peer.tags.joinToString(", ")) }
-                            }
-                        }
+                    }
+                }
+                if (shownPeer != null) {
+                    val hasAddress = shownPeer.peer.ip6.isNotEmpty()
+                    val hasTags = shownPeer.peer.tags.isNotEmpty()
+                    if (pageState is PeerPageState.Fallback &&
+                        pageState.kind == PeerFallbackKind.UNAVAILABLE &&
+                        (shownDnsName != null || hasAddress || hasTags)
+                    ) {
+                        item { Subheader(R.string.last_seen) }
+                    }
+                    if (shownDnsName != null) {
+                        item { Detail(R.string.dns_name, shownDnsName, R.string.copy_dns_name) { copy(shownDnsName) } }
+                    }
+                    if (hasAddress) {
+                        item { Detail(R.string.address, shownPeer.peer.ip6, R.string.copy_address) { copy(shownPeer.peer.ip6) } }
+                    }
+                    if (hasTags) {
+                        item { Detail(R.string.tags, shownPeer.peer.tags.joinToString(", ")) }
                     }
                 }
                 if (shownPeer != null && shownPeer.services.isNotEmpty()) {
