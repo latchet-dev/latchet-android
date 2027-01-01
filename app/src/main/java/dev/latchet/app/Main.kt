@@ -1048,6 +1048,8 @@ class Main : ComponentActivity() {
         val offering = networks.filter {
             (!(it.idle || it.phase == Phase.STOPPING) && it.exits.isNotEmpty()) || choice.on(it.id).enabled
         }
+        val forgotten = choice.selection.enabled && choice.network == FORGOTTEN_NETWORK
+        val emptyHint = exitEmptyHint(networks, offering)
         Scaffold(
             topBar = { Bar(stringResource(R.string.exit_node), model::back) },
             snackbarHost = { SnackbarHost(snack) },
@@ -1056,6 +1058,25 @@ class Main : ComponentActivity() {
                 contentPadding = padding,
                 modifier = Modifier.fillMaxSize().selectableGroup(),
             ) {
+                if (forgotten) {
+                    item(key = "forgotten") {
+                        ListItem(
+                            headlineContent = { Text(stringResource(R.string.exit_forgotten_row_title)) },
+                            supportingContent = if (networks.any { it.phase == Phase.CONNECTED }) {
+                                { Text(stringResource(R.string.exit_forgotten_row_hint)) }
+                            } else {
+                                null
+                            },
+                            trailingContent = { RadioButton(selected = true, onClick = null) },
+                            modifier = Modifier.selectable(
+                                selected = true,
+                                enabled = false,
+                                role = Role.RadioButton,
+                                onClick = {},
+                            ),
+                        )
+                    }
+                }
                 item(key = "none") {
                     val selected = !choice.selection.enabled
                     ListItem(
@@ -1069,7 +1090,7 @@ class Main : ComponentActivity() {
                         ),
                     )
                 }
-                if (offering.isEmpty() && networks.any { it.phase == Phase.CONNECTED }) {
+                if (emptyHint != null) {
                     item(key = "divider") {
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                     }
@@ -1077,7 +1098,7 @@ class Main : ComponentActivity() {
                         ListItem(
                             headlineContent = {
                                 Text(
-                                    stringResource(R.string.exit_none_available),
+                                    stringResource(emptyHint),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
