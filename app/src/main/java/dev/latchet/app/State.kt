@@ -715,6 +715,14 @@ internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
     }
 }
 
+/** What the exit node picker says when it has nothing to offer; null while a network is still connecting. */
+internal fun exitEmptyHint(networks: List<Screen>, offering: List<Screen>): Int? = when {
+    offering.isNotEmpty() -> null
+    networks.any { it.phase == Phase.CONNECTED } -> R.string.exit_none_available
+    networks.none { it.active } -> R.string.exit_connect_hint
+    else -> null
+}
+
 internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
     when (exitState(screen, selection)) {
         ExitState.Missing, ExitState.Lost, ExitState.Forgotten, is ExitState.Unreachable, is ExitState.Withdrawn -> true

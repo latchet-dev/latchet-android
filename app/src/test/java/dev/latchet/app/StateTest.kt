@@ -1345,6 +1345,18 @@ class StateTest {
         assertEquals("Offline", offeredMissingPeer)
     }
 
+    @Test fun exitPickerSaysWhyItOffersNothing() {
+        fun network(phase: Phase) = Screen(id = FIRST_NETWORK, phase = phase)
+        val connected = network(Phase.CONNECTED)
+        assertEquals(R.string.exit_none_available, exitEmptyHint(listOf(connected), emptyList()))
+        assertNull(exitEmptyHint(listOf(connected), listOf(connected)))
+        assertNull(exitEmptyHint(listOf(network(Phase.CONNECTING)), emptyList()))
+        for (phase in listOf(Phase.OFFLINE, Phase.STOPPING, Phase.ERROR)) {
+            assertEquals(R.string.exit_connect_hint, exitEmptyHint(listOf(network(phase)), emptyList()))
+        }
+        assertEquals(R.string.exit_connect_hint, exitEmptyHint(emptyList(), emptyList()))
+    }
+
     @Test fun filterPeersMatchesNameIp6AndTagsCaseInsensitivelyAndPreservesSort() {
         fun status(
             name: String,

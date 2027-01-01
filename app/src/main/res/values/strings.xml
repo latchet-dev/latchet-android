@@ -155,6 +155,9 @@
     <string name="exit_auto_hint_active">Automatically pick the first online exit node (%s)</string>
     <string name="exit_available">Available exit nodes</string>
     <string name="exit_none_available">No exit nodes offered by this network.</string>
+    <string name="exit_connect_hint">Connect the VPN to choose an exit node.</string>
+    <string name="exit_forgotten_row_title">Forgotten network</string>
+    <string name="exit_forgotten_row_hint">Nothing reaches the internet until you choose another option</string>
     <string name="exit_withdrawn">No longer an exit node</string>
     <string name="exit_on">Online through %s</string>
     <string name="exit_on_auto">Auto · Online through %s</string>
