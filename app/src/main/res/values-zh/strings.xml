@@ -155,6 +155,9 @@
     <string name="exit_auto_hint_active">自动选择第一个在线的出口节点（%s）</string>
     <string name="exit_available">可用的出口节点</string>
     <string name="exit_none_available">当前网络没有提供出口节点。</string>
+    <string name="exit_connect_hint">连接 VPN 后即可选择出口节点。</string>
+    <string name="exit_forgotten_row_title">已移除的网络</string>
+    <string name="exit_forgotten_row_hint">在选择其他选项前，网络访问会被阻止</string>
     <string name="exit_withdrawn">已不再是出口节点</string>
     <string name="exit_on">正在经 %s 上网</string>
     <string name="exit_on_auto">自动 · 正在经 %s 上网</string>

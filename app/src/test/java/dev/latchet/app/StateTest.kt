@@ -1331,6 +1331,67 @@ class StateTest {
         assertEquals("Offline", offeredMissingPeer)
     }
 
+    @Test fun exitPickerNoticeResolvesForgottenDisconnectedAndEmptyStates() {
+        val connectedWithExit = Screen(id = FIRST_NETWORK, phase = Phase.CONNECTED, exits = listOf("gw1"))
+        val connectedNoExit = Screen(id = FIRST_NETWORK, phase = Phase.CONNECTED)
+        val offline = Screen(id = FIRST_NETWORK, phase = Phase.OFFLINE)
+        val forgottenChoice = ExitChoice(FORGOTTEN_NETWORK, ExitSelection.Auto)
+
+        // Forgotten exit while a remaining network is connected reports blocked = true.
+        assertEquals(
+            ExitPickerNotice.Forgotten(blocked = true),
+            exitPickerNotice(listOf(connectedWithExit), forgottenChoice, listOf(connectedWithExit)),
+        )
+        assertEquals(
+            ExitPickerNotice.Forgotten(blocked = true),
+            exitPickerNotice(listOf(connectedNoExit), forgottenChoice, emptyList()),
+        )
+
+        // Forgotten exit while no network is connected reports blocked = false (waiting).
+        for (phase in listOf(Phase.OFFLINE, Phase.CONNECTING, Phase.STOPPING, Phase.ERROR)) {
+            assertEquals(
+                "Forgotten in $phase",
+                ExitPickerNotice.Forgotten(blocked = false),
+                exitPickerNotice(listOf(Screen(id = FIRST_NETWORK, phase = phase)), forgottenChoice, emptyList()),
+            )
+        }
+
+        // Disabled choice with FORGOTTEN_NETWORK is not treated as forgotten.
+        assertEquals(
+            ExitPickerNotice.Disconnected,
+            exitPickerNotice(listOf(offline), ExitChoice(FORGOTTEN_NETWORK, ExitSelection.None), emptyList()),
+        )
+
+        // Disconnected with empty offering shows the disconnected hint.
+        for (phase in listOf(Phase.OFFLINE, Phase.CONNECTING, Phase.STOPPING, Phase.ERROR)) {
+            assertEquals(
+                "Disconnected empty in $phase",
+                ExitPickerNotice.Disconnected,
+                exitPickerNotice(listOf(Screen(id = FIRST_NETWORK, phase = phase)), ExitChoice(), emptyList()),
+            )
+        }
+        assertEquals(
+            ExitPickerNotice.Disconnected,
+            exitPickerNotice(emptyList(), ExitChoice(), emptyList()),
+        )
+
+        // Connected with empty offering shows the none-available notice.
+        assertEquals(
+            ExitPickerNotice.NoneAvailable,
+            exitPickerNotice(listOf(connectedNoExit), ExitChoice(), emptyList()),
+        )
+
+        // Normal offered-network cases return null (no extra notice).
+        assertNull(exitPickerNotice(listOf(connectedWithExit), ExitChoice(), listOf(connectedWithExit)))
+        assertNull(
+            exitPickerNotice(
+                listOf(connectedWithExit),
+                ExitChoice(FIRST_NETWORK, ExitSelection.Auto),
+                listOf(connectedWithExit),
+            ),
+        )
+    }
+
     @Test fun filterPeersMatchesNameIp6AndTagsCaseInsensitivelyAndPreservesSort() {
         fun status(
             name: String,

@@ -712,6 +712,31 @@ internal fun exitState(screen: Screen, selection: ExitSelection): ExitState? {
     }
 }
 
+/** Extra status or empty-state notice shown in the exit node picker. */
+internal sealed interface ExitPickerNotice {
+    /** Active exit belonged to a network that was forgotten; [blocked] is true while the VPN is connected. */
+    data class Forgotten(val blocked: Boolean) : ExitPickerNotice
+    /** No exit nodes are listed because no network is currently connected. */
+    data object Disconnected : ExitPickerNotice
+    /** At least one network is connected, yet none currently offer an exit node. */
+    data object NoneAvailable : ExitPickerNotice
+}
+
+internal fun exitPickerNotice(
+    networks: List<Screen>,
+    choice: ExitChoice,
+    offering: List<Screen>,
+): ExitPickerNotice? {
+    val connected = networks.any { it.phase == Phase.CONNECTED }
+    return when {
+        choice.selection.enabled && choice.network == FORGOTTEN_NETWORK ->
+            ExitPickerNotice.Forgotten(blocked = connected)
+        offering.isNotEmpty() -> null
+        connected -> ExitPickerNotice.NoneAvailable
+        else -> ExitPickerNotice.Disconnected
+    }
+}
+
 internal fun isExitBlocked(screen: Screen, selection: ExitSelection): Boolean =
     when (exitState(screen, selection)) {
         ExitState.Missing, ExitState.Lost, ExitState.Forgotten, is ExitState.Unreachable, is ExitState.Withdrawn -> true

@@ -1001,6 +1001,14 @@ class Main : ComponentActivity() {
         val offering = networks.filter {
             (!(it.idle || it.phase == Phase.STOPPING) && it.exits.isNotEmpty()) || choice.on(it.id).enabled
         }
+        val notice = exitPickerNotice(networks, choice, offering)
+        val emptyHint = when {
+            notice == ExitPickerNotice.NoneAvailable -> R.string.exit_none_available
+            notice == ExitPickerNotice.Disconnected -> R.string.exit_connect_hint
+            notice is ExitPickerNotice.Forgotten && offering.isEmpty() ->
+                if (notice.blocked) R.string.exit_none_available else R.string.exit_connect_hint
+            else -> null
+        }
         Scaffold(
             topBar = { Bar(stringResource(R.string.exit_node), model::back) },
             snackbarHost = { SnackbarHost(snack) },
@@ -1009,6 +1017,57 @@ class Main : ComponentActivity() {
                 contentPadding = padding,
                 modifier = Modifier.fillMaxSize().selectableGroup(),
             ) {
+                if (notice is ExitPickerNotice.Forgotten && notice.blocked) {
+                    item(key = "forgotten_banner") {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            ),
+                            shape = RoundedCornerShape(28.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 12.dp)) {
+                                Text(
+                                    stringResource(R.string.exit_forgotten),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                TextButton(
+                                    onClick = { chooseExit(ExitChoice()) },
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(top = 4.dp).offset(x = (-8).dp),
+                                ) {
+                                    Text(stringResource(R.string.exit_turn_off))
+                                }
+                            }
+                        }
+                    }
+                }
+                if (notice is ExitPickerNotice.Forgotten) {
+                    item(key = "forgotten") {
+                        ListItem(
+                            headlineContent = { Text(stringResource(R.string.exit_forgotten_row_title)) },
+                            supportingContent = {
+                                Text(
+                                    stringResource(
+                                        if (notice.blocked) R.string.exit_forgotten_row_hint else R.string.exit_waiting,
+                                    ),
+                                )
+                            },
+                            trailingContent = { RadioButton(selected = true, onClick = null) },
+                            modifier = Modifier.selectable(
+                                selected = true,
+                                enabled = false,
+                                role = Role.RadioButton,
+                                onClick = {},
+                            ),
+                        )
+                    }
+                }
                 item(key = "none") {
                     val selected = !choice.selection.enabled
                     ListItem(
@@ -1022,7 +1081,7 @@ class Main : ComponentActivity() {
                         ),
                     )
                 }
-                if (offering.isEmpty() && networks.any { it.phase == Phase.CONNECTED }) {
+                if (emptyHint != null) {
                     item(key = "divider") {
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                     }
@@ -1030,7 +1089,7 @@ class Main : ComponentActivity() {
                         ListItem(
                             headlineContent = {
                                 Text(
-                                    stringResource(R.string.exit_none_available),
+                                    stringResource(emptyHint),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
