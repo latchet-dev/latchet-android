@@ -792,6 +792,20 @@ class StateTest {
         assertFalse(requiresForget(Screen(phase = Phase.OFFLINE, code = "node_expired")))
     }
 
+    @Test fun retryAppearsOnlyForRetryableNetworkErrors() {
+        assertTrue(canRetryNetwork(Screen(phase = Phase.ERROR, code = "node_limit")))
+        assertTrue(canRetryNetwork(Screen(phase = Phase.ERROR, code = "version_unsupported")))
+        assertTrue(canRetryNetwork(Screen(phase = Phase.ERROR, code = null)))
+        assertTrue(canRetryNetwork(Screen(phase = Phase.ERROR, code = "unknown_error")))
+        assertFalse(canRetryNetwork(Screen(phase = Phase.ERROR, code = "node_removed")))
+        assertFalse(canRetryNetwork(Screen(phase = Phase.ERROR, code = "node_expired")))
+        assertFalse(canRetryNetwork(Screen(phase = Phase.ERROR, code = "join_secret_required")))
+        assertFalse(canRetryNetwork(Screen(phase = Phase.OFFLINE, code = "node_limit")))
+        assertFalse(canRetryNetwork(Screen(phase = Phase.CONNECTING, code = "node_limit")))
+        assertFalse(canRetryNetwork(Screen(phase = Phase.CONNECTED, code = "node_limit")))
+        assertFalse(canRetryNetwork(Screen(phase = Phase.STOPPING, code = "node_limit")))
+    }
+
     @Test fun disconnectAndForgetDeletesImmediatelyWhenAlreadyIdle() = runBlocking {
         for (phase in listOf(Phase.OFFLINE, Phase.ERROR)) {
             val screens = MutableStateFlow(Vpn(phase = phase))

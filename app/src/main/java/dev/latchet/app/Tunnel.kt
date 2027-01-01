@@ -55,6 +55,8 @@ internal object Connection {
     @Volatile var applyExit: ((ExitChoice) -> Boolean)? = null
     /** Takes one network off the running VPN and stops its node. */
     @Volatile var leave: (suspend (String) -> Unit)? = null
+    /** Retries a single failed network on the running VPN; false when it is not eligible. */
+    @Volatile var retry: ((String) -> Boolean)? = null
     /** Reposts the ongoing VPN notification after POST_NOTIFICATIONS is granted. */
     @Volatile var repostNotification: (() -> Unit)? = null
     val refreshRequests = MutableSharedFlow<String?>(
@@ -357,6 +359,7 @@ class Tunnel : VpnService() {
                     nodes.launch { for (pending in joins) add(nodes, pending) }
                     // Forgetting another network must not stop the VPN, also before the first one is ready.
                     Connection.leave = ::leave
+                    Connection.retry = { id -> retry(nodes, id) }
                     Connection.repostNotification = ::repostNotification
                     started.await()
                     Connection.applyExit = { choice ->
@@ -448,6 +451,7 @@ class Tunnel : VpnService() {
                 } finally {
                     Connection.repostNotification = null
                     Connection.applyExit = null
+                    Connection.retry = null
                     Connection.leave = null
                     joinLater()
                     if (tun != null) {
@@ -638,6 +642,21 @@ class Tunnel : VpnService() {
             for (member in members) member.failed = true
             started.completeExceptionally(reason)
             reload()
+        }
+
+        private fun retry(scope: CoroutineScope, id: String): Boolean {
+            val member = synchronized(lock) {
+                if (ended != null || id in Starting.leaving) return false
+                val target = members.firstOrNull { it.id == id } ?: return false
+                if (!target.failed) return false
+                target.failed = false
+                target.failures = 0
+                target.code = null
+                target
+            }
+            publish()
+            start(scope, member)
+            return true
         }
 
         private suspend fun leave(id: String) {

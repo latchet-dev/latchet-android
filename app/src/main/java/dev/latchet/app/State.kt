@@ -254,6 +254,9 @@ internal fun reconnectCause(code: String?): Int? {
 internal fun requiresForget(screen: Screen): Boolean =
     screen.phase == Phase.ERROR && failure(screen.code) in listOf(R.string.removed, R.string.expired)
 
+internal fun canRetryNetwork(screen: Screen): Boolean =
+    screen.phase == Phase.ERROR && !requiresForget(screen)
+
 /** Reconnect status across all networks currently connecting. */
 internal data class ReconnectSummary(
     val reconnecting: Boolean = false,

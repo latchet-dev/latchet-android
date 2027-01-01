@@ -321,6 +321,17 @@ class Main : ComponentActivity() {
         }
     }
 
+    private fun retryNetwork(id: String) {
+        if (model.forgetting) return
+        val vpn = Connection.vpn.value
+        val screen = vpn.networks.firstOrNull { it.id == id }
+        if (screen != null && !canRetryNetwork(screen)) return
+        when {
+            vpn.active -> Connection.retry?.invoke(id)
+            vpn.idle -> prepare(null)
+        }
+    }
+
     private fun sign() {
         clearFailure()
         model.startSignIn()
@@ -809,6 +820,7 @@ class Main : ComponentActivity() {
     }
 
     /** One of several networks: what the home page shows when there is only this one. */
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun NetworkPage(screen: Screen?, several: Boolean, snack: SnackbarHostState) {
         // The network can go while its page is open: forgotten, or never joined after all.
@@ -851,7 +863,45 @@ class Main : ComponentActivity() {
                             Text(if (failed) stringResource(R.string.offline) else networkSummary(screen))
                         },
                         supportingContent = when {
-                            failed -> { { Text(stringResource(failure(screen.code)), color = MaterialTheme.colorScheme.error) } }
+                            failed -> {
+                                {
+                                    Column {
+                                        Text(
+                                            stringResource(failure(screen.code)),
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(top = 4.dp).offset(x = (-8).dp),
+                                        ) {
+                                            if (requiresForget(screen)) {
+                                                TextButton(
+                                                    onClick = { confirming = true },
+                                                    enabled = !model.forgetting,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text(stringResource(R.string.forget))
+                                                }
+                                            }
+                                            if (canRetryNetwork(screen)) {
+                                                TextButton(
+                                                    onClick = { retryNetwork(screen.id) },
+                                                    enabled = !model.forgetting,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text(stringResource(R.string.login_retry))
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = { openTroubleshooting(screen.code) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(stringResource(R.string.troubleshooting))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             cause != null -> { { Text(stringResource(cause)) } }
                             else -> null
                         },
@@ -861,9 +911,6 @@ class Main : ComponentActivity() {
                                 if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
-                        trailingContent = if (requiresForget(screen)) {
-                            { TextButton(onClick = { confirming = true }, enabled = !model.forgetting) { Text(stringResource(R.string.forget)) } }
-                        } else null,
                     )
                 }
                 item(key = "device") { ThisDevice(screen, snack) }
