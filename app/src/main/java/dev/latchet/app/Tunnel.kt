@@ -851,6 +851,8 @@ class Tunnel : VpnService() {
         val plan = planned.plan
         val builder = Builder().setSession("Latchet").setMtu(planned.mtu)
             .setBlocking(false)
+            // As metered as the network under it. Left alone, it always counts as metered.
+            .setMetered(false)
             .addDnsServer(planned.dns)
             .addDisallowedApplication(packageName)
         planned.search?.let(builder::addSearchDomain)

@@ -49,9 +49,32 @@ internal fun udpAnswer(question: ByteArray, answer: ByteArray): ByteArray {
     }
 }
 
+/** Says that the name could not be looked up. Without an answer an app waits for seconds and then gives up. */
+internal fun udpFailure(question: ByteArray): ByteArray = question.copyOf().apply {
+    this[2] = 0x81.toByte() // response, recursion desired
+    this[3] = 0x82.toByte() // recursion available, server failure
+}
+
+/** The IP packet in [reply], without its DNS message, around [payload]. */
+internal fun udpReply(reply: ByteArray, payload: ByteArray): ByteArray {
+    val out = reply.copyOf(28 + payload.size)
+    payload.copyInto(out, 28)
+    reply.copyInto(out, 28, 28, 30) // the query's own ID
+    val ip = ByteBuffer.wrap(out)
+    ip.putShort(2, out.size.toShort())
+    ip.putShort(24, (out.size - 20).toShort())
+    ip.putShort(26, 0) // UDP checksum is optional for IPv4.
+    ip.putShort(10, 0)
+    var sum = (0 until 20 step 2).sumOf { ip.getShort(it).toInt() and 65535 }
+    while (sum > 65535) sum = (sum and 65535) + (sum ushr 16)
+    ip.putShort(10, sum.inv().toShort())
+    return out
+}
+
 /** Asks the system for the names no network has. One serves an interface for as long as its [tun] is open. */
 internal class Forwarder(private val tun: FileDescriptor, private val handle: Long) {
-    private val slots = Semaphore(32)
+    // Pages with many names ask for all of them at once.
+    private val slots = Semaphore(256)
     private var closed = false
 
     @Synchronized fun close() { closed = true }
@@ -60,32 +83,26 @@ internal class Forwarder(private val tun: FileDescriptor, private val handle: Lo
         val query = reply.copyOfRange(28, reply.size)
         query[2] = 1
         query[3] = 0
-        if (!Packet.mayForward(handle, query) || !slots.tryAcquire()) return
+        if (!Packet.mayForward(handle, query)) return
+        if (!slots.tryAcquire()) return send(udpReply(reply, udpFailure(query)))
         // This app is excluded from the VPN. Android uses the phone's current
         // resolver, including its Private DNS configuration.
         DnsResolver.getInstance().rawQuery(null, query, DnsResolver.FLAG_EMPTY, Runnable::run, null,
             object : DnsResolver.Callback<ByteArray> {
-                override fun onError(error: DnsResolver.DnsException) { slots.release() }
+                override fun onError(error: DnsResolver.DnsException) {
+                    slots.release()
+                    send(udpReply(reply, udpFailure(query)))
+                }
                 override fun onAnswer(answer: ByteArray, rcode: Int) {
                     slots.release()
-                    if (answer.size < 12) return
-                    val payload = udpAnswer(query, answer)
-                    val out = reply.copyOf(28 + payload.size)
-                    payload.copyInto(out, 30, 2)
-                    val ip = ByteBuffer.wrap(out)
-                    ip.putShort(2, out.size.toShort())
-                    ip.putShort(24, (out.size - 20).toShort())
-                    ip.putShort(26, 0) // UDP checksum is optional for IPv4.
-                    ip.putShort(10, 0)
-                    var sum = (0 until 20 step 2).sumOf { ip.getShort(it).toInt() and 65535 }
-                    while (sum > 65535) sum = (sum and 65535) + (sum ushr 16)
-                    ip.putShort(10, sum.inv().toShort())
-                    synchronized(this@Forwarder) {
-                        // The system can take the interface away at any time, and then nobody waits for this.
-                        if (!closed) runCatching { writePacket(tun, out, out.size) }
-                    }
+                    send(udpReply(reply, if (answer.size < 12) udpFailure(query) else udpAnswer(query, answer)))
                 }
             })
+    }
+
+    // The system can take the interface away at any time, and then nobody waits for this.
+    @Synchronized private fun send(packet: ByteArray) {
+        if (!closed) runCatching { writePacket(tun, packet, packet.size) }
     }
 }
 

@@ -4,6 +4,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PacketTest {
+    @Test fun aNameThatCannotBeLookedUpIsAnswered() {
+        val query = byteArrayOf(0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 97, 0, 0, 1, 0, 1)
+        val header = ByteArray(28).apply { this[0] = 0x45 }
+        val asked = header + byteArrayOf(12, 34) + query.copyOfRange(2, query.size)
+        val packet = udpReply(asked, udpFailure(query))
+        assertEquals(asked.size, packet.size)
+        assertEquals(packet.size, packet[3].toInt())
+        assertEquals(packet.size - 20, packet[25].toInt())
+        val answer = packet.copyOfRange(28, packet.size)
+        assertEquals(listOf<Byte>(12, 34), answer.take(2)) // the app's own ID
+        assertEquals(0x80, answer[2].toInt() and 0x80) // a response
+        assertEquals(2, answer[3].toInt() and 15) // server failure
+        assertEquals(query.drop(4), answer.drop(4))
+    }
+
     @Test fun retryBackoffStartsAtOneMsDoublesToCapAndResets() {
         var delay = 0
         val sequence = mutableListOf<Int>()
