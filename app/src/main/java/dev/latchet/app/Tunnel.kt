@@ -913,8 +913,15 @@ class Tunnel : VpnService() {
     private fun watchNetwork() {
         if (networkCallback != null) return
         val callback = object : ConnectivityManager.NetworkCallback() {
+            private var last: Network? = null
+
             override fun onAvailable(network: Network) {
                 reachable.update { it + 1 }
+                // The first call only names the network that the nodes start on.
+                val moved = last != null && last != network
+                last = network
+                // A node that is stopping meanwhile refuses the call.
+                if (moved) Connection.nodes.values.forEach { runCatching { it.networkChanged() } }
             }
         }
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback)
